@@ -1,0 +1,9291 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { FootstepSurface, gameAudio } from './audio';
+import { CutsceneDirector, CutsceneState } from './cutscene';
+import {
+  BERMUDA2_ISLAND_RADIUS,
+  BOT_NAMES,
+  CHARACTERS,
+  EMOTES,
+  ISLAND_RADIUS,
+  LAGUNA_ISLAND_RADIUS,
+  SAFE_ZONE_PHASES,
+  WEAPONS,
+} from './constants';
+import {
+  bermuda2GridHeightAt,
+  bermuda2GroundHeightAt,
+  buildBermuda2World,
+  isBermuda2Loaded,
+  preloadBermuda2World,
+  resolveBermuda2WallCollisions,
+} from './bermuda2World';
+import {
+  animateCharacterRig,
+  animateNineTails,
+  CharacterRig,
+  createAirdropModel,
+  createBirthdayCakeModel,
+  createCharacterModel,
+  createGlooWallModel,
+  createNineTailsModel,
+  createPlaneCabinModel,
+  createPlaneModel,
+  createWeaponModel,
+  createLootChestModel,
+  LootChestModelData,
+  NineTailsRig,
+  updateGearVisuals,
+} from './models';
+import { OnlineMatchBridge } from './network';
+import { createSeededRandom } from './rng';
+import {
+  createContactShadowTexture,
+  createGlooHexTexture,
+  createLobbyFloorTexture,
+} from './textures';
+import { buildInubiaWorld, inubiaGroundHeightAt } from './inubiaWorld';
+import { buildLagunaWorld, lagunaGroundHeightAt } from './lagunaWorld';
+import {
+  BotDifficulty,
+  CharacterId,
+  EmoteId,
+  EquippedWeapon,
+  FloatingDamage,
+  GameSettings,
+  GlooSkinId,
+  HudSnapshot,
+  HudSoundIndicator,
+  KillBannerEvent,
+  KillFeedEntry,
+  LootPromptInfo,
+  MapId,
+  MatchMode,
+  MatchPhase,
+  MatchResult,
+  MinimapBlip,
+  OnboardingStep,
+  OnlineRoomPlayer,
+  RemotePlayerState,
+  SquadMemberHud,
+  SyncedBotState,
+  SyncedVehicleState,
+  TeamSize,
+  VendingShopItem,
+  WeaponId,
+  WeaponSkinId,
+} from './types';
+import {
+  buildGladiadoresWorld,
+  buildIslandWorld,
+  buildTreinamentoWorld,
+  groundHeightAt,
+  LootEntity,
+  sampleRampAndDeckHeight,
+  VehicleEntity,
+  VendingMachineEntity,
+  WorldData,
+} from './world';
+
+// Pre-allocated math helpers (Zero GC in render loop)
+const _v1 = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const _v3 = new THREE.Vector3();
+const _rayOrigin = new THREE.Vector3();
+const _rayDir = new THREE.Vector3();
+const _raycaster = new THREE.Raycaster();
+const _projVec = new THREE.Vector3();
+
+// 4-seat Jeep interior offsets in vehicle local space (+Z = forward, +X = left)
+const JEEP_SEAT_OFFSETS: ReadonlyArray<{ x: number; y: number; z: number }> = [
+  { x: 0.46, y: 0.42, z: 0.16 }, // 0: Motorista (Frente Esq)
+  { x: -0.46, y: 0.42, z: 0.16 }, // 1: Passageiro (Frente Dir)
+  { x: 0.46, y: 0.42, z: -0.78 }, // 2: Passageiro (Traseiro Esq)
+  { x: -0.46, y: 0.42, z: -0.78 }, // 3: Passageiro (Traseiro Dir)
+];
+
+const MOTO_SEAT_OFFSETS: ReadonlyArray<{ x: number; y: number; z: number }> = [
+  { x: 0, y: 0.46, z: -0.22 }, // 0: Piloto
+  { x: 0, y: 0.56, z: -0.68 }, // 1: Garupa
+];
+
+function getVehicleSeatWorldPos(v: VehicleEntity, seatIndex: number): { x: number; y: number; z: number } {
+  if (v.kind === 'surfboard') {
+    return { x: v.x, y: v.y + 0.14, z: v.z };
+  }
+  if (v.kind === 'motorcycle') {
+    const off = MOTO_SEAT_OFFSETS[Math.max(0, Math.min(1, seatIndex))];
+    const p = v.wheeliePitch ?? 0;
+    const pivotY = 0.42;
+    const pivotZ = -0.88;
+    const ry = off.y - pivotY;
+    const rz = off.z - pivotZ;
+    const cosP = Math.cos(p);
+    const sinP = Math.sin(p);
+    const localY = pivotY + ry * cosP + rz * sinP;
+    const localZ = pivotZ - ry * sinP + rz * cosP;
+    const cosY = Math.cos(v.yaw);
+    const sinY = Math.sin(v.yaw);
+    return {
+      x: v.x + off.x * cosY + localZ * sinY,
+      y: v.y + localY,
+      z: v.z - off.x * sinY + localZ * cosY,
+    };
+  }
+  const off = JEEP_SEAT_OFFSETS[Math.max(0, Math.min(3, seatIndex))];
+  const seatY = v.kind === 'supercar' ? 0.28 : off.y;
+  const cosY = Math.cos(v.yaw);
+  const sinY = Math.sin(v.yaw);
+  return {
+    x: v.x + off.x * cosY + off.z * sinY,
+    y: v.y + seatY,
+    z: v.z - off.x * sinY + off.z * cosY,
+  };
+}
+
+interface BotActor {
+  id: string;
+  name: string;
+  characterId: CharacterId;
+  rig: CharacterRig;
+  hitboxMesh: THREE.Mesh;
+  x: number;
+  y: number;
+  z: number;
+  vy: number;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  vestLv: number;
+  helmetLv: number;
+  weaponId: WeaponId;
+  alive: boolean;
+  fireCooldown: number;
+  aiTimer: number;
+  targetX: number;
+  targetZ: number;
+  strafeDir: number;
+  recoil: number;
+  muzzleTimer: number;
+  isParachuting: boolean;
+  glooCount: number;
+  glooCooldown: number;
+  burstShotsLeft: number;
+  burstPauseTimer: number;
+  reactionTimer: number;
+  hadTarget: boolean;
+  aiState: 'patrol' | 'combat' | 'rush' | 'heal_cover' | 'flank';
+  healTimer: number;
+  jumpTimer: number;
+  isCrouching: boolean;
+  coverTargetX?: number;
+  coverTargetZ?: number;
+  inPlane: boolean;
+  planeJumpProgress: number;
+  planeSeatX: number;
+  planeSeatZ: number;
+  planeSeatYaw: number;
+  showInCabin: boolean;
+  cabinSeated: boolean;
+  targetLandingX: number;
+  targetLandingZ: number;
+  teamId: number;
+  isAlly: boolean;
+  kills: number;
+  nameSprite?: THREE.Sprite;
+  isTrainingDummy?: boolean;
+  respawnTimer?: number;
+  spawnX?: number;
+  spawnZ?: number;
+  netTargetX?: number;
+  netTargetY?: number;
+  netTargetZ?: number;
+  netTargetYaw?: number;
+  netIsAiming?: boolean;
+  stepTimer?: number;
+  isDowned?: boolean;
+  downedHp?: number;
+}
+
+interface RemotePlayerActor {
+  uid: string;
+  name: string;
+  characterId: CharacterId;
+  rig: CharacterRig;
+  hitboxMesh: THREE.Mesh;
+  nameSprite: THREE.Sprite;
+  weaponId: WeaponId;
+  skinId: WeaponSkinId;
+  x: number;
+  y: number;
+  z: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  yaw: number;
+  targetYaw: number;
+  phase: MatchPhase;
+  crouching: boolean;
+  prone: boolean;
+  downed: boolean;
+  aiming: boolean;
+  speed: number;
+  alive: boolean;
+  hp: number;
+  maxHp: number;
+  isAlly: boolean;
+  recoil: number;
+  muzzleTimer: number;
+  emoteId: EmoteId | null;
+  emoteTime: number;
+  vestLv: number;
+  helmetLv: number;
+  backpackLv: number;
+  vehicleId: string | null;
+  seatIndex: number | null;
+  cabinX: number;
+  cabinY: number;
+  cabinZ: number;
+  stepTimer?: number;
+}
+
+interface LobbyPartyActor {
+  uid: string;
+  name: string;
+  characterId: CharacterId;
+  weaponId: WeaponId;
+  skinId: WeaponSkinId;
+  isLocal: boolean;
+  isHost: boolean;
+  rig: CharacterRig;
+  nameSprite: THREE.Sprite;
+  haloRing: THREE.Mesh;
+  haloMat: THREE.MeshBasicMaterial;
+  phaseOffset: number;
+  emoteId: EmoteId | null;
+  emoteTimer: number;
+  emoteElapsed: number;
+}
+
+function createNameplateSprite(label: string, isAlly = false): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 56;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = isAlly ? 'rgba(6, 78, 59, 0.82)' : 'rgba(9, 9, 11, 0.78)';
+  ctx.beginPath();
+  ctx.roundRect(12, 8, 232, 38, 8);
+  ctx.fill();
+  ctx.strokeStyle = isAlly ? 'rgba(16, 185, 129, 0.95)' : 'rgba(245, 158, 11, 0.85)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.font = 'bold 22px sans-serif';
+  ctx.fillStyle = isAlly ? '#d1fae5' : '#fef3c7';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label.slice(0, 16), 128, 27);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(2.0, 0.44, 1);
+  sprite.position.set(0, 2.35, 0);
+  return sprite;
+}
+
+interface TracerFX {
+  mesh: THREE.Mesh;
+  life: number;
+  maxLife: number;
+}
+
+interface ExplosionFX {
+  mesh: THREE.Mesh;
+  life: number;
+  maxLife: number;
+}
+
+interface ActiveGlooWall {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  hp: number;
+  mesh: THREE.Group;
+  colliderMesh: THREE.Mesh;
+}
+
+interface ActiveGrenade {
+  mesh: THREE.Mesh;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  fuse: number;
+  ownerIsPlayer: boolean;
+}
+
+interface ActiveAirdrop {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  landed: boolean;
+  looted: boolean;
+  mesh: THREE.Group;
+}
+
+export interface ActiveLootChest {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  data: LootChestModelData;
+  opened: boolean;
+  openProgress: number;
+  source: 'kill' | 'world';
+  victimName?: string;
+  isLegendary: boolean;
+  rewards: {
+    gold: number;
+    medkits: number;
+    gloo: number;
+    ammo: number;
+    weaponName?: string;
+  };
+}
+
+export interface EngineCallbacks {
+  onHudUpdate: (hud: HudSnapshot) => void;
+  onFloatingDamage: (dmg: FloatingDamage) => void;
+  onKillBanner?: (ev: KillBannerEvent) => void;
+  onMatchEnd: (result: MatchResult) => void;
+  onCutsceneUpdate?: (state: CutsceneState) => void;
+  onContextLostChange?: (lost: boolean) => void;
+  onOnboardingJumpComplete?: () => void;
+}
+
+export class FirestormEngine {
+  private container: HTMLElement;
+  private callbacks: EngineCallbacks;
+  private renderer: THREE.WebGLRenderer;
+  private isSoftwareGl: boolean;
+  private maxAnisotropy: number;
+  private contextLost = false;
+  private contextLostTimerId: number | null = null;
+
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private clock = new THREE.Clock();
+  private frameId = 0;
+  private frameCounter = 0;
+  private disposed = false;
+  private paused = false;
+
+  // Textures & Materials cached
+  private glooTex: THREE.CanvasTexture;
+  private contactShadowTex: THREE.CanvasTexture;
+  private envTexture: THREE.Texture | null = null;
+
+  // Mode
+  private mode: 'splash' | 'onboarding' | 'lobby' | 'match' | 'cutscene' = 'splash';
+  private cutsceneDirector: CutsceneDirector | null = null;
+  private settings: GameSettings = {
+    sensitivity: 1.0,
+    autoLoot: true,
+    soundEnabled: true,
+    showTouchControls: false,
+  };
+
+  // Account-Creation 3D Onboarding & Plane Jump State
+  private onboardingGroup = new THREE.Group();
+  private onboardingBuilt = false;
+  private onboardingStep: OnboardingStep = 'name';
+  private onboardingElapsed = 0;
+  private onboardingStepElapsed = 0;
+  private onboardingPortraitGroup = new THREE.Group();
+  private onboardingPortraitRig: CharacterRig | null = null;
+  private onboardingPortraitPosX = -1.25;
+  private onboardingPortraitYaw = 0.24;
+  private onboardingJumpGroup = new THREE.Group();
+  private onboardingJumpPlane: { group: THREE.Group; propellers: THREE.Object3D[] } | null = null;
+  private onboardingHeroRig: CharacterRig | null = null;
+  private onboardingSquadJumpers: Array<{
+    rig: CharacterRig;
+    offsetX: number;
+    offsetY: number;
+    offsetZ: number;
+    phase: number;
+  }> = [];
+  private onboardingClouds: Array<{ mesh: THREE.Mesh; baseX: number; baseY: number; speed: number }> = [];
+  private onboardingJumpDoneNotified = false;
+
+  // Splash Bermuda skydiving showcase state
+  private splashGroup = new THREE.Group();
+  private splashBuilt = false;
+  private splashJumpers: Array<{
+    rig: CharacterRig;
+    baseX: number;
+    baseY: number;
+    baseZ: number;
+    speedY: number;
+    swayPhase: number;
+    isSkydiver: boolean;
+  }> = [];
+  private splashPlane: { group: THREE.Group; propellers: THREE.Object3D[] } | null = null;
+  private splashClouds: Array<{ mesh: THREE.Mesh; baseX: number; speedZ: number }> = [];
+
+  // Lobby showcase state
+  private lobbyGroup = new THREE.Group();
+  private lobbyActors: LobbyPartyActor[] = [];
+  private lobbyPartyMembers: OnlineRoomPlayer[] = [];
+  private lobbyLocalUid: string | null = null;
+  private lobbyHostUid: string | null = null;
+  private lobbyEmbers: Array<{ mesh: THREE.Mesh; baseX: number; baseZ: number; speedY: number; phase: number }> = [];
+  private lobbyCharacterId: CharacterId = 'kael';
+  private lobbyWeaponId: WeaponId = 'm4a1';
+  private lobbySkinId: WeaponSkinId = 'default';
+  private glooSkinId: GlooSkinId = 'default';
+  private lobbyOrbitYaw = 0.08;
+  private lobbyDragging = false;
+  private lobbyLastX = 0;
+  private activeEmoteId: EmoteId | null = null;
+  private activeEmoteTimer = 0;
+  private activeEmoteElapsed = 0;
+
+  // Match World & Entities
+  private matchGroup = new THREE.Group();
+  private world: WorldData | null = null;
+  private sunLight: THREE.DirectionalLight | null = null;
+  private matchHemiLight: THREE.HemisphereLight | null = null;
+  private safeZoneMesh: THREE.Mesh | null = null;
+  private planeModel: { group: THREE.Group; propellers: THREE.Object3D[] } | null = null;
+  private bots: BotActor[] = [];
+  private remotePlayers = new Map<string, RemotePlayerActor>();
+  private onlineBridge: OnlineMatchBridge | null = null;
+  private unsubOnline: (() => void) | null = null;
+  private botHostUid: string | null = null;
+  private netStateTimer = 0;
+  private botSyncTimer = 0;
+  private vehSyncTimer = 0;
+  private localPlayerName = 'Sobrevivente';
+  private glooWalls: ActiveGlooWall[] = [];
+  private grenades: ActiveGrenade[] = [];
+  private airdrops: ActiveAirdrop[] = [];
+  private tracers: TracerFX[] = [];
+  private explosions: ExplosionFX[] = [];
+  private rainParticles: THREE.Points | null = null;
+  private rainPositions: Float32Array | null = null;
+  private puddlesGroup: THREE.Group | null = null;
+  private lootChests: ActiveLootChest[] = [];
+  private lastChestRewardBanner: { id: string; title: string; rewards: string[] } | null = null;
+  private chestRewardBannerTimer = 0;
+
+  // Match Player State
+  private mapId: MapId = 'bermuda2';
+  private matchRng: () => number = Math.random;
+  private isStreetView = false;
+  private gold = 500;
+  private phase: MatchPhase = 'plane';
+  private difficulty: BotDifficulty = 'veterano';
+  private matchMode: MatchMode = 'classic';
+  private teamSize: TeamSize = 'solo';
+  private totalCombatants = 61;
+  private initialEnemyCount = 60;
+  private isTouchSprinting = false;
+  private gladRound = 1;
+  private gladMaxRounds = 5;
+  private gladPlayerWins = 0;
+  private gladEnemyWins = 0;
+  private gladRoundCountdown = 0;
+  private gladRoundBanner: string | null = null;
+  private gladRoundBannerTimer = 0;
+  private gladResetTimer = 0;
+  private playerRig: CharacterRig | null = null;
+  private playerShadow: THREE.Mesh | null = null;
+  private playerX = 0;
+  private playerY = 60;
+  private playerZ = 0;
+  private playerVy = 0;
+  private playerSpeed = 0;
+  private playerYaw = 0;
+  private camYaw = 0;
+  private camPitch = 0.22;
+  private camShoulderCurrent = 0.62;
+  private sniperBreathPhase = 0;
+  private isGrounded = false;
+  private isCrouching = false;
+  private isProne = false;
+  private isAiming = false;
+  private hp = 200;
+  private maxHp = 200;
+  private ep = 50;
+  private maxEp = 200;
+  private vestLv = 0;
+  private vestDur = 0;
+  private helmetLv = 0;
+  private helmetDur = 0;
+  private backpackLv = 0;
+  private medkits = 1;
+  private glooWallsCount = 2;
+  private grenadesCount = 1;
+  private weapons: [EquippedWeapon | null, EquippedWeapon | null, EquippedWeapon] = [
+    null,
+    null,
+    { id: 'katana', ammoInMag: 0, reserveAmmo: 0 },
+  ];
+  private activeSlot: 0 | 1 | 2 = 2;
+  private fireCooldown = 0;
+  private isReloading = false;
+  private reloadTimer = 0;
+  private reloadTotal = 1.5;
+  private isHealing = false;
+  private healTimer = 0;
+  private recoilAmount = 0;
+  private muzzleTimer = 0;
+  private footstepTimer = 0;
+  private lastEmptyMagSfx = 0;
+  private activeVehicle: VehicleEntity | null = null;
+  private activeVehicleSeatIndex: number | null = null;
+  private vehicleToast: string | null = null;
+  private vehicleToastTimer = 0;
+  private skillActive = false;
+  private skillTimer = 0;
+  private skillCooldownLeft = 0;
+
+  // Match Telemetry
+  private kills = 0;
+  private headshots = 0;
+  private killStreak = 0;
+  private firstBloodClaimed = false;
+  private lastKillTime = -999;
+  private lastCapaBannerTime = -999;
+  private damageDealt = 0;
+  private shotsFired = 0;
+  private shotsHit = 0;
+  private matchDuration = 0;
+  private damageFlash = 0;
+  private hitMarkerState = { active: false, isHeadshot: false, isKill: false, key: 0, timer: 0 };
+  private killFeed: KillFeedEntry[] = [];
+  private minimapBlips: MinimapBlip[] = [];
+  private soundIndicators: Array<{
+    id: string;
+    type: 'footstep' | 'gunshot' | 'explosion';
+    worldX: number;
+    worldZ: number;
+    age: number;
+    maxAge: number;
+    intensity: number;
+    isAlly?: boolean;
+  }> = [];
+  private killerName: string | null = null;
+
+  // Plane trajectory & 25s boarding state
+  private planeStart = new THREE.Vector3(-140, 82, -110);
+  private planeEnd = new THREE.Vector3(140, 82, 110);
+  private planeProgress = 0;
+  private planeYaw = 0;
+  private planeCountdown = 25;
+  private planeCountdownTick = 25;
+  private planeDoorsOpenedSoundPlayed = false;
+  private planeExteriorView = false;
+  private planeCabinGroup: THREE.Group | null = null;
+  private planeCabinDoor: THREE.Object3D | null = null;
+  private planeCabinStatusMat: THREE.MeshStandardMaterial | null = null;
+  private planeCakeMesh: THREE.Group | null = null;
+  private cabinLocalX = 0;
+  private cabinLocalZ = -5.5;
+  private cabinLocalY = 0;
+  private cabinLocalVy = 0;
+  private cabinPlayerYaw = 0;
+  private playerCakesAvailable = 1;
+  private playerCakesOpened = 0;
+  private bonusCakeDropped = false;
+  private cakeGoldBonus = 0;
+  private cabinBotCakeTimer = 3.5;
+  private planeCakeNotifications: Array<{ id: string; playerName: string; rewardText: string }> = [];
+  private lastCakeRewardBanner: { id: string; rewards: string[]; timer: number } | null = null;
+  private busHornTimer = 2.0;
+
+  // Downed ("Deitar"), 2 Chances, Squad Help, & Lojinha ("Novo Futuro") state
+  private isDowned = false;
+  private downedHp = 100;
+  private downedMaxHp = 100;
+  private reviveProgress = 0;
+  private squadHelpRequested = false;
+  private squadHelpStatus: string | null = null;
+  private chancesLeft = 2;
+  private maxChances = 2;
+  private novoFuturoCount = 0;
+  private isVendingOpen = false;
+
+  // Finisher ("Finalizar") execution & white pulse state
+  private finisherTimer = 0;
+  private finisherDuration = 1.45;
+  private finisherTargetBotId: string | null = null;
+  private finisherWeaponId: WeaponId | null = null;
+  private finisherTargetName: string | null = null;
+  private finisherPulse = 0;
+  private finisherImpactDone = false;
+  private finisherStageMask = 0;
+  private finisherCamSnap = false;
+
+  // Jetpack, Swimming, Ramps, Kurama Cutscene, & Anime Cutscene Skills
+  private jetpackEquippedFromShop = false;
+  private hasJetpack = false;
+  private jetpackFuel = 100;
+  private jetpackActive = false;
+  private touchJetpackDown = false;
+  private jetpackSfxTimer = 0;
+  private isSwimming = false;
+  private swimSplashTimer = 0;
+  private vehicleWasOnRamp = new WeakMap<VehicleEntity, boolean>();
+  private kuramaRig: NineTailsRig | null = null;
+  private kuramaPhase: 'none' | 'cutscene' | 'attack' | 'done' = 'none';
+  private kuramaTimer = 0;
+  private planeSmoking = false;
+  private planeSmokeTimer = 0;
+  private smokeParticles: Array<{ mesh: THREE.Mesh; vx: number; vy: number; vz: number; life: number; maxLife: number }> = [];
+  private skillCutsceneTimer = 0;
+  private skillCutsceneDuration = 0;
+  private skillCutsceneChar: CharacterId | null = null;
+  private skillCutsceneApplied = false;
+  private skillVfxMeshes: Array<{ mesh: THREE.Object3D; life: number; maxLife: number }> = [];
+
+  // Safe Zone state
+  private zonePhaseIdx = 0;
+  private zoneTimer = 22;
+  private zoneShrinking = false;
+  private zoneCurrentX = 0;
+  private zoneCurrentZ = 0;
+  private zoneCurrentR = 165;
+  private zoneStartX = 0;
+  private zoneStartZ = 0;
+  private zoneStartR = 165;
+  private zoneTargetX = 0;
+  private zoneTargetZ = 0;
+  private zoneTargetR = 108;
+  private airdropSpawned1 = false;
+  private airdropSpawned2 = false;
+  private gasTickTimer = 0;
+
+  // Input state
+  private keys: Record<string, boolean> = {};
+  private mouseDownLeft = false;
+  private mouseDownRight = false;
+  private pointerLocked = false;
+  private hudPublishTimer = 0;
+  private touchMoveX = 0;
+  private touchMoveY = 0;
+  private touchWheelie = false;
+
+  // Shared tracer geometry & scratch arrays
+  private tracerGeo = new THREE.CylinderGeometry(0.03, 0.03, 1, 6);
+  private blockersScratch: THREE.Object3D[] = [];
+  private hitTargetsScratch: THREE.Object3D[] = [];
+
+  constructor(container: HTMLElement, callbacks: EngineCallbacks) {
+    this.container = container;
+    this.callbacks = callbacks;
+
+    // Detect software WebGL
+    this.isSoftwareGl = (() => {
+      const probe = document.createElement('canvas').getContext('webgl2');
+      if (!probe) return true;
+      const ext = probe.getExtension('WEBGL_debug_renderer_info');
+      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
+      const gpu = String(probe.getParameter(param));
+      probe.getExtension('WEBGL_lose_context')?.loseContext();
+      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    })();
+
+    const mobileTouchHint =
+      typeof window !== 'undefined' &&
+      ((window.matchMedia?.('(pointer: coarse)').matches ?? false) ||
+        (('ontouchstart' in window || (navigator.maxTouchPoints ?? 0) > 0) && window.innerWidth <= 1024));
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl && !mobileTouchHint,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.setClearColor(0x09090b, 1);
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl ? 1 : mobileTouchHint ? 0.78 : Math.min(window.devicePixelRatio, 2)
+    );
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !mobileTouchHint;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.backgroundColor = '#09090b';
+
+    this.maxAnisotropy = mobileTouchHint ? 1 : this.renderer.capabilities.getMaxAnisotropy();
+    this.glooTex = createGlooHexTexture(this.maxAnisotropy);
+    this.contactShadowTex = createContactShadowTexture();
+    this.tracerGeo.rotateX(Math.PI / 2);
+
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(
+      62,
+      (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight),
+      0.15,
+      mobileTouchHint ? 2600 : 6500
+    );
+
+    // Mandatory RoomEnvironment IBL (disabled dynamically in mobile mode for faster fragment shading)
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      this.scene.environment = mobileTouchHint ? null : this.envTexture;
+      pmrem.dispose();
+    } catch {
+      this.envTexture = null;
+      this.scene.environment = null;
+    }
+
+    this.scene.add(this.splashGroup);
+    this.scene.add(this.onboardingGroup);
+    this.scene.add(this.lobbyGroup);
+    this.scene.add(this.matchGroup);
+    this.onboardingGroup.visible = false;
+
+    this.cutsceneDirector = new CutsceneDirector(this.glooTex);
+    this.scene.add(this.cutsceneDirector.group);
+    this.cutsceneDirector.group.visible = false;
+
+    this.bindEvents();
+    this.enterSplash();
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    this.clock.start();
+    this.scheduleNextTick();
+  }
+
+  private bindEvents() {
+    window.addEventListener('resize', this.onResize);
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('mousemove', this.onMouseMove);
+    window.addEventListener('mousedown', this.onMouseDown);
+    window.addEventListener('mouseup', this.onMouseUp);
+    window.addEventListener('wheel', this.onWheel, { passive: true });
+    window.addEventListener('beforeunload', this.onBeforeUnload);
+    document.addEventListener('pointerlockchange', this.onPointerLockChange);
+    document.addEventListener('fullscreenchange', this.onFullscreenChange);
+    this.renderer.domElement.addEventListener('click', this.onCanvasClick);
+    this.renderer.domElement.addEventListener('contextmenu', this.onContextMenu);
+    this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestored);
+    this.renderer.domElement.addEventListener('touchstart', this.onCanvasTouchStart, { passive: true });
+    this.renderer.domElement.addEventListener('touchmove', this.onCanvasTouchMove, { passive: true });
+    this.renderer.domElement.addEventListener('touchend', this.onCanvasTouchEnd, { passive: true });
+  }
+
+  private onCanvasTouchStart = (e: TouchEvent) => {
+    if (this.mode === 'lobby' && e.touches.length > 0) {
+      this.lobbyDragging = true;
+      this.lobbyLastX = e.touches[0].clientX;
+    }
+  };
+
+  private onCanvasTouchMove = (e: TouchEvent) => {
+    if (this.mode === 'lobby' && this.lobbyDragging && e.touches.length > 0) {
+      const dx = e.touches[0].clientX - this.lobbyLastX;
+      this.lobbyLastX = e.touches[0].clientX;
+      this.lobbyOrbitYaw += dx * 0.01;
+    }
+  };
+
+  private onCanvasTouchEnd = () => {
+    this.lobbyDragging = false;
+  };
+
+  private onBeforeUnload = (e: BeforeUnloadEvent) => {
+    if (this.mode === 'match' && this.phase !== 'ended') {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  };
+
+  private lockGameKeys() {
+    const nav = navigator as Navigator & {
+      keyboard?: {
+        lock?: (keyCodes: string[]) => Promise<void>;
+        unlock?: () => void;
+      };
+    };
+    if (document.fullscreenElement && nav.keyboard?.lock) {
+      nav.keyboard.lock(['KeyW', 'KeyR', 'Tab']).catch(() => {});
+    }
+  }
+
+  private unlockGameKeys() {
+    const nav = navigator as Navigator & {
+      keyboard?: {
+        unlock?: () => void;
+      };
+    };
+    nav.keyboard?.unlock?.();
+  }
+
+  private onFullscreenChange = () => {
+    if (document.fullscreenElement && this.mode === 'match') {
+      this.lockGameKeys();
+    } else {
+      this.unlockGameKeys();
+    }
+  };
+
+  public toggleFullscreen() {
+    gameAudio.unlock();
+    if (!document.fullscreenElement) {
+      Promise.resolve(document.documentElement.requestFullscreen?.())
+        .then(() => {
+          this.lockGameKeys();
+        })
+        .catch(() => {});
+    } else {
+      Promise.resolve(document.exitFullscreen?.()).catch(() => {});
+    }
+  }
+
+  private onContextMenu = (e: MouseEvent) => e.preventDefault();
+  private onContextLost = (e: Event) => {
+    e.preventDefault();
+    this.contextLost = true;
+    this.callbacks.onContextLostChange?.(true);
+    if (this.contextLostTimerId !== null) {
+      window.clearTimeout(this.contextLostTimerId);
+    }
+    this.contextLostTimerId = window.setTimeout(() => {
+      if (this.disposed || !this.contextLost) return;
+      try {
+        this.renderer.forceContextRestore?.();
+      } catch {
+        // ignore if unsupported
+      }
+    }, 1400);
+  };
+
+  private onContextRestored = () => {
+    if (this.disposed) return;
+    if (this.contextLostTimerId !== null) {
+      window.clearTimeout(this.contextLostTimerId);
+      this.contextLostTimerId = null;
+    }
+    try {
+      this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.08;
+      this.renderer.setClearColor(0x09090b, 1);
+      const w = this.container.clientWidth || window.innerWidth;
+      const h = this.container.clientHeight || window.innerHeight;
+      this.renderer.setSize(w, h);
+      this.glooTex.needsUpdate = true;
+      this.contactShadowTex.needsUpdate = true;
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const nextEnv = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      this.envTexture?.dispose();
+      this.envTexture = nextEnv;
+      const isMobile = this.settings.showTouchControls;
+      this.scene.environment = isMobile ? null : this.envTexture;
+      pmrem.dispose();
+      this.scene.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.material) return;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        mats.forEach((m) => {
+          const std = m as THREE.MeshStandardMaterial;
+          if (std.map) std.map.needsUpdate = true;
+          m.needsUpdate = true;
+        });
+      });
+    } catch (err) {
+      console.error('[FirestormEngine context restore error]', err);
+    }
+    this.contextLost = false;
+    this.callbacks.onContextLostChange?.(false);
+  };
+
+  private onResize = () => {
+    if (this.disposed) return;
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  };
+
+  private onPointerLockChange = () => {
+    this.pointerLocked = document.pointerLockElement === this.renderer.domElement;
+    if (!this.pointerLocked) {
+      this.mouseDownLeft = false;
+      this.mouseDownRight = false;
+      this.isAiming = false;
+    } else {
+      this.lockGameKeys();
+    }
+    this.publishHud();
+  };
+
+  public requestPointerLock() {
+    if (this.mode !== 'match' || this.phase === 'ended' || this.pointerLocked) return;
+    gameAudio.unlock();
+    try {
+      const maybePromise = this.renderer.domElement.requestPointerLock() as unknown;
+      if (maybePromise && typeof (maybePromise as Promise<void>).catch === 'function') {
+        (maybePromise as Promise<void>).catch(() => {});
+      }
+    } catch {
+      // Ignore in unsupported sandboxes or missing user activation
+    }
+  }
+
+  public releasePointerLock() {
+    if (document.pointerLockElement) {
+      document.exitPointerLock();
+    }
+  }
+
+  private onCanvasClick = () => {
+    if (
+      this.mode === 'match' &&
+      !this.pointerLocked &&
+      this.phase !== 'ended' &&
+      !this.isDowned &&
+      !this.isVendingOpen &&
+      !this.settings.showTouchControls
+    ) {
+      this.requestPointerLock();
+    }
+  };
+
+  private onMouseDown = (e: MouseEvent) => {
+    if (this.mode === 'lobby') {
+      if (e.target === this.renderer.domElement && e.button === 0) {
+        this.lobbyDragging = true;
+        this.lobbyLastX = e.clientX;
+      }
+      return;
+    }
+
+    if (this.mode === 'match') {
+      if (this.isDowned || this.isVendingOpen) return;
+      if (e.button === 0) this.mouseDownLeft = true;
+      if (e.button === 2) {
+        this.mouseDownRight = true;
+        const isDriver = Boolean(this.activeVehicle && this.activeVehicleSeatIndex === 0);
+        if (this.phase === 'combat' && !isDriver && !this.isAiming) {
+          this.isAiming = true;
+          gameAudio.playScopeToggle(true);
+        }
+      }
+    }
+  };
+
+  private onMouseUp = (e: MouseEvent) => {
+    if (e.button === 0) {
+      this.lobbyDragging = false;
+      this.mouseDownLeft = false;
+    }
+    if (e.button === 2) {
+      this.mouseDownRight = false;
+      if (this.isAiming) {
+        this.isAiming = false;
+        gameAudio.playScopeToggle(false);
+      }
+    }
+  };
+
+  private onMouseMove = (e: MouseEvent) => {
+    if (this.mode === 'lobby') {
+      if (this.lobbyDragging) {
+        const dx = e.clientX - this.lobbyLastX;
+        this.lobbyLastX = e.clientX;
+        this.lobbyOrbitYaw += dx * 0.01;
+      }
+      return;
+    }
+
+    if (this.mode === 'match' && this.pointerLocked) {
+      const zoomScale = this.isAiming ? Math.max(0.24, Math.min(1, this.camera.fov / 62)) : 1;
+      const sens = 0.0022 * this.settings.sensitivity * zoomScale;
+      this.camYaw -= e.movementX * sens;
+      this.camPitch = THREE.MathUtils.clamp(this.camPitch + e.movementY * sens, -0.58, 1.15);
+    }
+  };
+
+  private onWheel = (e: WheelEvent) => {
+    if (this.mode !== 'match' || this.phase !== 'combat') return;
+    const dir = e.deltaY > 0 ? 1 : -1;
+    const next = ((this.activeSlot + dir + 3) % 3) as 0 | 1 | 2;
+    this.switchWeaponSlot(next);
+  };
+
+  private onKeyDown = (e: KeyboardEvent) => {
+    this.keys[e.code] = true;
+    if (this.mode !== 'match' || this.phase === 'ended') return;
+
+    if (e.ctrlKey || e.code === 'Tab' || e.code === 'Space') {
+      e.preventDefault();
+    }
+
+    if (this.phase === 'plane') {
+      if ((e.code === 'KeyF' || e.code === 'KeyE') && this.playerCakesAvailable > 0) {
+        this.openBirthdayCake();
+        return;
+      }
+      if (e.code === 'KeyB') {
+        this.honkBattleBus();
+        return;
+      }
+      if (e.code === 'KeyV') {
+        this.planeExteriorView = !this.planeExteriorView;
+        this.publishHud();
+        return;
+      }
+      if (e.code === 'Space') {
+        if (this.planeCountdown > 0) {
+          if (this.cabinLocalY <= 0.05) {
+            this.cabinLocalVy = 7.5;
+            gameAudio.playJump();
+          }
+        } else {
+          this.jumpFromPlane();
+        }
+      }
+      return;
+    }
+    if (this.phase === 'skydiving' && e.code === 'Space') {
+      if (this.playerY - this.getTerrainHeight(this.playerX, this.playerZ) < 130) {
+        this.phase = 'parachute';
+      }
+      return;
+    }
+    if (this.phase !== 'combat') return;
+
+    if (this.isVendingOpen) {
+      if (e.code === 'Escape' || e.code === 'KeyF') {
+        this.closeVendingShop();
+      }
+      return;
+    }
+
+    if (this.isDowned) {
+      if (e.code === 'KeyR') this.requestSquadHelp();
+      if (e.code === 'KeyH' || e.code === 'KeyF') this.useNovoFuturo();
+      return;
+    }
+
+    if (e.code === 'Digit1') this.switchWeaponSlot(0);
+    if (e.code === 'Digit2') this.switchWeaponSlot(1);
+    if (e.code === 'Digit3') this.switchWeaponSlot(2);
+    if (e.code === 'KeyR') this.startReload();
+    if (e.code === 'KeyC') {
+      this.isCrouching = !this.isCrouching;
+      if (this.isCrouching) this.isProne = false;
+      gameAudio.playCrouch();
+    }
+    if (e.code === 'KeyZ') {
+      this.toggleProne();
+    }
+    if (e.code === 'KeyF') this.handleInteract();
+    if (e.code === 'KeyE') {
+      if (this.activeVehicle) {
+        this.switchVehicleSeat();
+      } else if (this.findNearbyVehicle()) {
+        this.enterVehicleRole('passenger');
+      }
+    }
+    if (e.code === 'KeyG') this.deployGlooWall();
+    if (e.code === 'Digit4' || e.code === 'KeyH') this.startHealing();
+    if (e.code === 'Digit5') this.throwGrenade();
+    if (e.code === 'KeyQ') this.activateCharacterSkill();
+    if (e.code === 'KeyV') this.toggleStreetView();
+  };
+
+  private onKeyUp = (e: KeyboardEvent) => {
+    this.keys[e.code] = false;
+  };
+
+  // --- TOUCH / UI HELPERS ---
+  public setTouchMove(nx: number, ny: number) {
+    this.touchMoveX = nx;
+    this.touchMoveY = ny;
+  }
+
+  public setTouchWheelie(active: boolean) {
+    this.touchWheelie = active;
+  }
+
+  public rotateCameraBy(dx: number, dy: number) {
+    const zoomScale = this.isAiming ? Math.max(0.28, Math.min(1, this.camera.fov / 62)) : 1;
+    const sens = 0.004 * this.settings.sensitivity * zoomScale;
+    this.camYaw -= dx * sens;
+    this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * sens, -0.58, 1.15);
+  }
+
+  public triggerFire(active: boolean) {
+    this.mouseDownLeft = active;
+  }
+
+  public toggleAim() {
+    const isDriver = Boolean(this.activeVehicle && this.activeVehicleSeatIndex === 0);
+    if (this.mode !== 'match' || this.phase !== 'combat' || isDriver) return;
+    this.isAiming = !this.isAiming;
+    gameAudio.playScopeToggle(this.isAiming);
+    this.publishHud();
+  }
+
+  public triggerJump() {
+    if (this.phase === 'plane') {
+      if (this.planeCountdown > 0) {
+        if (this.cabinLocalY <= 0.05) {
+          this.cabinLocalVy = 7.5;
+          gameAudio.playJump();
+        }
+      } else {
+        this.jumpFromPlane();
+      }
+    } else if (this.phase === 'skydiving') this.phase = 'parachute';
+    else if (this.phase === 'combat' && !this.activeVehicle) {
+      const gy = this.getTerrainHeight(this.playerX, this.playerZ, this.playerY);
+      if (this.isGrounded || this.playerY <= gy + 0.35) {
+        this.isCrouching = false;
+        this.isProne = false;
+        this.playerVy = 8.4;
+        this.isGrounded = false;
+        gameAudio.playJump();
+        this.publishHud();
+      }
+    }
+  }
+
+  public toggleCrouch() {
+    if (this.mode !== 'match' || this.phase !== 'combat' || this.activeVehicle || this.isDowned) return;
+    this.isCrouching = !this.isCrouching;
+    if (this.isCrouching) {
+      this.isProne = false;
+      this.isTouchSprinting = false;
+    }
+    gameAudio.playCrouch();
+    this.publishHud();
+  }
+
+  public toggleProne() {
+    if (this.mode !== 'match' || this.phase !== 'combat' || this.activeVehicle || this.isDowned) return;
+    this.isProne = !this.isProne;
+    if (this.isProne) {
+      this.isCrouching = false;
+      this.isTouchSprinting = false;
+    }
+    gameAudio.playCrouch();
+    this.publishHud();
+  }
+
+  public toggleSprint() {
+    if (this.mode !== 'match' || (this.phase !== 'combat' && this.phase !== 'plane') || this.activeVehicle) return;
+    this.isTouchSprinting = !this.isTouchSprinting;
+    if (this.isTouchSprinting) {
+      this.isCrouching = false;
+      this.isProne = false;
+      this.isAiming = false;
+    }
+    this.publishHud();
+  }
+
+  public switchTrainingWeapon(weaponId: WeaponId) {
+    if (this.mode !== 'match' || this.matchMode !== 'treinamento') return;
+    const spec = WEAPONS[weaponId];
+    if (weaponId === 'katana') {
+      this.activeSlot = 2;
+    } else {
+      const slot = this.activeSlot === 1 ? 1 : 0;
+      this.weapons[slot] = { id: weaponId, ammoInMag: spec.magSize, reserveAmmo: 999 };
+      this.activeSlot = slot;
+    }
+    this.isReloading = false;
+    this.reloadTimer = 0;
+    this.equipWeaponMeshOnPlayer();
+    gameAudio.playEquip();
+    this.publishHud();
+  }
+
+  public triggerReload() {
+    if (this.mode !== 'match' || this.phase !== 'combat' || this.activeVehicle) return;
+    const eq = this.getActiveWeapon();
+    const spec = WEAPONS[eq.id];
+    if (spec.magSize === 0) {
+      if (this.weapons[0]) this.switchWeaponSlot(0);
+      else if (this.weapons[1]) this.switchWeaponSlot(1);
+    }
+    this.startReload();
+    this.publishHud();
+  }
+
+  public async preloadMap(mapId: MapId, onProgress?: (pct: number) => void): Promise<void> {
+    if (mapId === 'bermuda2') {
+      try {
+        await preloadBermuda2World(this.maxAnisotropy, onProgress);
+      } catch (err) {
+        console.warn('[FirestormEngine] Bermuda #2 indisponível, usando Ilha Bermudas procedural:', err);
+        onProgress?.(100);
+      }
+    } else {
+      onProgress?.(100);
+    }
+  }
+
+  private getWaterLevel(): number {
+    return this.world?.waterLevel ?? -999;
+  }
+
+  private getTerrainHeight(x: number, z: number, currentY?: number, fastGridOnly = false): number {
+    let baseY = 0;
+    if (this.matchMode === 'gladiadores' || this.matchMode === 'treinamento') {
+      baseY = 0;
+    } else if (this.mapId === 'inubia') {
+      baseY = inubiaGroundHeightAt(x, z);
+    } else if (this.mapId === 'bermuda2') {
+      baseY = fastGridOnly ? bermuda2GridHeightAt(x, z) : bermuda2GroundHeightAt(x, z, currentY);
+    } else if (this.mapId === 'laguna') {
+      baseY = lagunaGroundHeightAt(x, z);
+    } else {
+      baseY = groundHeightAt(x, z);
+    }
+    if (!fastGridOnly && this.world) {
+      const rampDeck = sampleRampAndDeckHeight(
+        x,
+        z,
+        currentY ?? baseY,
+        this.world.ramps,
+        this.world.walkableDecks
+      );
+      if (rampDeck.height !== null && rampDeck.height > baseY) {
+        return rampDeck.height;
+      }
+    }
+    return baseY;
+  }
+
+  public setJetpackEquipped(equipped: boolean) {
+    this.jetpackEquippedFromShop = equipped;
+  }
+
+  public setJetpackButton(down: boolean) {
+    this.touchJetpackDown = down;
+  }
+
+  public toggleStreetView() {
+    if (this.mode !== 'match' || this.phase !== 'combat' || this.activeVehicle) return;
+    this.isStreetView = !this.isStreetView;
+    this.publishHud();
+  }
+
+  private applyPerformanceMode() {
+    const isMobile = this.settings.showTouchControls;
+    const quality = this.settings.graphicsQuality ?? (isMobile ? 'suave' : 'padrao');
+    const isSuave = quality === 'suave';
+    const isUltra = quality === 'ultra';
+
+    const targetRatio = this.isSoftwareGl
+      ? isSuave
+        ? 0.85
+        : 1
+      : isSuave
+      ? isMobile
+        ? 0.75
+        : 0.9
+      : isUltra
+      ? Math.min(window.devicePixelRatio, 2)
+      : Math.min(window.devicePixelRatio, 1.4);
+
+    this.renderer.setPixelRatio(targetRatio);
+    const enableShadows = !this.isSoftwareGl && !isSuave;
+    this.renderer.shadowMap.enabled = enableShadows;
+    if (this.sunLight) {
+      this.sunLight.castShadow = enableShadows;
+    }
+    if (this.matchHemiLight) {
+      this.matchHemiLight.intensity = isSuave ? 1.15 : isUltra ? 0.78 : 0.9;
+    }
+    this.scene.environment = isSuave ? null : this.envTexture;
+    this.camera.far = isSuave ? 2600 : isUltra ? 6500 : 3600;
+    if (this.mode === 'match' && this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.density = isSuave
+        ? this.mapId === 'inubia'
+          ? 0.0038
+          : 0.00105
+        : isUltra
+        ? this.mapId === 'inubia'
+          ? 0.0028
+          : 0.00042
+        : this.mapId === 'inubia'
+        ? 0.0032
+        : 0.00062;
+    }
+    this.camera.updateProjectionMatrix();
+    this.onResize();
+  }
+
+  public updateSettings(next: Partial<GameSettings>) {
+    const mobileChanged =
+      next.showTouchControls !== undefined && next.showTouchControls !== this.settings.showTouchControls;
+    const graphicsChanged =
+      next.graphicsQuality !== undefined && next.graphicsQuality !== this.settings.graphicsQuality;
+    this.settings = { ...this.settings, ...next };
+    gameAudio.setEnabled(this.settings.soundEnabled);
+    if (mobileChanged || graphicsChanged) {
+      this.applyPerformanceMode();
+    }
+  }
+
+  // --- ONBOARDING 3D ACCOUNT CREATION & PLANE JUMP ---
+  public enterOnboarding(step: OnboardingStep = 'name') {
+    gameAudio.stopBooyah();
+    this.releasePointerLock();
+    this.unlockGameKeys();
+    this.mode = 'onboarding';
+    this.isStreetView = false;
+    this.isAiming = false;
+    this.mouseDownLeft = false;
+    this.mouseDownRight = false;
+    this.clearMatchObjects();
+    this.matchGroup.visible = false;
+    this.lobbyGroup.visible = false;
+    this.splashGroup.visible = false;
+    this.onboardingGroup.visible = true;
+
+    if (!this.onboardingBuilt) {
+      this.buildOnboardingScene();
+      this.onboardingBuilt = true;
+    }
+    this.setOnboardingStep(step);
+  }
+
+  public setOnboardingStep(step: OnboardingStep) {
+    this.onboardingStep = step;
+    this.onboardingStepElapsed = 0;
+    this.onboardingJumpDoneNotified = false;
+
+    if (step === 'jump') {
+      this.onboardingPortraitGroup.visible = false;
+      this.onboardingJumpGroup.visible = true;
+      this.scene.background = new THREE.Color(0x38bdf8);
+      this.scene.fog = new THREE.FogExp2(0xbae6fd, 0.0042);
+      this.camera.fov = 62;
+      this.camera.updateProjectionMatrix();
+      gameAudio.playBattleCrySfx();
+      return;
+    }
+
+    this.onboardingPortraitGroup.visible = true;
+    this.onboardingJumpGroup.visible = false;
+    this.scene.background = new THREE.Color(0x0b0f17);
+    this.scene.fog = new THREE.FogExp2(0x0b0f17, 0.065);
+    this.camera.fov = 25;
+    this.camera.updateProjectionMatrix();
+
+    if (step === 'name') {
+      this.onboardingPortraitPosX = -1.25;
+      this.onboardingPortraitYaw = 0.24;
+    } else if (step === 'password') {
+      this.onboardingPortraitYaw = Math.PI + 0.12;
+    } else {
+      this.onboardingPortraitYaw = 0.22;
+    }
+  }
+
+  private buildOnboardingScene() {
+    while (this.onboardingGroup.children.length > 0) {
+      this.onboardingGroup.remove(this.onboardingGroup.children[0]);
+    }
+    this.onboardingPortraitGroup.clear();
+    this.onboardingJumpGroup.clear();
+    this.onboardingSquadJumpers = [];
+    this.onboardingClouds = [];
+    this.onboardingJumpPlane = null;
+    this.onboardingHeroRig = null;
+    this.onboardingPortraitRig = null;
+
+    // 1. Close-up Head & Neck Studio Stage (for Name / Password / Botcheck)
+    const pHemi = new THREE.HemisphereLight(0xf1f5f9, 0x09090b, 1.0);
+    const pKey = new THREE.DirectionalLight(0xfff7ed, 2.25);
+    pKey.position.set(2.2, 3.1, 3.6);
+    const pRimRed = new THREE.DirectionalLight(0xef4444, 1.45);
+    pRimRed.position.set(-2.4, 2.2, -1.8);
+    const pRimBlue = new THREE.DirectionalLight(0x38bdf8, 0.75);
+    pRimBlue.position.set(2.4, 1.8, -2.4);
+    this.onboardingPortraitGroup.add(pHemi, pKey, pRimRed, pRimBlue);
+
+    const portraitRig = createCharacterModel('kael');
+    portraitRig.root.position.set(-1.25, 0, 0);
+    this.onboardingPortraitGroup.add(portraitRig.root);
+    this.onboardingPortraitRig = portraitRig;
+    this.onboardingGroup.add(this.onboardingPortraitGroup);
+
+    // 2. High-Altitude Plane Jump Stage (triggered after completing registration!)
+    const jHemi = new THREE.HemisphereLight(0xe0f2fe, 0x365314, 1.15);
+    const jSun = new THREE.DirectionalLight(0xfff7ed, 2.4);
+    jSun.position.set(24, 52, 22);
+    const jRim = new THREE.DirectionalLight(0xf59e0b, 0.85);
+    jRim.position.set(-18, -10, 12);
+    this.onboardingJumpGroup.add(jHemi, jSun, jRim);
+
+    const ocean = new THREE.Mesh(
+      new THREE.PlaneGeometry(1400, 1400),
+      new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.38, metalness: 0.12 })
+    );
+    ocean.rotation.x = -Math.PI / 2;
+    ocean.position.set(0, -110, -40);
+    const island = new THREE.Mesh(
+      new THREE.CylinderGeometry(140, 155, 6, 36),
+      new THREE.MeshStandardMaterial({ color: 0x4d7c0f, roughness: 0.88 })
+    );
+    island.position.set(0, -107, -45);
+    this.onboardingJumpGroup.add(ocean, island);
+
+    // Cargo Plane behind & above the jumpers
+    const plane = createPlaneModel();
+    plane.group.position.set(0.6, 5.2, -14.5);
+    plane.group.rotation.set(0.22, -0.45, -0.15);
+    plane.group.scale.setScalar(0.58);
+    this.onboardingJumpGroup.add(plane.group);
+    this.onboardingJumpPlane = plane;
+
+    // Rushing altitude clouds
+    const cloudMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+    });
+    for (let i = 0; i < 18; i++) {
+      const mesh = new THREE.Mesh(new THREE.SphereGeometry(3.2 + (i % 4) * 1.4, 8, 6), cloudMat);
+      mesh.scale.set(2.2, 0.48, 1.3);
+      const bx = -26 + ((i * 11) % 52);
+      const by = -45 + ((i * 7) % 60);
+      const bz = -8 - ((i * 5) % 45);
+      mesh.position.set(bx, by, bz);
+      this.onboardingJumpGroup.add(mesh);
+      this.onboardingClouds.push({ mesh, baseX: bx, baseY: by, speed: 12 + (i % 4) * 4 });
+    }
+
+    // Hero Red Character (Kael) holding rifle while skydiving + wind bandana!
+    const heroRig = createCharacterModel('kael');
+    const heroWeapon = createWeaponModel('m4a1', 'crimson');
+    heroRig.weaponMount.add(heroWeapon);
+    heroRig.root.position.set(0, 0.2, 0);
+    this.onboardingJumpGroup.add(heroRig.root);
+    this.onboardingHeroRig = heroRig;
+
+    // Other squadmates jumping out of the plane alongside Kael!
+    const buddySpecs: Array<{
+      charId: CharacterId;
+      weaponId: WeaponId;
+      ox: number;
+      oy: number;
+      oz: number;
+    }> = [
+      { charId: 'valk', weaponId: 'scar', ox: -2.4, oy: 0.9, oz: -2.8 },
+      { charId: 'krono', weaponId: 'ak47', ox: 2.3, oy: 0.5, oz: -2.4 },
+      { charId: 'kelly', weaponId: 'mp40', ox: -3.8, oy: 1.9, oz: -5.2 },
+      { charId: 'alok', weaponId: 'ump', ox: 3.6, oy: 1.5, oz: -4.8 },
+      { charId: 'hayato', weaponId: 'm4a1', ox: 0.8, oy: 2.4, oz: -6.4 },
+    ];
+    buddySpecs.forEach((b, idx) => {
+      const rig = createCharacterModel(b.charId);
+      rig.weaponMount.add(createWeaponModel(b.weaponId, 'default'));
+      rig.root.position.set(b.ox, b.oy, b.oz);
+      this.onboardingJumpGroup.add(rig.root);
+      this.onboardingSquadJumpers.push({
+        rig,
+        offsetX: b.ox,
+        offsetY: b.oy,
+        offsetZ: b.oz,
+        phase: idx * 1.15,
+      });
+    });
+
+    this.onboardingGroup.add(this.onboardingJumpGroup);
+    this.onboardingJumpGroup.visible = false;
+  }
+
+  // --- 3D IN-ENGINE CINEMATIC CUTSCENE ---
+  public enterCutscene() {
+    this.releasePointerLock();
+    this.unlockGameKeys();
+    this.mode = 'cutscene';
+    this.isStreetView = false;
+    this.isAiming = false;
+    this.mouseDownLeft = false;
+    this.mouseDownRight = false;
+    this.camera.fov = 62;
+    this.camera.updateProjectionMatrix();
+    this.clearMatchObjects();
+    this.matchGroup.visible = false;
+    this.lobbyGroup.visible = false;
+    this.splashGroup.visible = false;
+    this.onboardingGroup.visible = false;
+    if (this.cutsceneDirector) {
+      this.cutsceneDirector.group.visible = true;
+      this.cutsceneDirector.reset();
+    }
+  }
+
+  public exitCutscene(target: 'splash' | 'lobby' = 'splash') {
+    if (this.cutsceneDirector) {
+      this.cutsceneDirector.group.visible = false;
+    }
+    if (target === 'lobby') {
+      this.enterLobby();
+    } else {
+      this.enterSplash();
+    }
+  }
+
+  public seekCutscene(seconds: number) {
+    this.cutsceneDirector?.seek(seconds);
+  }
+
+  public pauseCutscene(paused: boolean) {
+    if (this.cutsceneDirector) {
+      this.cutsceneDirector.isPaused = paused;
+    }
+  }
+
+  public getDomElement(): HTMLCanvasElement {
+    return this.renderer.domElement;
+  }
+
+  // --- BERMUDA SKYDIVING SPLASH SHOWCASE ---
+  public enterSplash() {
+    gameAudio.setBattleBusMusic(false, true);
+    this.releasePointerLock();
+    this.unlockGameKeys();
+    this.mode = 'splash';
+    this.isStreetView = false;
+    this.isAiming = false;
+    this.mouseDownLeft = false;
+    this.mouseDownRight = false;
+    this.camera.fov = 64;
+    this.camera.updateProjectionMatrix();
+    this.clearMatchObjects();
+    this.matchGroup.visible = false;
+    this.lobbyGroup.visible = false;
+    this.onboardingGroup.visible = false;
+    this.splashGroup.visible = true;
+
+    this.scene.background = new THREE.Color(0x7dd3fc);
+    this.scene.fog = new THREE.FogExp2(0xbae6fd, 0.0038);
+
+    if (!this.splashBuilt) {
+      this.buildSplashScene();
+      this.splashBuilt = true;
+    }
+  }
+
+  private buildSplashScene() {
+    while (this.splashGroup.children.length > 0) {
+      this.splashGroup.remove(this.splashGroup.children[0]);
+    }
+    this.splashJumpers = [];
+    this.splashClouds = [];
+    this.splashPlane = null;
+
+    // Bright tropical high-altitude sunlight
+    const hemi = new THREE.HemisphereLight(0xe0f2fe, 0x365314, 1.05);
+    const sun = new THREE.DirectionalLight(0xfff7ed, 2.3);
+    sun.position.set(35, 70, 25);
+    const rim = new THREE.DirectionalLight(0x38bdf8, 0.9);
+    rim.position.set(-25, 20, -40);
+    this.splashGroup.add(hemi, sun, rim);
+
+    // Distant Sunlit Ocean
+    const ocean = new THREE.Mesh(
+      new THREE.PlaneGeometry(1600, 1600),
+      new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.35, metalness: 0.15 })
+    );
+    ocean.rotation.x = -Math.PI / 2;
+    ocean.position.set(0, -108, -90);
+    this.splashGroup.add(ocean);
+
+    // Bermuda Island Aerial Silhouette Below
+    const beach = new THREE.Mesh(
+      new THREE.CylinderGeometry(165, 175, 4, 48),
+      new THREE.MeshStandardMaterial({ color: 0xd6c08d, roughness: 0.9 })
+    );
+    beach.position.set(0, -106.5, -90);
+    this.splashGroup.add(beach);
+
+    const island = new THREE.Mesh(
+      new THREE.CylinderGeometry(152, 160, 5, 48),
+      new THREE.MeshStandardMaterial({ color: 0x4d7c0f, roughness: 0.88 })
+    );
+    island.position.set(0, -105.5, -90);
+    this.splashGroup.add(island);
+
+    // Winding River across Bermuda
+    const riverMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.25, metalness: 0.2 });
+    for (let i = -5; i <= 5; i++) {
+      const seg = new THREE.Mesh(new THREE.BoxGeometry(16, 0.8, 32), riverMat);
+      seg.position.set(-26 + Math.sin(i * 0.55) * 18, -102.7, -90 + i * 24);
+      seg.rotation.y = Math.cos(i * 0.55) * 0.35;
+      this.splashGroup.add(seg);
+    }
+
+    // Aerial Road Strips & Compound Rooftops (Clock Tower / Pochinok / Factory look)
+    const roadMat = new THREE.MeshStandardMaterial({ color: 0x3f3f46, roughness: 0.9 });
+    const roadA = new THREE.Mesh(new THREE.BoxGeometry(6.5, 0.5, 220), roadMat);
+    roadA.position.set(22, -102.7, -90);
+    roadA.rotation.y = 0.28;
+    const roadB = new THREE.Mesh(new THREE.BoxGeometry(200, 0.5, 5.5), roadMat);
+    roadB.position.set(5, -102.7, -85);
+    roadB.rotation.y = -0.18;
+    this.splashGroup.add(roadA, roadB);
+
+    const roofColors = [0xd97706, 0xb91c1c, 0x71717a, 0xe4e4e7];
+    for (let i = 0; i < 36; i++) {
+      const ang = (i / 36) * Math.PI * 2 + (i % 3) * 0.2;
+      const dist = 24 + (i % 5) * 20;
+      const bw = 6 + (i % 4) * 3.5;
+      const bd = 5 + ((i + 1) % 3) * 3.5;
+      const bh = 3.5 + (i % 4) * 2.2;
+      const bldg = new THREE.Mesh(
+        new THREE.BoxGeometry(bw, bh, bd),
+        new THREE.MeshStandardMaterial({
+          color: roofColors[i % roofColors.length],
+          roughness: 0.8,
+        })
+      );
+      bldg.position.set(Math.cos(ang) * dist, -103 + bh / 2, -90 + Math.sin(ang) * dist);
+      bldg.rotation.y = ang * 0.5;
+      this.splashGroup.add(bldg);
+    }
+
+    // Drifting High-Altitude Clouds
+    const cloudMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    for (let i = 0; i < 22; i++) {
+      const cloud = new THREE.Mesh(new THREE.SphereGeometry(6 + (i % 4) * 3.2, 10, 8), cloudMat);
+      cloud.scale.set(2.3, 0.48, 1.4);
+      const bx = -75 + (i * 17) % 150;
+      const by = -48 - (i % 5) * 9;
+      const bz = -14 - (i * 11) % 95;
+      cloud.position.set(bx, by, bz);
+      this.splashGroup.add(cloud);
+      this.splashClouds.push({ mesh: cloud, baseX: bx, speedZ: 0.8 + (i % 3) * 0.35 });
+    }
+
+    // Cargo Plane flying upper-right over Bermuda
+    this.splashPlane = createPlaneModel();
+    this.splashPlane.group.position.set(16, 12, -28);
+    this.splashPlane.group.rotation.set(0.08, -0.68, -0.14);
+    this.splashPlane.group.scale.setScalar(0.55);
+    this.splashGroup.add(this.splashPlane.group);
+
+    // Hero Left-Foreground Skydiver (inspired by screenshot drop pose)
+    const heroRig = createCharacterModel('kael');
+    updateGearVisuals(heroRig, 2, 0, 2);
+    heroRig.root.position.set(-2.3, 1.4, 3.8);
+    heroRig.root.rotation.set(0.32, 2.35, -0.18);
+    heroRig.root.scale.setScalar(1.12);
+    this.splashGroup.add(heroRig.root);
+    this.splashJumpers.push({
+      rig: heroRig,
+      baseX: -2.3,
+      baseY: 1.4,
+      baseZ: 3.8,
+      speedY: 0,
+      swayPhase: 0,
+      isSkydiver: true,
+    });
+
+    // 14 Animated Falling Parachutists dropping onto Bermuda
+    const charPool: CharacterId[] = ['kael', 'valk', 'krono'];
+    const chuteSpots: Array<[number, number, number, number]> = [
+      [5.5, 4, -10, 0.95],
+      [-8.5, 8, -16, 0.9],
+      [11.5, -2, -20, 0.88],
+      [-14, 1, -26, 0.85],
+      [2.2, 11, -24, 0.86],
+      [-5.2, -9, -18, 0.92],
+      [16.5, 7, -30, 0.82],
+      [-19, 12, -34, 0.8],
+      [7.8, -14, -28, 0.84],
+      [-1.5, -18, -32, 0.8],
+      [21, -8, -38, 0.78],
+      [-23, -12, -40, 0.76],
+      [13, 16, -42, 0.75],
+      [-11, 17, -45, 0.74],
+    ];
+
+    chuteSpots.forEach(([sx, sy, sz, sc], idx) => {
+      const rig = createCharacterModel(charPool[idx % charPool.length]);
+      rig.root.position.set(sx, sy, sz);
+      rig.root.scale.setScalar(sc);
+      rig.root.rotation.y = (idx % 2 === 0 ? 1 : -1) * 0.45;
+      this.splashGroup.add(rig.root);
+      this.splashJumpers.push({
+        rig,
+        baseX: sx,
+        baseY: sy,
+        baseZ: sz,
+        speedY: 2.3 + (idx % 4) * 0.55,
+        swayPhase: idx * 0.85,
+        isSkydiver: false,
+      });
+    });
+  }
+
+  // --- LOBBY SHOWCASE SETUP ---
+  public enterLobby() {
+    gameAudio.stopBooyah();
+    gameAudio.setBattleBusMusic(false, true);
+    this.releasePointerLock();
+    this.unlockGameKeys();
+    this.mode = 'lobby';
+    this.isStreetView = false;
+    this.isAiming = false;
+    this.mouseDownLeft = false;
+    this.mouseDownRight = false;
+    this.camera.fov = 62;
+    this.camera.updateProjectionMatrix();
+    this.clearMatchObjects();
+    this.splashGroup.visible = false;
+    this.onboardingGroup.visible = false;
+    this.matchGroup.visible = false;
+    this.lobbyGroup.visible = true;
+
+    this.scene.background = new THREE.Color(0x0f172a);
+    this.scene.fog = new THREE.FogExp2(0x0f172a, 0.032);
+
+    this.buildLobbyScene();
+  }
+
+  public setPaused(paused: boolean) {
+    this.paused = paused;
+  }
+
+  public setGlooSkin(skinId: GlooSkinId) {
+    this.glooSkinId = skinId;
+    if (this.mode === 'lobby') {
+      this.buildLobbyScene();
+    }
+  }
+
+  public triggerEmote(emoteId: EmoteId) {
+    const spec = EMOTES.find((e) => e.id === emoteId);
+    this.activeEmoteId = emoteId;
+    this.activeEmoteTimer = spec ? spec.duration : 3.5;
+    this.activeEmoteElapsed = 0;
+    if (this.mode === 'match' && this.onlineBridge) {
+      // Force immediate state broadcast so remote players see the emote right away
+      this.netStateTimer = 999;
+    }
+    gameAudio.playEmoteSfx(emoteId);
+  }
+
+  public setLobbySelection(characterId: CharacterId, weaponId: WeaponId, skinId: WeaponSkinId) {
+    this.lobbyCharacterId = characterId;
+    this.lobbyWeaponId = weaponId;
+    this.lobbySkinId = skinId;
+    if (this.mode === 'lobby') {
+      this.rebuildLobbyAvatar();
+    }
+  }
+
+  public setLobbyParty(members: OnlineRoomPlayer[], localUid: string | null, hostUid: string | null) {
+    this.lobbyPartyMembers = members;
+    this.lobbyLocalUid = localUid;
+    this.lobbyHostUid = hostUid;
+    if (this.mode === 'lobby') {
+      this.rebuildLobbyAvatar();
+    }
+  }
+
+  public triggerRemoteLobbyEmote(uid: string, emoteId: EmoteId) {
+    const actor = this.lobbyActors.find((a) => a.uid === uid && !a.isLocal);
+    if (!actor) return;
+    const spec = EMOTES.find((e) => e.id === emoteId);
+    actor.emoteId = emoteId;
+    actor.emoteTimer = spec ? spec.duration : 3.5;
+    actor.emoteElapsed = 0;
+    gameAudio.playEmoteSfx(emoteId);
+  }
+
+  private disposeLobbyActors() {
+    for (const actor of this.lobbyActors) {
+      actor.rig.root.userData.disposed = true;
+      this.lobbyGroup.remove(actor.rig.root);
+      this.lobbyGroup.remove(actor.haloRing);
+      actor.nameSprite.material.map?.dispose();
+      actor.nameSprite.material.dispose();
+      actor.haloRing.geometry.dispose();
+      actor.haloMat.dispose();
+    }
+    this.lobbyActors = [];
+  }
+
+  private buildLobbyScene() {
+    this.disposeLobbyActors();
+    while (this.lobbyGroup.children.length > 0) {
+      this.lobbyGroup.remove(this.lobbyGroup.children[0]);
+    }
+    this.lobbyEmbers = [];
+
+    // Dramatic 3-point Cyber-Arena Squad Lighting
+    const hemi = new THREE.HemisphereLight(0x93c5fd, 0x0f172a, 0.9);
+    const keyLight = new THREE.DirectionalLight(0xfff1d6, 2.35);
+    keyLight.position.set(4.5, 8.5, 6);
+    keyLight.castShadow = !this.isSoftwareGl && !this.settings.showTouchControls;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.bias = -0.0005;
+
+    const rimLight = new THREE.DirectionalLight(0xf59e0b, 1.65);
+    rimLight.position.set(-5, 4.5, -4.5);
+
+    const cyanFill = new THREE.DirectionalLight(0x38bdf8, 1.15);
+    cyanFill.position.set(5.5, 3.2, -3.5);
+
+    this.lobbyGroup.add(hemi, keyLight, rimLight, cyanFill);
+
+    // Tactical Arena Floor
+    const floorTex = createLobbyFloorTexture(this.maxAnisotropy);
+    const floor = new THREE.Mesh(
+      new THREE.CircleGeometry(18, 64),
+      new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.55, metalness: 0.35 })
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.receiveShadow = true;
+    this.lobbyGroup.add(floor);
+
+    // Outer & inner neon deck rings
+    const outerRing = new THREE.Mesh(
+      new THREE.TorusGeometry(6.8, 0.04, 8, 64),
+      new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.38 })
+    );
+    outerRing.rotation.x = Math.PI / 2;
+    outerRing.position.y = 0.02;
+    this.lobbyGroup.add(outerRing);
+
+    const midRing = new THREE.Mesh(
+      new THREE.TorusGeometry(3.85, 0.025, 8, 64),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45 })
+    );
+    midRing.rotation.x = Math.PI / 2;
+    midRing.position.y = 0.03;
+    this.lobbyGroup.add(midRing);
+
+    // Wide Main Squad Stage Platform (fits 1 to 4+ friends together!)
+    const podiumBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(3.1, 3.4, 0.28, 48),
+      new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.28, metalness: 0.85 })
+    );
+    podiumBase.position.y = 0.14;
+    podiumBase.receiveShadow = true;
+    this.lobbyGroup.add(podiumBase);
+
+    const podiumRing = new THREE.Mesh(
+      new THREE.TorusGeometry(3.16, 0.045, 10, 64),
+      new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xf59e0b, emissiveIntensity: 1.0 })
+    );
+    podiumRing.rotation.x = Math.PI / 2;
+    podiumRing.position.y = 0.28;
+    this.lobbyGroup.add(podiumRing);
+
+    // Holographic Backdrop Cyber-Arch behind Squad
+    const archMat = new THREE.MeshStandardMaterial({
+      color: 0x27272a,
+      roughness: 0.3,
+      metalness: 0.85,
+    });
+    const archRing = new THREE.Mesh(new THREE.TorusGeometry(3.9, 0.09, 10, 56, Math.PI), archMat);
+    archRing.position.set(0, 0.2, -3.9);
+    const archGlow = new THREE.Mesh(
+      new THREE.TorusGeometry(3.75, 0.032, 8, 56, Math.PI),
+      new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.72 })
+    );
+    archGlow.position.set(0, 0.2, -3.86);
+    this.lobbyGroup.add(archRing, archGlow);
+
+    // 4 Flanking Illuminated Neon Pillars
+    const pillarSpots: Array<[number, number, number]> = [
+      [-4.1, -3.3, 0xf59e0b],
+      [4.1, -3.3, 0xf59e0b],
+      [-5.4, -1.3, 0x38bdf8],
+      [5.4, -1.3, 0x38bdf8],
+    ];
+    for (const [px, pz, neonCol] of pillarSpots) {
+      const colMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(0.44, 4.6, 0.44),
+        new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.35, metalness: 0.8 })
+      );
+      colMesh.position.set(px, 2.3, pz);
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.1, 4.1, 0.48),
+        new THREE.MeshBasicMaterial({ color: neonCol })
+      );
+      strip.position.set(px, 2.3, pz);
+      this.lobbyGroup.add(colMesh, strip);
+    }
+
+    // Tactical Gloo Wall Showcase & Airdrop Supply Crate
+    const glooShowcase = createGlooWallModel(this.glooTex, this.glooSkinId);
+    glooShowcase.position.set(-4.6, 0, -4.4);
+    glooShowcase.rotation.y = 0.52;
+    this.lobbyGroup.add(glooShowcase);
+
+    const crate = createAirdropModel();
+    crate.position.set(4.5, 0, -4.4);
+    crate.rotation.y = -0.45;
+    if (crate.children[2]) crate.children[2].visible = false;
+    this.lobbyGroup.add(crate);
+
+    // Tactical Supply Boxes flanking the stage
+    const boxMat = new THREE.MeshStandardMaterial({ color: 0x27272a, roughness: 0.65, metalness: 0.4 });
+    const box1 = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.55, 0.65), boxMat);
+    box1.position.set(-3.1, 0.275, -2.6);
+    box1.rotation.y = 0.4;
+    const box2 = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.48, 0.65), boxMat);
+    box2.position.set(3.2, 0.24, -2.5);
+    box2.rotation.y = -0.35;
+    this.lobbyGroup.add(box1, box2);
+
+    // Floating Amber Arena Embers
+    const emberGeo = new THREE.OctahedronGeometry(0.045, 0);
+    const emberMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.8 });
+    for (let i = 0; i < 22; i++) {
+      const em = new THREE.Mesh(emberGeo, emberMat);
+      const ang = (i / 22) * Math.PI * 2;
+      const rad = 2.6 + (i % 4) * 0.95;
+      const bx = Math.cos(ang) * rad;
+      const bz = Math.sin(ang) * rad - 0.5;
+      em.position.set(bx, 0.4 + (i % 5) * 0.75, bz);
+      this.lobbyGroup.add(em);
+      this.lobbyEmbers.push({
+        mesh: em,
+        baseX: bx,
+        baseZ: bz,
+        speedY: 0.35 + (i % 4) * 0.14,
+        phase: i * 0.7,
+      });
+    }
+
+    this.rebuildLobbyAvatar();
+  }
+
+  private rebuildLobbyAvatar() {
+    this.disposeLobbyActors();
+
+    type PartyEntry = {
+      uid: string;
+      name: string;
+      characterId: CharacterId;
+      weaponId: WeaponId;
+      skinId: WeaponSkinId;
+      isLocal: boolean;
+      isHost: boolean;
+    };
+
+    const rawMembers = this.lobbyPartyMembers;
+    const entries: PartyEntry[] = [];
+
+    if (rawMembers.length > 0) {
+      // Put local player first/left-center, then all other real room members side-by-side!
+      const ordered = [...rawMembers].sort((a, b) => {
+        if (a.uid === this.lobbyLocalUid) return -1;
+        if (b.uid === this.lobbyLocalUid) return 1;
+        if (a.uid === this.lobbyHostUid) return -1;
+        if (b.uid === this.lobbyHostUid) return 1;
+        return 0;
+      });
+      for (const m of ordered.slice(0, 6)) {
+        const isLocal = Boolean(this.lobbyLocalUid && m.uid === this.lobbyLocalUid);
+        entries.push({
+          uid: m.uid,
+          name: m.name,
+          characterId: isLocal ? this.lobbyCharacterId : CHARACTERS[m.characterId] ? m.characterId : 'kael',
+          weaponId: isLocal ? this.lobbyWeaponId : WEAPONS[m.weaponId] ? m.weaponId : 'm4a1',
+          skinId: isLocal ? this.lobbySkinId : m.skinId || 'default',
+          isLocal,
+          isHost: m.uid === this.lobbyHostUid,
+        });
+      }
+    }
+
+    if (entries.length === 0) {
+      entries.push({
+        uid: this.lobbyLocalUid || 'local',
+        name: CHARACTERS[this.lobbyCharacterId]?.name || 'Você',
+        characterId: this.lobbyCharacterId,
+        weaponId: this.lobbyWeaponId,
+        skinId: this.lobbySkinId,
+        isLocal: true,
+        isHost: false,
+      });
+    }
+
+    // Tight, awesome side-by-side squad formations (no bots!)
+    const getSlotTransform = (idx: number, total: number): { x: number; z: number; rotY: number; scale: number } => {
+      if (total === 1) {
+        return { x: 0, z: 0.12, rotY: 0.08, scale: 1.04 };
+      }
+      if (total === 2) {
+        return idx === 0
+          ? { x: -0.78, z: 0.14, rotY: 0.16, scale: 1.02 }
+          : { x: 0.78, z: 0.06, rotY: -0.16, scale: 1.02 };
+      }
+      if (total === 3) {
+        if (idx === 0) return { x: 0, z: 0.34, rotY: 0.04, scale: 1.04 };
+        if (idx === 1) return { x: -1.32, z: -0.24, rotY: 0.22, scale: 0.98 };
+        return { x: 1.32, z: -0.24, rotY: -0.22, scale: 0.98 };
+      }
+      if (total === 4) {
+        const spots = [
+          { x: -0.68, z: 0.28, rotY: 0.12, scale: 1.02 },
+          { x: 0.72, z: 0.2, rotY: -0.12, scale: 1.02 },
+          { x: -1.9, z: -0.36, rotY: 0.26, scale: 0.96 },
+          { x: 1.92, z: -0.4, rotY: -0.26, scale: 0.96 },
+        ];
+        return spots[idx] || spots[0];
+      }
+      // 5-6 players in room
+      const spread = (idx - (total - 1) / 2) * 1.08;
+      const backZ = Math.abs(spread) * 0.28;
+      return {
+        x: spread,
+        z: 0.3 - backZ,
+        rotY: -spread * 0.11,
+        scale: idx < 2 ? 1.0 : 0.94,
+      };
+    };
+
+    entries.forEach((entry, idx) => {
+      const slot = getSlotTransform(idx, entries.length);
+      const rig = createCharacterModel(entry.characterId);
+      rig.root.position.set(slot.x, 0.28, slot.z);
+      rig.root.rotation.y = slot.rotY;
+      rig.root.scale.setScalar(slot.scale);
+      updateGearVisuals(rig, 2, 0, 2);
+
+      const wModel = createWeaponModel(entry.weaponId, entry.skinId);
+      rig.weaponMount.add(wModel);
+
+      const labelText = entry.isHost ? `★ ${entry.name}` : entry.name;
+      const nameSprite = createNameplateSprite(labelText, !entry.isLocal);
+      nameSprite.position.set(0, 2.38, 0);
+      rig.root.add(nameSprite);
+
+      const haloMat = new THREE.MeshBasicMaterial({
+        color: entry.isLocal ? 0xf59e0b : 0x10b981,
+        transparent: true,
+        opacity: 0.75,
+        side: THREE.DoubleSide,
+      });
+      const haloRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.56, 32), haloMat);
+      haloRing.rotation.x = -Math.PI / 2;
+      haloRing.position.set(slot.x, 0.295, slot.z);
+
+      this.lobbyGroup.add(rig.root);
+      this.lobbyGroup.add(haloRing);
+
+      this.lobbyActors.push({
+        uid: entry.uid,
+        name: entry.name,
+        characterId: entry.characterId,
+        weaponId: entry.weaponId,
+        skinId: entry.skinId,
+        isLocal: entry.isLocal,
+        isHost: entry.isHost,
+        rig,
+        nameSprite,
+        haloRing,
+        haloMat,
+        phaseOffset: idx * 1.35,
+        emoteId: null,
+        emoteTimer: 0,
+        emoteElapsed: 0,
+      });
+    });
+  }
+
+  // --- MATCH INITIALIZATION ---
+  public startMatch(
+    characterId: CharacterId,
+    skinId: WeaponSkinId,
+    difficulty: BotDifficulty,
+    matchMode: MatchMode,
+    onlineBridge?: OnlineMatchBridge | null,
+    mapId: MapId = 'bermuda2',
+    teamSize: TeamSize = 'solo',
+    noBots = false
+  ) {
+    gameAudio.stopBooyah();
+    gameAudio.stopAnnouncer();
+    gameAudio.unlock();
+    this.lobbyCharacterId = characterId;
+    this.lobbySkinId = skinId;
+    this.difficulty = difficulty;
+    this.matchMode = matchMode;
+    this.teamSize = matchMode === 'treinamento' ? 'solo' : teamSize;
+    // Guarantee a full 3D island map even if Bermuda #2 USDZ failed or didn't finish loading on mobile
+    if (
+      mapId === 'bermuda2' &&
+      matchMode !== 'gladiadores' &&
+      matchMode !== 'treinamento' &&
+      !isBermuda2Loaded()
+    ) {
+      this.mapId = 'bermuda';
+      void preloadBermuda2World(this.maxAnisotropy).catch(() => {});
+    } else {
+      this.mapId = mapId;
+    }
+    const activeMapId = this.mapId;
+    this.isStreetView = false;
+    this.isTouchSprinting = false;
+
+    this.splashGroup.visible = false;
+    this.onboardingGroup.visible = false;
+    this.lobbyGroup.visible = false;
+    this.matchGroup.visible = true;
+    this.mode = 'match';
+    this.isAiming = false;
+    this.mouseDownLeft = false;
+    this.mouseDownRight = false;
+    this.camera.fov = 62;
+    this.camera.updateProjectionMatrix();
+    this.clearMatchObjects();
+
+    this.onlineBridge = onlineBridge ?? null;
+    this.botHostUid = onlineBridge?.botHostUid ?? onlineBridge?.hostUid ?? null;
+    this.localPlayerName = onlineBridge?.myName || (CHARACTERS[characterId]?.name ?? 'Sobrevivente');
+    this.netStateTimer = 0;
+    this.botSyncTimer = 0;
+    this.vehSyncTimer = 0;
+
+    const worldSeed = onlineBridge?.zoneSeed || Math.floor(Math.random() * 100000);
+    this.matchRng = createSeededRandom(worldSeed);
+
+    const remoteHumans = onlineBridge
+      ? onlineBridge.initialPlayers.filter((p) => p.uid !== onlineBridge.myUid)
+      : [];
+    const groupCap = this.teamSize === 'solo' ? 1 : this.teamSize === 'duo' ? 2 : 4;
+    // NEVER spawn fake ALIADO_1 / ally bots! Real teammates come from the room.
+    const botCount = noBots
+      ? 0
+      : matchMode === 'gladiadores'
+      ? remoteHumans.length > 0
+        ? 0
+        : groupCap
+      : matchMode === 'treinamento'
+      ? 10
+      : matchMode === 'blitz'
+      ? 30
+      : 60;
+    this.totalCombatants = 1 + remoteHumans.length + botCount;
+    const remoteEnemiesCount =
+      this.teamSize === 'solo' || matchMode === 'treinamento'
+        ? remoteHumans.length
+        : matchMode === 'gladiadores' && onlineBridge && onlineBridge.initialPlayers.length <= 2
+        ? remoteHumans.length
+        : onlineBridge
+        ? (() => {
+            const list = onlineBridge.initialPlayers;
+            const myIdx = list.findIndex((p) => p.uid === onlineBridge.myUid);
+            const myTeam = Math.floor(Math.max(0, myIdx) / groupCap);
+            return list.filter((_, idx) => Math.floor(idx / groupCap) !== myTeam).length;
+          })()
+        : 0;
+    this.initialEnemyCount = botCount + remoteEnemiesCount;
+
+    // Outdoor sky & horizon fog
+    const isMobile = this.settings.showTouchControls;
+    this.scene.background = new THREE.Color(matchMode === 'gladiadores' ? 0x1e293b : 0x93c5fd);
+    this.scene.fog = new THREE.FogExp2(
+      matchMode === 'gladiadores' ? 0x1e293b : 0x93c5fd,
+      matchMode === 'gladiadores' || matchMode === 'treinamento'
+        ? 0.0022
+        : isMobile
+        ? activeMapId === 'inubia'
+          ? 0.0038
+          : 0.00082
+        : activeMapId === 'inubia'
+        ? 0.003
+        : 0.00045
+    );
+    this.scene.environment = isMobile ? null : this.envTexture;
+
+    // Daylight 3-point rig
+    const hemi = new THREE.HemisphereLight(0xbae6fd, 0x4d7c0f, isMobile ? 1.15 : 0.78);
+    this.matchHemiLight = hemi;
+    const sun = new THREE.DirectionalLight(0xfffbeb, 1.85);
+    sun.position.set(70, 120, 55);
+    if (!this.isSoftwareGl && !isMobile) {
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      const d = 115;
+      sun.shadow.camera.left = -d;
+      sun.shadow.camera.right = d;
+      sun.shadow.camera.top = d;
+      sun.shadow.camera.bottom = -d;
+      sun.shadow.camera.near = 10;
+      sun.shadow.camera.far = 280;
+      sun.shadow.bias = -0.0005;
+      sun.shadow.normalBias = 0.02;
+    }
+    this.sunLight = sun;
+    this.matchGroup.add(hemi, sun, sun.target);
+
+    // Build 3D World (Arena Gladiadores, Ilha de Treinamento, or Selected Battle Royale Map)
+    this.world =
+      matchMode === 'gladiadores'
+        ? buildGladiadoresWorld(this.maxAnisotropy)
+        : matchMode === 'treinamento'
+        ? buildTreinamentoWorld(this.maxAnisotropy)
+        : this.mapId === 'inubia'
+        ? buildInubiaWorld(this.maxAnisotropy, worldSeed)
+        : this.mapId === 'laguna'
+        ? buildLagunaWorld(this.maxAnisotropy, worldSeed)
+        : this.mapId === 'bermuda2'
+        ? buildBermuda2World(this.maxAnisotropy, worldSeed)
+        : buildIslandWorld(this.maxAnisotropy, worldSeed);
+    this.matchGroup.add(this.world.group);
+    this.setupBermudaWeather(matchMode !== 'gladiadores' && matchMode !== 'treinamento' && (this.mapId === 'bermuda' || this.mapId === 'bermuda2'));
+
+    // Safe Zone Glowing Energy Cylinder
+    const zoneH = activeMapId === 'inubia' ? 90 : 380;
+    const zoneGeo = new THREE.CylinderGeometry(1, 1, zoneH, 64, 1, true);
+    const zoneMat = new THREE.MeshBasicMaterial({
+      color: 0x3b82f6,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.safeZoneMesh = new THREE.Mesh(zoneGeo, zoneMat);
+    this.safeZoneMesh.position.y = zoneH / 2;
+    this.safeZoneMesh.visible = matchMode !== 'gladiadores' && matchMode !== 'treinamento';
+    this.matchGroup.add(this.safeZoneMesh);
+
+    this.spawnWorldSupplyChests();
+
+    const isInstantGroundMode = matchMode === 'gladiadores' || matchMode === 'treinamento';
+
+    // Reset Player Stats
+    this.hp = 200;
+    this.maxHp = 200;
+    this.ep = 50;
+    this.vestLv = 0;
+    this.vestDur = 0;
+    this.helmetLv = 0;
+    this.helmetDur = 0;
+    this.backpackLv = 0;
+    this.medkits = 1;
+    this.glooWallsCount = 2;
+    this.grenadesCount = 1;
+    this.weapons = [
+      { id: 'g18', ammoInMag: WEAPONS.g18.magSize, reserveAmmo: 54 },
+      null,
+      { id: 'katana', ammoInMag: 0, reserveAmmo: 0 },
+    ];
+    this.activeSlot = 0;
+    this.isReloading = false;
+    this.isHealing = false;
+    this.isCrouching = false;
+    this.isProne = false;
+    this.isAiming = false;
+    this.activeVehicle = null;
+    this.activeVehicleSeatIndex = null;
+    this.vehicleToast = null;
+    this.vehicleToastTimer = 0;
+    this.skillActive = false;
+    this.skillTimer = 0;
+    this.skillCooldownLeft = 0;
+    this.kills = 0;
+    this.headshots = 0;
+    this.killStreak = 0;
+    this.firstBloodClaimed = false;
+    this.lastKillTime = -999;
+    this.lastCapaBannerTime = -999;
+    this.gold = 500;
+    this.damageDealt = 0;
+    this.shotsFired = 0;
+    this.shotsHit = 0;
+    this.matchDuration = 0;
+    this.damageFlash = 0;
+    this.killFeed = [];
+    this.minimapBlips = [];
+    this.soundIndicators = [];
+    this.killerName = null;
+    this.isDowned = false;
+    this.downedHp = 100;
+    this.downedMaxHp = 100;
+    this.reviveProgress = 0;
+    this.squadHelpRequested = false;
+    this.squadHelpStatus = null;
+    this.chancesLeft = isInstantGroundMode ? 1 : 2;
+    this.maxChances = isInstantGroundMode ? 1 : 2;
+    this.novoFuturoCount = 0;
+    this.isVendingOpen = false;
+    this.finisherTimer = 0;
+    this.finisherDuration = 1.45;
+    this.finisherTargetBotId = null;
+    this.finisherWeaponId = null;
+    this.finisherTargetName = null;
+    this.finisherPulse = 0;
+    this.finisherImpactDone = false;
+    this.finisherStageMask = 0;
+    this.finisherCamSnap = false;
+    this.hasJetpack = this.jetpackEquippedFromShop && matchMode !== 'gladiadores';
+    this.jetpackFuel = 100;
+    this.jetpackActive = false;
+    this.touchJetpackDown = false;
+    this.jetpackSfxTimer = 0;
+    this.isSwimming = false;
+    this.swimSplashTimer = 0;
+    this.kuramaPhase = 'none';
+    this.kuramaTimer = 0;
+    this.planeSmoking = false;
+    this.planeSmokeTimer = 0;
+    this.skillCutsceneTimer = 0;
+    this.skillCutsceneDuration = 0;
+    this.skillCutsceneChar = null;
+    this.skillCutsceneApplied = false;
+    this.busHornTimer = 1.6;
+    this.gladRound = 1;
+    this.gladMaxRounds = 5;
+    this.gladPlayerWins = 0;
+    this.gladEnemyWins = 0;
+    this.gladRoundCountdown = 0;
+    this.gladRoundBanner = null;
+    this.gladRoundBannerTimer = 0;
+    this.gladResetTimer = 0;
+
+    // Safe Zone Init
+    this.zonePhaseIdx = 0;
+    this.zoneTimer = SAFE_ZONE_PHASES[0].wait;
+    this.zoneShrinking = false;
+    this.zoneStartX = 0;
+    this.zoneStartZ = 0;
+    const initialZoneR =
+      matchMode === 'gladiadores' || matchMode === 'treinamento'
+        ? 450
+        : this.mapId === 'inubia'
+        ? 165
+        : this.mapId === 'laguna'
+        ? LAGUNA_ISLAND_RADIUS
+        : this.mapId === 'bermuda2'
+        ? BERMUDA2_ISLAND_RADIUS
+        : 1550;
+    this.zoneCurrentX = 0;
+    this.zoneCurrentZ = 0;
+    this.zoneCurrentR = initialZoneR;
+    this.zoneStartR = initialZoneR;
+    const maxOffset = this.mapId === 'inubia' ? 35 : this.mapId === 'laguna' ? 140 : 220;
+    this.zoneTargetX = isInstantGroundMode ? 0 : (this.matchRng() - 0.5) * maxOffset;
+    this.zoneTargetZ = isInstantGroundMode ? 0 : (this.matchRng() - 0.5) * maxOffset;
+    this.zoneTargetR = isInstantGroundMode ? 450 : SAFE_ZONE_PHASES[0].targetRadius;
+    this.airdropSpawned1 = isInstantGroundMode;
+    this.airdropSpawned2 = isInstantGroundMode;
+
+    // Player 3D Rig
+    this.playerRig = createCharacterModel(characterId);
+    this.playerRig.root.visible = true;
+    this.matchGroup.add(this.playerRig.root);
+
+    // Contact Shadow under Player
+    this.playerShadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.3, 1.3),
+      new THREE.MeshBasicMaterial({ map: this.contactShadowTex, transparent: true, depthWrite: false })
+    );
+    this.playerShadow.rotation.x = -Math.PI / 2;
+    this.matchGroup.add(this.playerShadow);
+
+    if (isInstantGroundMode) {
+      this.phase = 'combat';
+      this.planeCountdown = 0;
+      this.playerCakesAvailable = 0;
+      this.playerCakesOpened = 0;
+      this.planeCakeNotifications = [];
+      this.lastCakeRewardBanner = null;
+      this.isGrounded = true;
+
+      if (matchMode === 'treinamento') {
+        this.playerX = 0;
+        this.playerY = 0;
+        this.playerZ = -11;
+        this.playerVy = 0;
+        this.camYaw = Math.PI;
+        this.playerYaw = Math.PI;
+        this.camPitch = 0.14;
+        this.vestLv = 3;
+        this.vestDur = 180;
+        this.helmetLv = 3;
+        this.helmetDur = 140;
+        this.backpackLv = 3;
+        this.medkits = 5;
+        this.glooWallsCount = 6;
+        this.grenadesCount = 4;
+        this.weapons = [
+          { id: 'm4a1', ammoInMag: WEAPONS.m4a1.magSize, reserveAmmo: 999 },
+          { id: 'mp40', ammoInMag: WEAPONS.mp40.magSize, reserveAmmo: 999 },
+          { id: 'katana', ammoInMag: 0, reserveAmmo: 0 },
+        ];
+        this.activeSlot = 0;
+        updateGearVisuals(this.playerRig, this.vestLv, this.helmetLv, this.backpackLv);
+        this.equipWeaponMeshOnPlayer();
+        this.spawnBots(10);
+      } else {
+        // Gladiadores Instant Arena Setup
+        this.spawnBots(botCount);
+        this.setupGladiadoresRound(1);
+      }
+    } else {
+      // Plane trajectory (synced across all online room players)
+      const planeDist =
+        activeMapId === 'inubia' ? 145 : activeMapId === 'laguna' ? 880 : activeMapId === 'bermuda2' ? 1050 : 1450;
+      const planeAlt = activeMapId === 'inubia' ? 84 : 220;
+      const angle = onlineBridge?.planeAngle !== undefined ? onlineBridge.planeAngle : this.matchRng() * Math.PI * 2;
+      this.planeStart.set(Math.cos(angle) * -planeDist, planeAlt, Math.sin(angle) * -planeDist);
+      this.planeEnd.set(Math.cos(angle) * planeDist, planeAlt, Math.sin(angle) * planeDist);
+      this.planeYaw = Math.atan2(this.planeEnd.x - this.planeStart.x, this.planeEnd.z - this.planeStart.z);
+      this.planeProgress = -0.14;
+      this.planeCountdown = 25.0;
+      this.planeCountdownTick = 25;
+      this.planeDoorsOpenedSoundPlayed = false;
+      this.planeExteriorView = false;
+      this.cabinLocalX = 0;
+      this.cabinLocalZ = -5.5;
+      this.cabinLocalY = 0;
+      this.cabinLocalVy = 0;
+      this.cabinPlayerYaw = this.planeYaw;
+      this.playerCakesAvailable = 1;
+      this.playerCakesOpened = 0;
+      this.bonusCakeDropped = false;
+      this.cakeGoldBonus = 0;
+      this.cabinBotCakeTimer = 3.2;
+      this.planeCakeNotifications = [
+        {
+          id: 'cake_intro',
+          playerName: 'Comissário de Bordo',
+          rewardText: 'Bolo de Aniversário liberado! Ande livremente e abra [F]',
+        },
+      ];
+      this.lastCakeRewardBanner = null;
+
+      this.planeModel = createPlaneModel();
+      _v1.lerpVectors(this.planeStart, this.planeEnd, this.planeProgress);
+      this.planeModel.group.position.copy(_v1);
+      this.planeModel.group.rotation.y = this.planeYaw;
+      this.planeModel.group.visible = false;
+      this.matchGroup.add(this.planeModel.group);
+
+      const cabin = createPlaneCabinModel();
+      this.planeCabinGroup = cabin.group;
+      this.planeCabinDoor = cabin.rampDoor;
+      this.planeCabinStatusMat = cabin.statusLightMat;
+      this.planeCabinGroup.position.copy(_v1);
+      this.planeCabinGroup.rotation.y = this.planeYaw;
+
+      this.planeCakeMesh = createBirthdayCakeModel();
+      this.planeCakeMesh.position.set(0, 0, 4.5);
+      this.planeCabinGroup.add(this.planeCakeMesh);
+      this.matchGroup.add(this.planeCabinGroup);
+
+      this.phase = 'plane';
+      gameAudio.setLobbyMusic(false);
+      gameAudio.setBattleBusMusic(true, true);
+      this.equipWeaponMeshOnPlayer();
+      this.playerX = this.planeStart.x;
+      this.playerY = this.planeStart.y;
+      this.playerZ = this.planeStart.z;
+      this.playerVy = 0;
+      this.camYaw = this.planeYaw;
+      this.camPitch = 0.25;
+      this.spawnBots(botCount);
+    }
+
+    if (isInstantGroundMode) {
+      gameAudio.setBattleBusMusic(false, true);
+    }
+
+    if (onlineBridge) {
+      for (const rp of remoteHumans) {
+        this.ensureRemotePlayer(rp.uid, rp.name, rp.characterId, rp.weaponId, rp.skinId);
+      }
+      this.unsubOnline = onlineBridge.subscribe({
+        onRemoteState: (st) => this.handleRemoteState(st),
+        onRemoteFire: (fire) => this.handleRemoteFire(fire),
+        onRemoteGloo: (gl) => this.spawnGlooWallAt(gl.id, gl.x, gl.y, gl.z, gl.yaw, gl.skinId),
+        onRemoteGlooDestroy: (id) => this.handleRemoteGlooDestroy(id),
+        onRemoteLootPickup: (lootId) => this.handleRemoteLootPickup(lootId),
+        onYouWereHit: (hit) => this.damagePlayer(hit.damage, hit.attackerName, hit.isHeadshot, false),
+        onPvpEliminated: (ev) => this.handlePvpEliminated(ev),
+        onBotHostChanged: (uid) => {
+          this.botHostUid = uid;
+        },
+        onBotsSync: (bots) => this.handleBotsSync(bots),
+        onBotFire: (fire) => this.handleBotFire(fire),
+        onBotDamaged: (ev) => this.handleBotDamaged(ev),
+        onBotKilled: (ev) => this.handleBotKilled(ev),
+        onBotRespawn: (ev) => this.handleBotRespawn(ev),
+        onVehicleSync: (veh) => this.handleVehicleSync(veh),
+        onVehicleRejected: (reason) => this.showVehicleToast(reason),
+        onAirdropSpawn: (drop) => this.handleRemoteAirdropSpawn(drop),
+        onAirdropLooted: (id) => this.handleRemoteAirdropLooted(id),
+        onBarrelExploded: (id) => this.handleRemoteBarrelExploded(id),
+        onRemoteGrenade: (gr) => this.handleRemoteGrenade(gr),
+        onRemoteLeave: (uid) => this.removeRemotePlayer(uid),
+      });
+    }
+
+    if (!this.isSoftwareGl) {
+      try {
+        this.renderer.compile(this.scene, this.camera);
+      } catch {
+        // Ignore non-fatal mobile WebGL shader precompile errors
+      }
+    }
+
+    this.publishHud();
+  }
+
+  private isBotAuthority(): boolean {
+    return !this.onlineBridge || this.botHostUid === this.onlineBridge.myUid;
+  }
+
+  private showVehicleToast(msg: string) {
+    this.vehicleToast = msg;
+    this.vehicleToastTimer = 2.6;
+    this.publishHud();
+  }
+
+  private clearMatchObjects() {
+    if (this.unsubOnline) {
+      this.unsubOnline();
+      this.unsubOnline = null;
+    }
+    this.onlineBridge = null;
+    this.botHostUid = null;
+    this.activeVehicle = null;
+    this.activeVehicleSeatIndex = null;
+    this.vehicleToast = null;
+    this.vehicleToastTimer = 0;
+    for (const rp of this.remotePlayers.values()) {
+      rp.rig.root.userData.disposed = true;
+      rp.nameSprite.material.map?.dispose();
+      rp.nameSprite.material.dispose();
+    }
+    this.remotePlayers.clear();
+    if (this.playerRig) this.playerRig.root.userData.disposed = true;
+    for (const bot of this.bots) {
+      bot.rig.root.userData.disposed = true;
+    }
+
+    while (this.matchGroup.children.length > 0) {
+      this.matchGroup.remove(this.matchGroup.children[0]);
+    }
+    this.world = null;
+    this.sunLight = null;
+    this.rainParticles = null;
+    this.rainPositions = null;
+    this.puddlesGroup = null;
+    this.bots = [];
+    this.glooWalls = [];
+    this.grenades = [];
+    this.airdrops = [];
+    this.lootChests = [];
+    this.lastChestRewardBanner = null;
+    this.chestRewardBannerTimer = 0;
+    this.tracers = [];
+    this.explosions = [];
+    this.smokeParticles = [];
+    this.skillVfxMeshes = [];
+    this.kuramaRig = null;
+    this.playerRig = null;
+    this.planeModel = null;
+    this.planeCabinGroup = null;
+    this.planeCabinDoor = null;
+    this.planeCabinStatusMat = null;
+    this.planeCakeMesh = null;
+  }
+
+  private isRemoteUidAlly(uid: string): boolean {
+    if (!this.onlineBridge) return false;
+    if (uid === this.onlineBridge.myUid) return true;
+    if (this.matchMode === 'treinamento') return false;
+    const list = this.onlineBridge.initialPlayers;
+    const myIdx = list.findIndex((p) => p.uid === this.onlineBridge!.myUid);
+    const rpIdx = list.findIndex((p) => p.uid === uid);
+    if (this.matchMode === 'gladiadores') {
+      if (list.length <= 2 || this.teamSize === 'solo') return false;
+      const cap = this.teamSize === 'duo' ? 2 : 4;
+      return myIdx >= 0 && rpIdx >= 0 && Math.floor(myIdx / cap) === Math.floor(rpIdx / cap);
+    }
+    if (this.teamSize === 'solo') return false;
+    const cap = this.teamSize === 'duo' ? 2 : 4;
+    if (myIdx < 0 || rpIdx < 0) return true;
+    return Math.floor(myIdx / cap) === Math.floor(rpIdx / cap);
+  }
+
+  private ensureRemotePlayer(
+    uid: string,
+    name: string,
+    characterId: CharacterId,
+    weaponId: WeaponId,
+    skinId?: WeaponSkinId
+  ): RemotePlayerActor {
+    const existing = this.remotePlayers.get(uid);
+    if (existing) return existing;
+
+    const validChar: CharacterId = CHARACTERS[characterId] ? characterId : 'kael';
+    const validWeapon: WeaponId = WEAPONS[weaponId] ? weaponId : 'm4a1';
+    const initialSkin: WeaponSkinId =
+      skinId || this.onlineBridge?.initialPlayers.find((p) => p.uid === uid)?.skinId || 'default';
+    const isAlly = this.isRemoteUidAlly(uid);
+    const rig = createCharacterModel(validChar);
+    rig.weaponMount.add(createWeaponModel(validWeapon, initialSkin));
+    updateGearVisuals(rig, 0, 0, 0);
+
+    const hitboxMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.9, 1.85, 0.9),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    hitboxMesh.position.y = 0.92;
+    hitboxMesh.userData.remoteUid = uid;
+    rig.root.add(hitboxMesh);
+
+    const nameSprite = createNameplateSprite(name, isAlly);
+    rig.root.add(nameSprite);
+    rig.root.traverse((obj) => {
+      obj.frustumCulled = false;
+    });
+    rig.root.visible = false;
+    this.matchGroup.add(rig.root);
+
+    const actor: RemotePlayerActor = {
+      uid,
+      name,
+      characterId: validChar,
+      rig,
+      hitboxMesh,
+      nameSprite,
+      weaponId: validWeapon,
+      skinId: initialSkin,
+      x: this.planeStart.x,
+      y: this.planeStart.y,
+      z: this.planeStart.z,
+      targetX: this.planeStart.x,
+      targetY: this.planeStart.y,
+      targetZ: this.planeStart.z,
+      yaw: this.planeYaw,
+      targetYaw: this.planeYaw,
+      phase: 'plane',
+      crouching: false,
+      prone: false,
+      downed: false,
+      aiming: false,
+      speed: 0,
+      alive: true,
+      hp: 200,
+      maxHp: 200,
+      isAlly,
+      recoil: 0,
+      muzzleTimer: 0,
+      emoteId: null,
+      emoteTime: 0,
+      vestLv: 0,
+      helmetLv: 0,
+      backpackLv: 0,
+      vehicleId: null,
+      seatIndex: null,
+      cabinX: 0,
+      cabinY: 0,
+      cabinZ: -5.5,
+      stepTimer: 0.25,
+    };
+    this.remotePlayers.set(uid, actor);
+    return actor;
+  }
+
+  private handleRemoteState(st: RemotePlayerState) {
+    if (this.onlineBridge && st.uid === this.onlineBridge.myUid) return;
+    const actor = this.ensureRemotePlayer(st.uid, st.name, st.characterId, st.weaponId, st.skinId);
+    actor.targetX = st.x;
+    actor.targetY = st.y;
+    actor.targetZ = st.z;
+    actor.targetYaw = st.yaw;
+    actor.phase = st.phase;
+    actor.crouching = st.crouching;
+    actor.prone = Boolean(st.prone);
+    actor.downed = Boolean(st.downed);
+    actor.aiming = st.aiming;
+    actor.speed = st.speed;
+    actor.alive = st.alive;
+    if (Number.isFinite(st.hp)) {
+      actor.hp = Math.max(0, Math.min(250, st.hp));
+    }
+
+    const nextEmote = (st.emoteId ?? null) as EmoteId | null;
+    if (nextEmote && (nextEmote !== actor.emoteId || (st.emoteTime ?? 0) < actor.emoteTime - 0.35)) {
+      const dist = Math.hypot(st.x - this.playerX, st.z - this.playerZ);
+      if (this.phase === 'plane' || dist < 30) {
+        gameAudio.playEmoteSfx(nextEmote);
+      }
+    }
+    actor.emoteId = nextEmote;
+    actor.emoteTime = Number.isFinite(st.emoteTime) ? Number(st.emoteTime) : 0;
+
+    if (typeof st.cabinX === 'number') actor.cabinX = st.cabinX;
+    if (typeof st.cabinY === 'number') actor.cabinY = st.cabinY;
+    if (typeof st.cabinZ === 'number') actor.cabinZ = st.cabinZ;
+
+    actor.vehicleId = st.vehicleId ?? null;
+    actor.seatIndex = typeof st.seatIndex === 'number' ? st.seatIndex : null;
+
+    const nextWeapon = st.weaponId && WEAPONS[st.weaponId] ? st.weaponId : actor.weaponId;
+    const nextSkin = (st.skinId || actor.skinId) as WeaponSkinId;
+    if (nextWeapon !== actor.weaponId || nextSkin !== actor.skinId) {
+      actor.weaponId = nextWeapon;
+      actor.skinId = nextSkin;
+      actor.rig.weaponMount.children = [actor.rig.muzzleFlash];
+      actor.rig.weaponMount.add(createWeaponModel(nextWeapon, nextSkin));
+    }
+
+    const nextVest = typeof st.vestLv === 'number' ? st.vestLv : actor.vestLv;
+    const nextHelm = typeof st.helmetLv === 'number' ? st.helmetLv : actor.helmetLv;
+    const nextPack = typeof st.backpackLv === 'number' ? st.backpackLv : actor.backpackLv;
+    if (nextVest !== actor.vestLv || nextHelm !== actor.helmetLv || nextPack !== actor.backpackLv) {
+      actor.vestLv = nextVest;
+      actor.helmetLv = nextHelm;
+      actor.backpackLv = nextPack;
+      updateGearVisuals(actor.rig, nextVest, nextHelm, nextPack);
+    }
+  }
+
+  private handleRemoteFire(data: {
+    uid: string;
+    weaponId: WeaponId;
+    sx: number;
+    sy: number;
+    sz: number;
+    ex: number;
+    ey: number;
+    ez: number;
+  }) {
+    const actor = this.remotePlayers.get(data.uid);
+    if (actor) {
+      actor.rig.muzzleFlash.visible = true;
+      actor.muzzleTimer = 0.06;
+      actor.recoil = 0.5;
+    }
+    const dist = Math.hypot(data.sx - this.playerX, data.sz - this.playerZ);
+    if (dist < 105) {
+      const pan = this.getSpatialAudioPan(data.sx, data.sz);
+      gameAudio.playGunshot(WEAPONS[data.weaponId] ? data.weaponId : 'm4a1', dist, pan);
+      this.minimapBlips.push({ x: data.sx, z: data.sz, type: 'bot_fire', age: 0 });
+      this.pushSoundIndicator(
+        `shot_${data.uid}`,
+        'gunshot',
+        data.sx,
+        data.sz,
+        1 - dist / 105,
+        0.9,
+        Boolean(actor?.isAlly)
+      );
+    }
+    this.spawnTracer(_v1.set(data.sx, data.sy, data.sz), _v2.set(data.ex, data.ey, data.ez), 0x38bdf8);
+  }
+
+  private handleBotsSync(syncedBots: SyncedBotState[]) {
+    if (this.isBotAuthority()) return;
+    for (const sb of syncedBots) {
+      const bot = this.bots.find((b) => b.id === sb.i);
+      if (!bot) continue;
+      if (bot.inPlane && !sb.ip) {
+        bot.inPlane = false;
+        bot.x = sb.x;
+        bot.y = sb.y;
+        bot.z = sb.z;
+        bot.rig.root.visible = sb.al;
+      } else if (!bot.inPlane && sb.ip) {
+        bot.inPlane = true;
+      }
+      bot.netTargetX = sb.x;
+      bot.netTargetY = sb.y;
+      bot.netTargetZ = sb.z;
+      bot.netTargetYaw = sb.yw;
+      bot.isCrouching = sb.c;
+      bot.isParachuting = sb.p;
+      bot.netIsAiming = sb.a;
+      this.setBotDownedState(bot, Boolean(sb.d));
+
+      if (sb.w && WEAPONS[sb.w] && bot.weaponId !== sb.w) {
+        bot.weaponId = sb.w;
+        bot.rig.weaponMount.children = [bot.rig.muzzleFlash];
+        bot.rig.weaponMount.add(createWeaponModel(sb.w, 'default'));
+      }
+
+      if (bot.alive && !sb.al) {
+        bot.alive = false;
+        bot.hp = 0;
+        this.setBotDownedState(bot, false);
+        bot.rig.root.visible = false;
+      } else if (!bot.alive && sb.al) {
+        bot.alive = true;
+        bot.hp = sb.hp;
+        this.setBotDownedState(bot, Boolean(sb.d));
+        bot.x = sb.x;
+        bot.y = sb.y;
+        bot.z = sb.z;
+        bot.rig.root.position.set(sb.x, sb.y, sb.z);
+        bot.rig.root.visible = true;
+      } else if (bot.alive) {
+        if (bot.isDowned) {
+          bot.downedHp = sb.hp;
+        } else {
+          bot.hp = sb.hp;
+        }
+      }
+    }
+  }
+
+  private handleBotFire(data: {
+    botId: string;
+    weaponId: WeaponId;
+    sx: number;
+    sy: number;
+    sz: number;
+    ex: number;
+    ey: number;
+    ez: number;
+  }) {
+    if (this.isBotAuthority()) return;
+    const bot = this.bots.find((b) => b.id === data.botId);
+    if (bot && bot.alive) {
+      bot.rig.muzzleFlash.visible = true;
+      bot.muzzleTimer = 0.06;
+      bot.recoil = 0.5;
+    }
+    const dist = Math.hypot(data.sx - this.playerX, data.sz - this.playerZ);
+    if (dist < 95) {
+      const pan = this.getSpatialAudioPan(data.sx, data.sz);
+      gameAudio.playGunshot(WEAPONS[data.weaponId] ? data.weaponId : 'm4a1', dist, pan);
+      this.minimapBlips.push({ x: data.sx, z: data.sz, type: 'bot_fire', age: 0 });
+      this.pushSoundIndicator(
+        `shot_${data.botId}`,
+        'gunshot',
+        data.sx,
+        data.sz,
+        1 - dist / 95,
+        0.85,
+        Boolean(bot?.isAlly)
+      );
+    }
+    this.spawnTracer(
+      _v1.set(data.sx, data.sy, data.sz),
+      _v2.set(data.ex, data.ey, data.ez),
+      bot?.isAlly ? 0x34d399 : 0xfca5a5
+    );
+  }
+
+  private handleBotDamaged(data: { botId: string; hp: number; downed?: boolean }) {
+    const bot = this.bots.find((b) => b.id === data.botId);
+    if (bot && bot.alive) {
+      if (data.downed && !bot.isDowned) {
+        this.setBotDownedState(bot, true);
+        bot.downedHp = Math.max(1, data.hp);
+        bot.hp = 1;
+        gameAudio.playDownedSfx();
+      } else if (bot.isDowned) {
+        bot.downedHp = Math.max(0, data.hp);
+      } else {
+        bot.hp = Math.max(0, data.hp);
+      }
+    }
+  }
+
+  private handleBotKilled(ev: {
+    botId: string;
+    killerUid: string;
+    killerName: string;
+    botName: string;
+    weaponName: string;
+    isHeadshot: boolean;
+    x: number;
+    y: number;
+    z: number;
+  }) {
+    const bot = this.bots.find((b) => b.id === ev.botId);
+    if (!bot || !bot.alive) return;
+
+    bot.alive = false;
+    bot.hp = 0;
+    this.setBotDownedState(bot, false);
+    bot.rig.root.visible = false;
+    if (this.matchMode === 'treinamento') {
+      bot.respawnTimer = bot.isTrainingDummy ? 1.5 : 2.5;
+    }
+
+    const amKiller = Boolean(this.onlineBridge && ev.killerUid && ev.killerUid === this.onlineBridge.myUid);
+    if (amKiller) {
+      this.kills += 1;
+      this.hitMarkerState = {
+        active: true,
+        isHeadshot: ev.isHeadshot,
+        isKill: true,
+        key: this.hitMarkerState.key + 1,
+        timer: 0.24,
+      };
+      gameAudio.playHitmarker(ev.isHeadshot, true);
+      this.registerPlayerKill(ev.botName, ev.weaponName, ev.isHeadshot);
+    }
+
+    this.pushKillFeed({
+      killer: ev.killerName,
+      victim: ev.botName,
+      weapon: ev.weaponName,
+      isHeadshot: ev.isHeadshot,
+      isPlayerKiller: amKiller,
+      isPlayerVictim: false,
+    });
+
+    if (this.world && this.matchMode !== 'treinamento' && this.matchMode !== 'gladiadores') {
+      this.spawnLootChest(ev.x, ev.y, ev.z, ev.botName, 'kill', ev.isHeadshot);
+      const med = this.world.loots.find((l) => l.collected && l.category === 'medkit');
+      if (med) {
+        med.collected = false;
+        med.x = ev.x;
+        med.y = ev.y;
+        med.z = ev.z;
+        med.mesh.position.set(ev.x, ev.y, ev.z);
+        med.mesh.visible = true;
+      }
+    }
+  }
+
+  private handleBotRespawn(ev: {
+    botId: string;
+    hp: number;
+    maxHp: number;
+    x: number;
+    y: number;
+    z: number;
+  }) {
+    const bot = this.bots.find((b) => b.id === ev.botId);
+    if (!bot) return;
+    bot.alive = true;
+    bot.hp = Math.max(1, ev.hp);
+    bot.maxHp = Math.max(1, ev.maxHp);
+    this.setBotDownedState(bot, false);
+    bot.x = ev.x;
+    bot.y = ev.y;
+    bot.z = ev.z;
+    bot.netTargetX = ev.x;
+    bot.netTargetY = ev.y;
+    bot.netTargetZ = ev.z;
+    bot.respawnTimer = 0;
+    bot.rig.root.position.set(ev.x, ev.y, ev.z);
+    bot.rig.root.visible = true;
+    bot.rig.root.updateMatrixWorld(true);
+  }
+
+  private handleVehicleSync(sv: SyncedVehicleState) {
+    if (!this.world) return;
+    const v = this.world.vehicles.find((veh) => veh.id === sv.id);
+    if (!v) return;
+
+    v.seats = [...sv.seats] as [string | null, string | null, string | null, string | null];
+    v.driverId = sv.seats[0];
+    v.hp = sv.hp;
+
+    const myUid = this.onlineBridge?.myUid;
+    const mySeat = myUid ? v.seats.indexOf(myUid) : -1;
+
+    if (mySeat >= 0) {
+      const wasEntering = this.activeVehicle !== v;
+      this.activeVehicle = v;
+      this.activeVehicleSeatIndex = mySeat;
+      this.isHealing = false;
+      this.activeEmoteId = null;
+      if (mySeat === 0) {
+        this.isAiming = false;
+      }
+      if (wasEntering) {
+        gameAudio.playPickup();
+      }
+    } else if (this.activeVehicle === v) {
+      this.activeVehicle = null;
+      this.activeVehicleSeatIndex = null;
+    }
+
+    // Non-driver syncs vehicle transform smoothly from driver updates
+    if (mySeat !== 0) {
+      const firstSync = v.targetX === undefined;
+      v.targetX = sv.x;
+      v.targetY = sv.y;
+      v.targetZ = sv.z;
+      v.targetYaw = sv.yaw;
+      v.targetSpeed = sv.speed;
+      v.targetWheeliePitch = sv.wheeliePitch ?? 0;
+      if (firstSync || Math.hypot(sv.x - v.x, sv.z - v.z) > 28) {
+        v.x = sv.x;
+        v.y = sv.y;
+        v.z = sv.z;
+        v.yaw = sv.yaw;
+        v.speed = sv.speed;
+        v.wheeliePitch = sv.wheeliePitch ?? 0;
+        v.group.position.set(v.x, v.y, v.z);
+        v.group.rotation.y = v.yaw;
+        if (v.wheeliePivot) {
+          v.wheeliePivot.rotation.x = -(v.wheeliePitch ?? 0);
+        }
+      }
+    }
+    this.publishHud();
+  }
+
+  private handleRemoteAirdropSpawn(drop: { id: string; x: number; z: number }) {
+    if (this.airdrops.some((a) => a.id === drop.id)) return;
+    const mesh = createAirdropModel();
+    mesh.position.set(drop.x, 75, drop.z);
+    this.matchGroup.add(mesh);
+    this.airdrops.push({
+      id: drop.id,
+      x: drop.x,
+      y: 75,
+      z: drop.z,
+      landed: false,
+      looted: false,
+      mesh,
+    });
+  }
+
+  private handleRemoteAirdropLooted(id: string) {
+    const drop = this.airdrops.find((d) => d.id === id);
+    if (drop) drop.looted = true;
+  }
+
+  private handleRemoteBarrelExploded(id: string) {
+    if (!this.world) return;
+    const br = this.world.barrels.find((b) => b.id === id);
+    if (!br || br.exploded) return;
+    br.exploded = true;
+    br.mesh.visible = false;
+    this.triggerExplosion(br.x, br.y + 0.8, br.z, 9.5, 130, false, false);
+  }
+
+  private handleRemoteGrenade(gr: {
+    x: number;
+    y: number;
+    z: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    fuse: number;
+  }) {
+    const mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.18, 10, 10),
+      new THREE.MeshStandardMaterial({ color: 0x3f6212, roughness: 0.4, metalness: 0.5 })
+    );
+    mesh.position.set(gr.x, gr.y, gr.z);
+    this.matchGroup.add(mesh);
+    this.grenades.push({
+      mesh,
+      x: gr.x,
+      y: gr.y,
+      z: gr.z,
+      vx: gr.vx,
+      vy: gr.vy,
+      vz: gr.vz,
+      fuse: gr.fuse,
+      ownerIsPlayer: false,
+    });
+  }
+
+  private handleRemoteGlooDestroy(id: string) {
+    const gw = this.glooWalls.find((g) => g.id === id);
+    if (gw) this.destroyGlooWall(gw, false);
+  }
+
+  private handlePvpEliminated(ev: {
+    killerUid: string;
+    killerName: string;
+    victimUid: string;
+    victimName: string;
+    weaponName: string;
+    isHeadshot: boolean;
+  }) {
+    const victimActor = this.remotePlayers.get(ev.victimUid);
+    if (victimActor) {
+      victimActor.alive = false;
+      victimActor.rig.root.visible = false;
+    }
+    const amKiller = this.onlineBridge?.myUid === ev.killerUid;
+    const amVictim = this.onlineBridge?.myUid === ev.victimUid;
+    if (amKiller) {
+      this.kills += 1;
+      this.hitMarkerState = {
+        active: true,
+        isHeadshot: ev.isHeadshot,
+        isKill: true,
+        key: this.hitMarkerState.key + 1,
+        timer: 0.25,
+      };
+      gameAudio.playHitmarker(ev.isHeadshot, true);
+      this.registerPlayerKill(ev.victimName, ev.weaponName, ev.isHeadshot);
+    }
+    this.pushKillFeed({
+      killer: ev.killerName,
+      victim: ev.victimName,
+      weapon: ev.weaponName,
+      isHeadshot: ev.isHeadshot,
+      isPlayerKiller: amKiller,
+      isPlayerVictim: amVictim,
+    });
+  }
+
+  private handleRemoteLootPickup(lootId: string) {
+    if (!this.world || !lootId) return;
+    const loot = this.world.loots.find((l) => l.id === lootId);
+    if (loot && !loot.collected) {
+      loot.collected = true;
+      loot.mesh.visible = false;
+    }
+  }
+
+  private removeRemotePlayer(uid: string) {
+    const actor = this.remotePlayers.get(uid);
+    if (!actor) return;
+    this.matchGroup.remove(actor.rig.root);
+    actor.nameSprite.material.map?.dispose();
+    actor.nameSprite.material.dispose();
+    this.remotePlayers.delete(uid);
+  }
+
+  private spawnGlooWallAt(id: string, x: number, y: number, z: number, yaw: number, skinId?: GlooSkinId) {
+    if (this.glooWalls.some((g) => g.id === id)) return;
+    const mesh = createGlooWallModel(this.glooTex, skinId || this.glooSkinId);
+    mesh.position.set(x, y, z);
+    mesh.rotation.y = yaw;
+    this.matchGroup.add(mesh);
+
+    const colliderMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(3.8, 2.4, 0.6),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    colliderMesh.position.set(0, 1.2, 0);
+    mesh.add(colliderMesh);
+
+    const gw: ActiveGlooWall = { id, x, y, z, yaw, hp: 260, mesh, colliderMesh };
+    colliderMesh.userData.glooId = gw.id;
+    this.glooWalls.push(gw);
+    gameAudio.playGlooDeploy();
+  }
+
+  private spawnBots(count: number) {
+    if (count <= 0) return;
+    const rng = this.matchRng;
+    const charIds: CharacterId[] = ['kael', 'valk', 'krono', 'alok', 'kelly', 'hayato', 'wukong'];
+    const botWeaponPool: WeaponId[] = ['m4a1', 'scar', 'ak47', 'ump', 'mp40', 'm1887', 'g18'];
+    const shuffledNames = [...BOT_NAMES].sort(() => rng() - 0.5);
+
+    const groupCap = this.teamSize === 'solo' ? 1 : this.teamSize === 'duo' ? 2 : 4;
+    const alliesNeeded = 0;
+
+    const maxRadius =
+      this.matchMode === 'gladiadores'
+        ? 20
+        : this.matchMode === 'treinamento'
+        ? 30
+        : this.mapId === 'inubia'
+        ? 120
+        : this.mapId === 'laguna'
+        ? LAGUNA_ISLAND_RADIUS - 140
+        : this.mapId === 'bermuda2'
+        ? BERMUDA2_ISLAND_RADIUS - 160
+        : ISLAND_RADIUS - 80;
+
+    for (let i = 0; i < count; i++) {
+      const isAlly = i < alliesNeeded;
+      const teamId = isAlly ? 0 : 1 + Math.floor((i - alliesNeeded) / groupCap);
+      const isTrainingDummy = this.matchMode === 'treinamento' && i < 4;
+
+      let bx = 0;
+      let bz = 0;
+      let by = 220;
+
+      if (this.matchMode === 'gladiadores') {
+        const laneIndex = isAlly ? i + 1 : i - alliesNeeded;
+        const offsetX = (laneIndex - 1) * 4.5;
+        bx = offsetX;
+        bz = isAlly ? 19 : -19;
+        by = 0;
+      } else if (this.matchMode === 'treinamento') {
+        if (isTrainingDummy) {
+          const dummySpots = [-12, -4, 4, 12];
+          bx = dummySpots[i % dummySpots.length];
+          bz = i % 2 === 0 ? -27 : -32;
+          by = 0;
+        } else {
+          const combatIdx = i - 4;
+          bx = -22 + (combatIdx % 3) * 22 + (rng() - 0.5) * 6;
+          bz = 6 + Math.floor(combatIdx / 3) * 18 + (rng() - 0.5) * 4;
+          by = 0;
+        }
+      } else {
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const ang = (i / count) * Math.PI * 2 + (rng() - 0.5) * 0.45 + attempt * 0.35;
+          const rad = 22 + rng() * maxRadius;
+          bx = Math.cos(ang) * rad;
+          bz = Math.sin(ang) * rad;
+          if (this.mapId === 'bermuda2') {
+            if (this.getTerrainHeight(bx, bz) > -27) break;
+          } else if (this.mapId === 'laguna') {
+            if (lagunaGroundHeightAt(bx, bz) > 0.25) break;
+          } else {
+            break;
+          }
+        }
+      }
+
+      const cid = charIds[i % charIds.length];
+      const rig = createCharacterModel(cid, {
+        overrideColors: isAlly
+          ? { primary: 0x065f46, accent: 0x10b981 }
+          : isTrainingDummy
+          ? { primary: 0x9a3412, accent: 0xfacc15 }
+          : {
+              primary: i % 2 === 0 ? 0x334155 : 0x475569,
+              accent: i % 3 === 0 ? 0xf97316 : 0x06b6d4,
+            },
+      });
+      const weaponId = isTrainingDummy ? 'g18' : botWeaponPool[i % botWeaponPool.length];
+      rig.weaponMount.add(createWeaponModel(weaponId, 'default'));
+
+      const vestLv = this.matchMode === 'gladiadores' ? 3 : isTrainingDummy ? 1 : rng() > 0.6 ? 2 : 1;
+      const helmetLv = this.matchMode === 'gladiadores' ? 3 : isTrainingDummy ? 1 : rng() > 0.65 ? 2 : 1;
+      updateGearVisuals(rig, vestLv, helmetLv, 1);
+
+      const hitboxMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(0.85, 1.85, 0.85),
+        new THREE.MeshBasicMaterial({ visible: false })
+      );
+      hitboxMesh.position.y = 0.92;
+      hitboxMesh.userData.botIndex = i;
+      rig.root.add(hitboxMesh);
+
+      const botName = isAlly
+        ? `ALIADO_${i + 1}`
+        : isTrainingDummy
+        ? `ALVO_0${i + 1}`
+        : shuffledNames[i % shuffledNames.length];
+
+      let nameSprite: THREE.Sprite | undefined;
+      if (isAlly || this.matchMode === 'gladiadores' || isTrainingDummy) {
+        nameSprite = createNameplateSprite(botName, isAlly);
+        rig.root.add(nameSprite);
+      }
+
+      const instantGround = this.matchMode === 'gladiadores' || this.matchMode === 'treinamento';
+      const showInCabin = !instantGround && i < 16;
+      const side = i % 2 === 0 ? -1 : 1;
+      const rowIdx = Math.floor(i / 2);
+      const planeSeatX = side * 4.55;
+      const planeSeatZ = -12.0 + rowIdx * 2.6;
+      const planeSeatYaw = side < 0 ? Math.PI / 2 : -Math.PI / 2;
+
+      rig.root.position.set(bx, by, bz);
+      rig.root.visible = instantGround || showInCabin;
+      this.matchGroup.add(rig.root);
+
+      this.bots.push({
+        id: `bot_${i}`,
+        name: botName,
+        characterId: cid,
+        rig,
+        hitboxMesh,
+        x: bx,
+        y: by,
+        z: bz,
+        vy: instantGround ? 0 : -11,
+        yaw: isTrainingDummy ? 0 : isAlly ? Math.PI : rng() * Math.PI * 2,
+        hp: isTrainingDummy ? 200 : 180,
+        maxHp: isTrainingDummy ? 200 : 180,
+        vestLv,
+        helmetLv,
+        weaponId,
+        alive: true,
+        fireCooldown: 0.4 + rng(),
+        aiTimer: rng() * 2,
+        targetX: bx + (rng() - 0.5) * 20,
+        targetZ: bz + (rng() - 0.5) * 20,
+        strafeDir: rng() > 0.5 ? 1 : -1,
+        recoil: 0,
+        muzzleTimer: 0,
+        isParachuting: false,
+        glooCount: this.matchMode === 'gladiadores' ? 4 : 3,
+        glooCooldown: 0,
+        burstShotsLeft: 2 + Math.floor(rng() * 3),
+        burstPauseTimer: 0,
+        reactionTimer: 0.55,
+        hadTarget: false,
+        aiState: 'patrol',
+        healTimer: 0,
+        jumpTimer: 2 + rng() * 4,
+        isCrouching: false,
+        inPlane: !instantGround,
+        planeJumpProgress: 0.14 + rng() * 0.72,
+        planeSeatX,
+        planeSeatZ,
+        planeSeatYaw,
+        showInCabin,
+        cabinSeated: rowIdx % 2 === 0,
+        targetLandingX: bx,
+        targetLandingZ: bz,
+        teamId,
+        isAlly,
+        kills: 0,
+        stepTimer: rng() * 0.4,
+        isDowned: false,
+        downedHp: 80,
+        nameSprite,
+        isTrainingDummy,
+        respawnTimer: 0,
+        spawnX: bx,
+        spawnZ: bz,
+      });
+    }
+  }
+
+  private setupGladiadoresRound(roundNum: number) {
+    this.gladRound = roundNum;
+    this.gladRoundCountdown = 2.4;
+    this.gladRoundBanner = `ROUND ${roundNum}/${this.gladMaxRounds} · PREPARE-SE!`;
+    this.gladRoundBannerTimer = 2.8;
+    this.gladResetTimer = 0;
+
+    // Clear Gloo Walls & Grenades between rounds
+    for (const gw of this.glooWalls) {
+      this.matchGroup.remove(gw.mesh);
+    }
+    this.glooWalls = [];
+    for (const gr of this.grenades) {
+      this.matchGroup.remove(gr.mesh);
+    }
+    this.grenades = [];
+
+    const roundLoadouts: Array<[WeaponId, WeaponId]> = [
+      ['m1887', 'g18'],
+      ['mp40', 'm1887'],
+      ['awm', 'mp40'],
+      ['scar', 'm1887'],
+      ['m4a1', 'mp40'],
+    ];
+    const [w1, w2] = roundLoadouts[(roundNum - 1) % roundLoadouts.length];
+
+    this.hp = 200;
+    this.maxHp = 200;
+    this.ep = 100;
+    this.vestLv = 3;
+    this.vestDur = 180;
+    this.helmetLv = 3;
+    this.helmetDur = 140;
+    this.backpackLv = 2;
+    this.medkits = 2;
+    this.glooWallsCount = 4;
+    this.grenadesCount = 1;
+    this.isReloading = false;
+    this.isHealing = false;
+    this.isCrouching = false;
+    this.isProne = false;
+    this.isAiming = false;
+    this.weapons = [
+      { id: w1, ammoInMag: WEAPONS[w1].magSize, reserveAmmo: WEAPONS[w1].magSize * 4 },
+      { id: w2, ammoInMag: WEAPONS[w2].magSize, reserveAmmo: WEAPONS[w2].magSize * 4 },
+      { id: 'katana', ammoInMag: 0, reserveAmmo: 0 },
+    ];
+    this.activeSlot = 0;
+    let spawnSideB = false;
+    let spawnOffsetX = 0;
+    if (this.onlineBridge && this.onlineBridge.initialPlayers.length > 1) {
+      const myIdx = Math.max(
+        0,
+        this.onlineBridge.initialPlayers.findIndex((p) => p.uid === this.onlineBridge!.myUid)
+      );
+      if (this.onlineBridge.initialPlayers.length <= 2 || this.teamSize === 'solo') {
+        spawnSideB = myIdx % 2 === 1;
+        spawnOffsetX = 0;
+      } else {
+        const cap = this.teamSize === 'duo' ? 2 : 4;
+        spawnSideB = Math.floor(myIdx / cap) % 2 === 1;
+        spawnOffsetX = ((myIdx % cap) - (cap === 2 ? 0.5 : 1.5)) * 4.5;
+      }
+    }
+    this.playerX = spawnOffsetX;
+    this.playerY = 0;
+    this.playerZ = spawnSideB ? -20 : 20;
+    this.playerVy = 0;
+    this.isGrounded = true;
+    this.camYaw = spawnSideB ? 0 : Math.PI;
+    this.playerYaw = spawnSideB ? 0 : Math.PI;
+    this.camPitch = 0.14;
+
+    if (this.playerRig) {
+      this.playerRig.root.visible = true;
+      this.playerRig.root.position.set(this.playerX, 0, this.playerZ);
+      this.playerRig.root.rotation.y = this.playerYaw;
+      updateGearVisuals(this.playerRig, 3, 3, 2);
+      this.equipWeaponMeshOnPlayer();
+    }
+
+    let allyIdx = 1;
+    let enemyIdx = 0;
+    for (const bot of this.bots) {
+      bot.alive = true;
+      bot.hp = 200;
+      bot.maxHp = 200;
+      bot.vestLv = 3;
+      bot.helmetLv = 3;
+      bot.glooCount = 4;
+      bot.isCrouching = false;
+      bot.aiState = 'combat';
+      bot.fireCooldown = 0.5;
+      bot.burstPauseTimer = 0;
+      bot.weaponId = w1;
+      bot.rig.weaponMount.children = [bot.rig.muzzleFlash];
+      bot.rig.weaponMount.add(createWeaponModel(w1, 'default'));
+      updateGearVisuals(bot.rig, 3, 3, 2);
+
+      if (bot.isAlly) {
+        const ox = (allyIdx % 2 === 0 ? -1 : 1) * Math.ceil(allyIdx / 2) * 4.5;
+        allyIdx++;
+        bot.x = ox;
+        bot.y = 0;
+        bot.z = 20;
+        bot.yaw = Math.PI;
+      } else {
+        const ox = (enemyIdx - (this.teamSize === 'solo' ? 0 : this.teamSize === 'duo' ? 0.5 : 1.5)) * 4.5;
+        enemyIdx++;
+        bot.x = ox;
+        bot.y = 0;
+        bot.z = -20;
+        bot.yaw = 0;
+      }
+      bot.rig.root.visible = true;
+      bot.rig.root.position.set(bot.x, bot.y, bot.z);
+      bot.rig.root.rotation.y = bot.yaw;
+      bot.rig.root.updateMatrixWorld(true);
+    }
+    if (roundNum > 1 && this.onlineBridge && this.isBotAuthority()) {
+      this.onlineBridge.sendBotsRoundReset();
+    }
+    gameAudio.playCountdownBeep(false);
+    this.publishHud();
+  }
+
+  private equipWeaponMeshOnPlayer() {
+    if (!this.playerRig) return;
+    while (this.playerRig.weaponMount.children.length > 0) {
+      const child = this.playerRig.weaponMount.children[0];
+      if (child === this.playerRig.muzzleFlash) break;
+      this.playerRig.weaponMount.remove(child);
+    }
+    // Keep muzzleFlash, remove previous weapon
+    this.playerRig.weaponMount.children = [this.playerRig.muzzleFlash];
+    const eq = this.weapons[this.activeSlot];
+    if (eq) {
+      const mesh = createWeaponModel(eq.id, this.lobbySkinId);
+      this.playerRig.weaponMount.add(mesh);
+    }
+  }
+
+  private getActiveWeapon(): EquippedWeapon {
+    return this.weapons[this.activeSlot] || this.weapons[2];
+  }
+
+  private getActiveWeaponSpec() {
+    return WEAPONS[this.getActiveWeapon().id];
+  }
+
+  public switchWeaponSlot(slot: 0 | 1 | 2) {
+    if (slot === this.activeSlot) return;
+    if (slot < 2 && !this.weapons[slot]) return;
+    this.activeSlot = slot;
+    this.isReloading = false;
+    this.reloadTimer = 0;
+    this.isAiming = false;
+    this.equipWeaponMeshOnPlayer();
+    gameAudio.playEquip();
+    this.publishHud();
+  }
+
+  private jumpFromPlane() {
+    if (this.phase !== 'plane' || this.planeCountdown > 0 || this.kuramaPhase === 'cutscene' || !this.playerRig) return;
+    this.phase = 'skydiving';
+    gameAudio.setBattleBusMusic(false, true);
+    this.playerCakesAvailable = 0; // Cake only valid while inside the bus
+    if (this.planeCabinGroup) this.planeCabinGroup.visible = false;
+    if (this.planeModel) this.planeModel.group.visible = true;
+    this.playerRig.root.visible = true;
+    this.playerVy = -9.5;
+    this.isGrounded = false;
+    this.publishHud();
+  }
+
+  public honkBattleBus() {
+    if (this.mode !== 'match' || this.phase !== 'plane') return;
+    gameAudio.playBusHorn(true);
+  }
+
+  public requestSquadHelp() {
+    if (!this.isDowned || this.phase === 'ended') return;
+    this.squadHelpRequested = true;
+    gameAudio.playSquadHelpPing();
+    const aliveAllyBots = this.bots.some((b) => b.alive && b.isAlly);
+    const aliveHumanAllies = Array.from(this.remotePlayers.values()).some((r) => r.alive && r.isAlly);
+    if (aliveAllyBots) {
+      this.squadHelpStatus = 'Pedido enviado! Seu aliado está correndo para reanimar você!';
+    } else if (aliveHumanAllies) {
+      this.squadHelpStatus = 'Sinal SOS enviado para a sua squad!';
+    } else if (this.novoFuturoCount > 0) {
+      this.squadHelpStatus = 'Sem squad viva — use NOVO FUTURO para levantar agora!';
+    } else if (this.chancesLeft > 1) {
+      this.squadHelpStatus = 'Modo Solo sem squad — clique DESISTIR para usar sua 2ª Chance!';
+    } else {
+      this.squadHelpStatus = 'Sem aliados vivos e sem Novo Futuro restante.';
+    }
+    this.publishHud();
+  }
+
+  public useNovoFuturo() {
+    if (!this.isDowned || this.novoFuturoCount <= 0) return;
+    this.novoFuturoCount -= 1;
+    this.completePlayerRevive(145, 'NOVO FUTURO');
+  }
+
+  public giveUpDowned() {
+    if (!this.isDowned || this.phase === 'ended') return;
+    this.handleDownedBleedout(this.killerName || 'Desistência');
+  }
+
+  public openVendingShop() {
+    if (this.phase !== 'combat' || this.isDowned) return;
+    const nearVm = this.findNearbyVending();
+    if (!nearVm) return;
+    this.isVendingOpen = true;
+    this.isAiming = false;
+    this.mouseDownLeft = false;
+    this.mouseDownRight = false;
+    this.releasePointerLock();
+    this.publishHud();
+  }
+
+  public closeVendingShop() {
+    if (!this.isVendingOpen) return;
+    this.isVendingOpen = false;
+    if (!this.settings.showTouchControls) {
+      this.requestPointerLock();
+    }
+    this.publishHud();
+  }
+
+  public buyVendingItem(itemId: VendingShopItem['id']) {
+    if (this.phase !== 'combat' || this.isDowned) return;
+    const catalog = this.buildVendingItems();
+    const item = catalog.find((c) => c.id === itemId);
+    if (!item || item.disabled || this.gold < item.price) return;
+
+    this.gold -= item.price;
+    gameAudio.playVendingBuy();
+
+    let bannerMsg = `Comprou ${item.name}`;
+    if (itemId === 'novo_futuro') {
+      this.novoFuturoCount += 1;
+      bannerMsg = 'NOVO FUTURO EQUIPADO! Reviva mesmo se cair no Solo!';
+    } else if (itemId === 'medkit') {
+      this.medkits += 2;
+    } else if (itemId === 'gloo') {
+      this.glooWallsCount += 3;
+    } else if (itemId === 'vest3') {
+      this.vestLv = 3;
+      this.vestDur = 180;
+      if (this.playerRig) updateGearVisuals(this.playerRig, this.vestLv, this.helmetLv, this.backpackLv);
+    } else if (itemId === 'groza') {
+      this.giveWeapon('groza', 96);
+    } else if (itemId === 'awm') {
+      this.giveWeapon('awm', 25);
+    } else if (itemId === 'jetpack') {
+      this.hasJetpack = true;
+      this.jetpackFuel = 100;
+      bannerMsg = 'JETPACK EQUIPADO! Segure [Espaço] no ar para voar!';
+    } else if (itemId === 'revive_ally') {
+      const deadAlly = this.bots.find((b) => !b.alive && b.isAlly);
+      if (deadAlly) {
+        deadAlly.alive = true;
+        deadAlly.hp = deadAlly.maxHp;
+        deadAlly.x = this.playerX + (Math.random() - 0.5) * 10;
+        deadAlly.z = this.playerZ + (Math.random() - 0.5) * 10;
+        const gy = this.getTerrainHeight(deadAlly.x, deadAlly.z);
+        deadAlly.y = gy + 45;
+        deadAlly.isParachuting = true;
+        deadAlly.vy = -7.5;
+        deadAlly.rig.root.visible = true;
+        bannerMsg = `${deadAlly.name} retornou de paraquedas!`;
+      }
+    }
+
+    this.lastCakeRewardBanner = {
+      id: `vending_${Date.now()}`,
+      rewards: [bannerMsg, `${this.gold} Ouro restante`],
+      timer: 3.4,
+    };
+    this.publishHud();
+  }
+
+  private buildVendingItems(): VendingShopItem[] {
+    const deadAlly = this.bots.find((b) => !b.alive && b.isAlly);
+    const hasAllies = this.bots.some((b) => b.isAlly);
+    const items: VendingShopItem[] = [
+      {
+        id: 'novo_futuro',
+        name: 'Novo Futuro (Segunda Chance)',
+        description: 'Revive você imediatamente quando deitado, até no modo Solo!',
+        price: 350,
+        badge: 'EXCLUSIVO',
+        disabled: this.novoFuturoCount >= 2,
+        disabledReason: this.novoFuturoCount >= 2 ? 'Máx 2' : undefined,
+      },
+      {
+        id: 'jetpack',
+        name: 'Jetpack Tático Propulsor',
+        description: 'Propulsor a jato recarregável: segure [Espaço] no ar para voar.',
+        price: 220,
+        badge: 'NOVO',
+        disabled: this.hasJetpack,
+        disabledReason: this.hasJetpack ? 'Equipado' : undefined,
+      },
+      {
+        id: 'medkit',
+        name: '2x Kit Médico',
+        description: 'Recupera 75 HP por kit durante o combate.',
+        price: 100,
+      },
+      {
+        id: 'gloo',
+        name: '3x Parede de Gel',
+        description: 'Escudo tático instantâneo para cobertura.',
+        price: 150,
+      },
+      {
+        id: 'vest3',
+        name: 'Colete Blindado Nv.3',
+        description: 'Reduz em 54% o dano recebido no tronco.',
+        price: 250,
+      },
+      {
+        id: 'groza',
+        name: 'GROZA Elite + Munição',
+        description: 'Fuzil de assalto de altíssima precisão e dano.',
+        price: 300,
+      },
+      {
+        id: 'awm',
+        name: 'AWM Sniper + Munição',
+        description: 'Rifle de precisão lendário para abates à distância.',
+        price: 400,
+      },
+    ];
+    if (hasAllies) {
+      items.push({
+        id: 'revive_ally',
+        name: 'Cartão Reviver Aliado',
+        description: 'Traz de volta um aliado eliminado de paraquedas.',
+        price: 250,
+        disabled: !deadAlly,
+        disabledReason: deadAlly ? undefined : 'Squad viva',
+      });
+    }
+    return items;
+  }
+
+  private findNearbyVending(): VendingMachineEntity | null {
+    if (!this.world || this.phase !== 'combat' || this.isDowned) return null;
+    for (const vm of this.world.vendingMachines) {
+      if (Math.hypot(vm.x - this.playerX, vm.z - this.playerZ) < 3.6) {
+        return vm;
+      }
+    }
+    return null;
+  }
+
+  private completePlayerRevive(restoredHp: number, sourceLabel: string) {
+    this.isDowned = false;
+    this.downedHp = this.downedMaxHp;
+    this.reviveProgress = 0;
+    this.squadHelpRequested = false;
+    this.squadHelpStatus = null;
+    this.hp = Math.min(this.maxHp, restoredHp);
+    this.ep = Math.min(this.maxEp, this.ep + 35);
+    gameAudio.playReviveSfx();
+    this.lastCakeRewardBanner = {
+      id: `revive_${Date.now()}`,
+      rewards: [`REANIMADO (${sourceLabel})!`, `+${Math.round(this.hp)} HP`],
+      timer: 3.5,
+    };
+    this.publishHud();
+  }
+
+  private handleDownedBleedout(attackerName: string) {
+    if (this.phase === 'ended') return;
+    if (this.novoFuturoCount > 0) {
+      this.novoFuturoCount -= 1;
+      this.triggerSecondChanceRedeploy('NOVO FUTURO ATIVADO! RENASCENDO DE PARAQUEDAS!');
+      return;
+    }
+    if (this.chancesLeft > 1) {
+      this.chancesLeft -= 1;
+      this.triggerSecondChanceRedeploy('2ª CHANCE ATIVADA! ÚLTIMA CHANCE!');
+      return;
+    }
+
+    this.isDowned = false;
+    this.killerName = attackerName;
+    this.pushKillFeed({
+      killer: attackerName,
+      victim: this.localPlayerName,
+      weapon: attackerName === 'Zona Segura' ? 'Gás' : 'Eliminação',
+      isHeadshot: false,
+      isPlayerKiller: false,
+      isPlayerVictim: true,
+    });
+    this.finishMatch(false);
+  }
+
+  private triggerSecondChanceRedeploy(bannerTitle: string) {
+    this.isDowned = false;
+    this.downedHp = this.downedMaxHp;
+    this.reviveProgress = 0;
+    this.squadHelpRequested = false;
+    this.squadHelpStatus = null;
+    this.isVendingOpen = false;
+    this.isAiming = false;
+    this.isReloading = false;
+    this.isHealing = false;
+    this.isCrouching = false;
+    this.isProne = false;
+
+    this.hp = this.maxHp;
+    this.ep = Math.max(this.ep, 60);
+    this.vestLv = Math.max(1, this.vestLv);
+    this.vestDur = Math.max(60, this.vestDur);
+    this.medkits = Math.max(1, this.medkits);
+    if (!this.weapons[0] || this.weapons[0].id === 'g18') {
+      this.giveWeapon('m4a1', 90);
+    } else {
+      const spec = WEAPONS[this.weapons[0].id];
+      this.weapons[0].ammoInMag = spec.magSize;
+      this.weapons[0].reserveAmmo = Math.max(this.weapons[0].reserveAmmo, spec.magSize * 2);
+    }
+    if (this.playerRig) {
+      updateGearVisuals(this.playerRig, this.vestLv, this.helmetLv, this.backpackLv);
+      this.playerRig.root.visible = true;
+    }
+
+    const ang = Math.random() * Math.PI * 2;
+    const rad = Math.min(this.zoneCurrentR * 0.35, this.mapId === 'inubia' ? 36 : 95);
+    this.playerX = this.zoneCurrentX + Math.cos(ang) * rad;
+    this.playerZ = this.zoneCurrentZ + Math.sin(ang) * rad;
+    const gy = this.getTerrainHeight(this.playerX, this.playerZ);
+    this.playerY = gy + (this.mapId === 'inubia' ? 48 : 86);
+    this.playerVy = -6;
+    this.isGrounded = false;
+    this.phase = 'parachute';
+
+    gameAudio.playReviveSfx();
+    this.lastCakeRewardBanner = {
+      id: `redeploy_${Date.now()}`,
+      rewards: [bannerTitle, `Chances: ${this.chancesLeft}/${this.maxChances}`],
+      timer: 4.5,
+    };
+    this.publishHud();
+  }
+
+  public togglePlaneCameraView() {
+    if (this.mode !== 'match' || this.phase !== 'plane') return;
+    this.planeExteriorView = !this.planeExteriorView;
+    this.publishHud();
+  }
+
+  public openBirthdayCake() {
+    if (this.mode !== 'match' || this.phase !== 'plane' || this.playerCakesAvailable <= 0) return;
+    this.playerCakesAvailable -= 1;
+    this.playerCakesOpened += 1;
+
+    const rewards: string[] = [];
+
+    // 1. Gold reward (150 - 350 Ouro)
+    const goldGain = 150 + Math.floor(Math.random() * 5) * 50;
+    this.gold += goldGain;
+    this.cakeGoldBonus += goldGain;
+    rewards.push(`+${goldGain} Ouro`);
+
+    // 2. Backpack upgrade (Nv. 2 or Nv. 3)
+    const nextBackpack = Math.min(3, Math.max(2, this.backpackLv + 1));
+    if (nextBackpack > this.backpackLv) {
+      this.backpackLv = nextBackpack;
+    }
+    rewards.push(`Mochila Nv.${this.backpackLv}`);
+
+    // 3. Random extra tactical gear ("e etc")
+    const bonusPool: Array<() => string> = [
+      () => {
+        const nextVest = Math.min(3, Math.max(1, this.vestLv + 1));
+        this.vestLv = nextVest;
+        this.vestDur = nextVest * 60;
+        return `Colete Nv.${nextVest}`;
+      },
+      () => {
+        const nextHelm = Math.min(3, Math.max(1, this.helmetLv + 1));
+        this.helmetLv = nextHelm;
+        this.helmetDur = nextHelm * 48;
+        return `Capacete Nv.${nextHelm}`;
+      },
+      () => {
+        this.glooWallsCount += 2;
+        return '+2 Parede de Gel';
+      },
+      () => {
+        this.medkits += 2;
+        return '+2 Kit Médico';
+      },
+      () => {
+        this.grenadesCount += 2;
+        this.ep = Math.min(this.maxEp, this.ep + 50);
+        return '+2 Granada & +50 EP';
+      },
+    ];
+    // Pick 2 distinct extra rewards
+    const idx1 = Math.floor(Math.random() * bonusPool.length);
+    let idx2 = Math.floor(Math.random() * bonusPool.length);
+    if (idx2 === idx1) idx2 = (idx1 + 1) % bonusPool.length;
+    rewards.push(bonusPool[idx1]());
+    rewards.push(bonusPool[idx2]());
+
+    if (this.playerRig) {
+      updateGearVisuals(this.playerRig, this.vestLv, this.helmetLv, this.backpackLv);
+    }
+    if (this.planeCakeMesh) {
+      this.planeCakeMesh.visible = this.playerCakesAvailable > 0;
+    }
+
+    const bannerId = `cake_reward_${Date.now()}`;
+    this.lastCakeRewardBanner = { id: bannerId, rewards, timer: 4.5 };
+    this.planeCakeNotifications = [
+      ...this.planeCakeNotifications.slice(-2),
+      {
+        id: bannerId,
+        playerName: this.localPlayerName,
+        rewardText: `Abriu Bolo: ${rewards.slice(0, 2).join(' + ')}!`,
+      },
+    ];
+
+    gameAudio.playCakeOpen();
+    this.publishHud();
+  }
+
+  private startReload() {
+    const eq = this.getActiveWeapon();
+    const spec = WEAPONS[eq.id];
+    if (spec.magSize === 0 || this.isReloading || eq.ammoInMag >= spec.magSize || eq.reserveAmmo <= 0) return;
+
+    this.isReloading = true;
+    this.isHealing = false;
+    const speedFactor = this.lobbyCharacterId === 'kael' ? 0.75 : 1.0;
+    this.reloadTotal = spec.reloadTime * speedFactor;
+    this.reloadTimer = this.reloadTotal;
+    gameAudio.playReload();
+  }
+
+  public startHealing() {
+    if (this.phase !== 'combat' || this.isHealing || this.medkits <= 0 || this.hp >= this.maxHp || this.activeVehicle) return;
+    this.isHealing = true;
+    this.isReloading = false;
+    this.healTimer = 2.1;
+  }
+
+  public deployGlooWall() {
+    if (this.phase !== 'combat' || this.glooWallsCount <= 0 || this.activeVehicle) return;
+    this.glooWallsCount--;
+    const dist = 3.5;
+    const gx = this.playerX + Math.sin(this.camYaw) * dist;
+    const gz = this.playerZ + Math.cos(this.camYaw) * dist;
+    const gy = this.getTerrainHeight(gx, gz);
+    const id = `gloo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+    this.spawnGlooWallAt(id, gx, gy, gz, this.camYaw, this.glooSkinId);
+    this.onlineBridge?.sendGlooDeploy({ id, x: gx, y: gy, z: gz, yaw: this.camYaw, skinId: this.glooSkinId });
+    this.publishHud();
+  }
+
+  public throwGrenade() {
+    if (this.phase !== 'combat' || this.grenadesCount <= 0 || this.activeVehicle) return;
+    this.grenadesCount--;
+    const mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.18, 10, 10),
+      new THREE.MeshStandardMaterial({ color: 0x3f6212, roughness: 0.4, metalness: 0.5 })
+    );
+    const sx = this.playerX;
+    const sy = this.playerY + 1.5;
+    const sz = this.playerZ;
+    mesh.position.set(sx, sy, sz);
+    this.matchGroup.add(mesh);
+
+    const speed = 22;
+    const dirX = Math.sin(this.camYaw) * Math.cos(this.camPitch);
+    const dirY = Math.sin(-this.camPitch) + 0.35;
+    const dirZ = Math.cos(this.camYaw) * Math.cos(this.camPitch);
+
+    this.grenades.push({
+      mesh,
+      x: sx,
+      y: sy,
+      z: sz,
+      vx: dirX * speed,
+      vy: dirY * speed,
+      vz: dirZ * speed,
+      fuse: 2.2,
+      ownerIsPlayer: true,
+    });
+    this.onlineBridge?.sendGrenadeThrow({
+      x: sx,
+      y: sy,
+      z: sz,
+      vx: dirX * speed,
+      vy: dirY * speed,
+      vz: dirZ * speed,
+      fuse: 2.2,
+    });
+    this.publishHud();
+  }
+
+  public activateCharacterSkill() {
+    const cfg = CHARACTERS[this.lobbyCharacterId] || CHARACTERS.kael;
+    if (cfg.skillType !== 'active' || this.skillCooldownLeft > 0 || this.skillActive || this.skillCutsceneTimer > 0) return;
+
+    const cid = this.lobbyCharacterId;
+    if (cid === 'goku' || cid === 'naruto' || cid === 'sasuke' || cid === 'kakashi') {
+      if (this.phase !== 'combat' || this.isDowned || this.activeVehicle || this.finisherTimer > 0) return;
+      this.skillCooldownLeft = cfg.skillCooldown;
+      this.skillCutsceneDuration = cfg.skillDuration;
+      this.skillCutsceneTimer = cfg.skillDuration;
+      this.skillCutsceneChar = cid;
+      this.skillCutsceneApplied = false;
+      this.isAiming = false;
+      this.isReloading = false;
+      this.isHealing = false;
+      this.isCrouching = false;
+      this.isProne = false;
+      this.mouseDownLeft = false;
+      this.playerYaw = this.camYaw;
+
+      if (cid === 'goku') {
+        gameAudio.playKamehameha('charge');
+      } else if (cid === 'naruto') {
+        gameAudio.playNinjaSkillSfx('rasengan');
+      } else {
+        gameAudio.playNinjaSkillSfx('chidori');
+      }
+
+      // Glowing hand/chakra charge sphere during windup
+      const orbColor = cid === 'naruto' ? 0xf97316 : cid === 'goku' ? 0x38bdf8 : 0x60a5fa;
+      const orb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.32, 16, 14),
+        new THREE.MeshBasicMaterial({ color: orbColor, transparent: true, opacity: 0.92 })
+      );
+      const handFwd = cid === 'goku' ? -0.25 : 0.45;
+      orb.position.set(
+        this.playerX + Math.sin(this.playerYaw) * handFwd,
+        this.playerY + 1.08,
+        this.playerZ + Math.cos(this.playerYaw) * handFwd
+      );
+      this.matchGroup.add(orb);
+      this.skillVfxMeshes.push({ mesh: orb, life: 0, maxLife: cfg.skillDuration * 0.56 });
+
+      this.publishHud();
+      return;
+    }
+
+    this.skillActive = true;
+    this.skillTimer = cfg.skillDuration;
+    this.skillCooldownLeft = cfg.skillCooldown;
+    if (this.playerRig) {
+      this.playerRig.auraRing.visible =
+        this.lobbyCharacterId === 'krono' || this.lobbyCharacterId === 'alok';
+    }
+    gameAudio.playHeal();
+    this.publishHud();
+  }
+
+  private findNearbyVehicle(): VehicleEntity | null {
+    if (!this.world) return null;
+    let best: VehicleEntity | null = null;
+    let bestDist = 4.6;
+    for (const v of this.world.vehicles) {
+      if (v.hp <= 0) continue;
+      const d = Math.hypot(v.x - this.playerX, v.z - this.playerZ);
+      if (d < bestDist) {
+        bestDist = d;
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  public enterVehicleRole(role: 'driver' | 'passenger' | 'auto') {
+    if (this.phase !== 'combat' || this.activeVehicle) return;
+    const v = this.findNearbyVehicle();
+    if (!v) return;
+
+    const maxSeats = v.kind === 'surfboard' ? 1 : v.kind === 'motorcycle' ? 2 : 4;
+    if (!this.onlineBridge) {
+      let targetSeat = -1;
+      if (role === 'driver' || v.kind === 'surfboard') {
+        if (!v.seats[0]) targetSeat = 0;
+      } else if (role === 'passenger') {
+        for (let i = 1; i < maxSeats; i++) {
+          if (!v.seats[i]) {
+            targetSeat = i;
+            break;
+          }
+        }
+      } else {
+        for (let i = 0; i < maxSeats; i++) {
+          if (!v.seats[i]) {
+            targetSeat = i;
+            break;
+          }
+        }
+      }
+
+      if (targetSeat < 0) {
+        this.showVehicleToast(
+          v.kind === 'surfboard'
+            ? 'Prancha já está ocupada!'
+            : v.kind === 'motorcycle'
+            ? 'Moto já está lotada (2/2)!'
+            : 'Assento ocupado ou veículo lotado!'
+        );
+        return;
+      }
+
+      v.seats[targetSeat] = 'player';
+      v.driverId = v.seats[0];
+      this.activeVehicle = v;
+      this.activeVehicleSeatIndex = targetSeat;
+      this.isHealing = false;
+      this.isProne = false;
+      this.isSwimming = false;
+      this.activeEmoteId = null;
+      if (targetSeat === 0) this.isAiming = false;
+      gameAudio.playPickup();
+      this.publishHud();
+      return;
+    }
+
+    this.onlineBridge.sendVehicleEnter({
+      vehicleId: v.id,
+      role,
+      x: v.x,
+      y: v.y,
+      z: v.z,
+      yaw: v.yaw,
+      hp: v.hp,
+      maxHp: v.maxHp,
+      maxSeats,
+    });
+  }
+
+  public switchVehicleSeat() {
+    if (this.phase !== 'combat' || !this.activeVehicle || this.activeVehicleSeatIndex === null) return;
+    const v = this.activeVehicle;
+    const maxSeats = v.kind === 'surfboard' ? 1 : v.kind === 'motorcycle' ? 2 : 4;
+    if (maxSeats <= 1) return;
+    if (!this.onlineBridge) {
+      const cur = this.activeVehicleSeatIndex;
+      let nextSeat = -1;
+      for (let step = 1; step < maxSeats; step++) {
+        const idx = (cur + step) % maxSeats;
+        if (!v.seats[idx]) {
+          nextSeat = idx;
+          break;
+        }
+      }
+      if (nextSeat < 0) {
+        this.showVehicleToast(`Todos os ${maxSeats} assentos estão ocupados!`);
+        return;
+      }
+      v.seats[cur] = null;
+      v.seats[nextSeat] = 'player';
+      v.driverId = v.seats[0];
+      this.activeVehicleSeatIndex = nextSeat;
+      if (nextSeat === 0) {
+        this.isAiming = false;
+      } else if (cur === 0) {
+        v.speed = 0;
+        v.wheeliePitch = 0;
+        if (v.wheeliePivot) v.wheeliePivot.rotation.x = 0;
+      }
+      gameAudio.playPickup();
+      this.publishHud();
+      return;
+    }
+
+    this.onlineBridge.sendVehicleSwitchSeat(v.id);
+  }
+
+  public exitVehicle() {
+    if (!this.activeVehicle) return;
+    const v = this.activeVehicle;
+    const seatIdx = this.activeVehicleSeatIndex ?? 0;
+    const sideSign = seatIdx % 2 === 0 ? 1 : -1;
+    const exitX = v.x + Math.cos(v.yaw) * 2.25 * sideSign;
+    const exitZ = v.z - Math.sin(v.yaw) * 2.25 * sideSign;
+    const resolved = this.resolveCollisions(exitX, exitZ, 0.45, v.y);
+    this.playerX = resolved.x;
+    this.playerZ = resolved.z;
+    this.playerY = this.getTerrainHeight(this.playerX, this.playerZ);
+
+    if (this.onlineBridge) {
+      this.onlineBridge.sendVehicleExit(v.id);
+    } else {
+      for (let i = 0; i < 4; i++) {
+        if (v.seats[i] === 'player') v.seats[i] = null;
+      }
+      v.driverId = v.seats[0];
+      if (seatIdx === 0) {
+        v.speed = 0;
+        v.wheeliePitch = 0;
+        v.targetWheeliePitch = 0;
+        if (v.wheeliePivot) v.wheeliePivot.rotation.x = 0;
+        v.exhaustFlames?.forEach((f) => {
+          f.visible = false;
+        });
+      }
+    }
+
+    this.touchWheelie = false;
+    this.activeVehicle = null;
+    this.activeVehicleSeatIndex = null;
+    if (this.playerRig) {
+      this.playerRig.root.visible = true;
+      this.playerRig.root.rotation.x = 0;
+    }
+    this.publishHud();
+  }
+
+  public handleInteract() {
+    if (this.phase !== 'combat' || this.isDowned) return;
+
+    // Exit Vehicle if inside
+    if (this.activeVehicle) {
+      this.exitVehicle();
+      return;
+    }
+
+    // Revive nearby downed Ally Bot (deitado de quatro)
+    const downedAlly = this.bots.find(
+      (b) => b.alive && b.isAlly && b.isDowned && Math.hypot(b.x - this.playerX, b.z - this.playerZ) < 3.1
+    );
+    if (downedAlly) {
+      downedAlly.hp = 120;
+      this.setBotDownedState(downedAlly, false);
+      gameAudio.playReviveSfx();
+      this.publishHud();
+      return;
+    }
+
+    // Finalizar nearby downed Enemy Bot
+    const downedEnemy = this.findNearbyDownedEnemyBot();
+    if (downedEnemy) {
+      this.startFinisher(downedEnemy);
+      return;
+    }
+
+    // Check Lojinha (Vending Machine)
+    const nearbyVm = this.findNearbyVending();
+    if (nearbyVm) {
+      this.openVendingShop();
+      return;
+    }
+
+    // Check Airdrop
+    for (const drop of this.airdrops) {
+      if (drop.landed && !drop.looted && Math.hypot(drop.x - this.playerX, drop.z - this.playerZ) < 3.4) {
+        drop.looted = true;
+        this.onlineBridge?.sendAirdropLoot(drop.id);
+        this.vestLv = 3;
+        this.vestDur = 180;
+        this.helmetLv = 3;
+        this.helmetDur = 140;
+        this.medkits += 2;
+        this.glooWallsCount += 2;
+        this.giveWeapon('awm', 20);
+        if (this.playerRig) updateGearVisuals(this.playerRig, this.vestLv, this.helmetLv, this.backpackLv);
+        gameAudio.playPickup();
+        this.publishHud();
+        return;
+      }
+    }
+
+    // Check Loot Chests (Baús de Loot / Suprimentos)
+    for (const chest of this.lootChests) {
+      if (!chest.opened && Math.hypot(chest.x - this.playerX, chest.z - this.playerZ) < 3.2) {
+        this.openLootChest(chest);
+        return;
+      }
+    }
+
+    // Check Vehicles (prefer Driver if free, else Passenger)
+    const nearbyVeh = this.findNearbyVehicle();
+    if (nearbyVeh) {
+      this.enterVehicleRole(nearbyVeh.seats[0] === null ? 'driver' : 'passenger');
+      return;
+    }
+
+    // Check manual loot pickup
+    if (this.world) {
+      for (const loot of this.world.loots) {
+        if (!loot.collected && Math.hypot(loot.x - this.playerX, loot.z - this.playerZ) < 2.6) {
+          this.collectLoot(loot);
+          return;
+        }
+      }
+    }
+  }
+
+  private giveWeapon(weaponId: WeaponId, extraAmmo: number) {
+    const spec = WEAPONS[weaponId];
+    // Fill empty primary slot first, or replace active primary slot
+    if (!this.weapons[0] || this.weapons[0].id === 'g18') {
+      this.weapons[0] = { id: weaponId, ammoInMag: spec.magSize, reserveAmmo: extraAmmo };
+      this.activeSlot = 0;
+    } else if (!this.weapons[1]) {
+      this.weapons[1] = { id: weaponId, ammoInMag: spec.magSize, reserveAmmo: extraAmmo };
+      this.activeSlot = 1;
+    } else {
+      const targetSlot = this.activeSlot === 1 ? 1 : 0;
+      this.weapons[targetSlot] = { id: weaponId, ammoInMag: spec.magSize, reserveAmmo: extraAmmo };
+      this.activeSlot = targetSlot;
+    }
+    this.equipWeaponMeshOnPlayer();
+  }
+
+  private collectLoot(loot: LootEntity) {
+    loot.collected = true;
+    loot.mesh.visible = false;
+    this.onlineBridge?.sendLootPickup(loot.id);
+    gameAudio.playPickup();
+
+    if (loot.category === 'weapon' && loot.weaponId) {
+      const existing = [0, 1].find((idx) => this.weapons[idx]?.id === loot.weaponId);
+      if (existing !== undefined && this.weapons[existing]) {
+        this.weapons[existing]!.reserveAmmo += loot.amount;
+      } else {
+        this.giveWeapon(loot.weaponId, loot.amount);
+      }
+    } else if (loot.category === 'jetpack') {
+      this.hasJetpack = true;
+      this.jetpackFuel = 100;
+    } else if (loot.category === 'medkit') {
+      this.medkits++;
+    } else if (loot.category === 'gloo') {
+      this.glooWallsCount += loot.amount;
+    } else if (loot.category === 'grenade') {
+      this.grenadesCount++;
+    } else if (loot.category === 'mushroom') {
+      this.ep = Math.min(this.maxEp, this.ep + loot.amount);
+    } else if (loot.category === 'vest') {
+      if (loot.level >= this.vestLv) {
+        this.vestLv = loot.level;
+        this.vestDur = loot.level * 60;
+      }
+    } else if (loot.category === 'helmet') {
+      if (loot.level >= this.helmetLv) {
+        this.helmetLv = loot.level;
+        this.helmetDur = loot.level * 48;
+      }
+    } else if (loot.category === 'backpack') {
+      if (loot.level > this.backpackLv) {
+        this.backpackLv = loot.level;
+      }
+    } else if (loot.category === 'ammo') {
+      if (this.weapons[0]) this.weapons[0].reserveAmmo += 30;
+      if (this.weapons[1]) this.weapons[1].reserveAmmo += 30;
+    }
+
+    if (this.playerRig) {
+      updateGearVisuals(this.playerRig, this.vestLv, this.helmetLv, this.backpackLv);
+    }
+    this.publishHud();
+  }
+
+  // --- GAME LOOP & RENDER PACING ---
+  private scheduleNextTick() {
+    if (this.disposed) return;
+    if (this.isSoftwareGl) {
+      this.frameId = window.setTimeout(() => this.tick(), 16);
+    } else {
+      this.frameId = requestAnimationFrame(() => this.tick());
+    }
+  }
+
+  private afterDraw(cb: () => void) {
+    try {
+      const gl = this.renderer.getContext() as WebGL2RenderingContext | null;
+      if (!gl || typeof gl.fenceSync !== 'function') {
+        this.frameId = window.setTimeout(cb, 80);
+        return;
+      }
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (!sync) {
+        this.frameId = window.setTimeout(cb, 80);
+        return;
+      }
+      gl.flush();
+      const poll = () => {
+        if (this.disposed) return;
+        try {
+          const state = gl.getSyncParameter(sync, gl.SYNC_STATUS);
+          if (state === gl.UNSIGNALED) {
+            this.frameId = window.setTimeout(poll, 5);
+          } else {
+            gl.deleteSync(sync);
+            this.frameId = window.setTimeout(cb, 80);
+          }
+        } catch {
+          this.frameId = window.setTimeout(cb, 80);
+        }
+      };
+      this.frameId = window.setTimeout(poll, 5);
+    } catch {
+      this.frameId = window.setTimeout(cb, 80);
+    }
+  }
+
+  private sanitizeCameraAndPlayer() {
+    if (!Number.isFinite(this.playerX)) this.playerX = 0;
+    if (!Number.isFinite(this.playerY)) this.playerY = 12;
+    if (!Number.isFinite(this.playerZ)) this.playerZ = 0;
+    if (!Number.isFinite(this.playerVy)) this.playerVy = 0;
+    if (!Number.isFinite(this.camYaw)) this.camYaw = 0;
+    if (!Number.isFinite(this.camPitch)) this.camPitch = 0.22;
+
+    if (
+      !Number.isFinite(this.camera.position.x) ||
+      !Number.isFinite(this.camera.position.y) ||
+      !Number.isFinite(this.camera.position.z)
+    ) {
+      this.camera.position.set(this.playerX, this.playerY + 4, this.playerZ - 6);
+      this.camera.lookAt(this.playerX, this.playerY + 1.4, this.playerZ);
+    }
+  }
+
+  private tick() {
+    if (this.disposed) return;
+    this.frameCounter++;
+    const rawDelta = this.clock.getDelta();
+    const dt = Math.min(Math.max(rawDelta, 0.001), 0.05);
+    const elapsed = this.clock.elapsedTime;
+
+    if (!this.paused && !this.contextLost) {
+      try {
+        if (this.activeEmoteId) {
+          this.activeEmoteTimer -= dt;
+          this.activeEmoteElapsed += dt;
+          if (this.activeEmoteTimer <= 0) {
+            this.activeEmoteId = null;
+            this.activeEmoteTimer = 0;
+            this.activeEmoteElapsed = 0;
+          }
+        }
+
+        if (this.mode === 'splash') {
+          this.updateSplash(dt, elapsed);
+        } else if (this.mode === 'onboarding') {
+          this.updateOnboarding(dt, elapsed);
+        } else if (this.mode === 'lobby') {
+          this.updateLobby(dt, elapsed);
+        } else if (this.mode === 'cutscene') {
+          this.updateCutscene(dt);
+        } else {
+          this.updateMatch(dt, elapsed);
+        }
+
+        this.sanitizeCameraAndPlayer();
+        this.renderer.render(this.scene, this.camera);
+      } catch (err) {
+        console.error('[FirestormEngine tick error]', err);
+      }
+    }
+
+    if (this.isSoftwareGl) {
+      this.afterDraw(() => this.tick());
+    } else {
+      this.frameId = requestAnimationFrame(() => this.tick());
+    }
+  }
+
+  private updateOnboarding(dt: number, elapsed: number) {
+    this.onboardingElapsed += dt;
+    this.onboardingStepElapsed += dt;
+
+    if (this.onboardingStep === 'jump') {
+      const t = this.onboardingStepElapsed;
+
+      if (this.onboardingJumpPlane) {
+        this.onboardingJumpPlane.group.position.set(
+          0.6 - t * 2.2,
+          5.2 + Math.sin(elapsed * 1.4) * 0.2,
+          -14.5 - t * 4.5
+        );
+        this.onboardingJumpPlane.propellers.forEach((p) => {
+          p.rotation.z += dt * 34;
+        });
+      }
+
+      for (const c of this.onboardingClouds) {
+        c.mesh.position.y += c.speed * dt;
+        if (c.mesh.position.y > 22) {
+          c.mesh.position.y = -48;
+        }
+      }
+
+      if (this.onboardingHeroRig) {
+        const dropEase = Math.min(1, t / 0.85);
+        const hx = Math.sin(elapsed * 2.4) * 0.14;
+        const hy = 2.6 * (1 - dropEase) + Math.sin(elapsed * 3.1) * 0.15;
+        const hz = -5.5 * (1 - dropEase) + Math.cos(elapsed * 2.2) * 0.12;
+        this.onboardingHeroRig.root.position.set(hx, hy, hz);
+        this.onboardingHeroRig.root.rotation.set(
+          0.35 + Math.sin(elapsed * 3.8) * 0.06,
+          0.22 + Math.sin(elapsed * 1.8) * 0.08,
+          -0.12 + Math.cos(elapsed * 2.9) * 0.06
+        );
+        const wind = this.getWorldWind(elapsed, 2.2);
+        animateCharacterRig(this.onboardingHeroRig, elapsed, 0, {
+          windSpeed: wind.speed,
+          windDirX: wind.dirX,
+          windDirZ: wind.dirZ,
+          verticalVel: -16,
+          inAir: true,
+        });
+        // Hero holds weapon forward & pumps it skyward during battle cry!
+        const shoutBoost = t > 1.15 ? Math.min(1, (t - 1.15) * 2.6) : 0;
+        this.onboardingHeroRig.bodyPivot.rotation.x = 0.55 - shoutBoost * 0.22;
+        this.onboardingHeroRig.rightArm.rotation.set(-1.55 - shoutBoost * 0.45, -0.15, 0.18);
+        this.onboardingHeroRig.leftArm.rotation.set(-1.25 - shoutBoost * 0.55, 0.35, -0.35);
+        this.onboardingHeroRig.leftLeg.rotation.set(0.45 + Math.sin(elapsed * 7) * 0.15, 0, -0.16);
+        this.onboardingHeroRig.rightLeg.rotation.set(0.25 - Math.sin(elapsed * 7) * 0.15, 0, 0.16);
+        this.onboardingHeroRig.head.rotation.set(-0.18 - shoutBoost * 0.15, 0, 0);
+      }
+
+      for (const buddy of this.onboardingSquadJumpers) {
+        const bEase = Math.min(1, Math.max(0, (t - 0.1) / 0.95));
+        buddy.rig.root.position.set(
+          buddy.offsetX + Math.sin(elapsed * 1.8 + buddy.phase) * 0.3,
+          buddy.offsetY + 2.8 * (1 - bEase) + Math.cos(elapsed * 2.4 + buddy.phase) * 0.25,
+          buddy.offsetZ - 4.0 * (1 - bEase)
+        );
+        buddy.rig.root.rotation.set(0.48, (buddy.offsetX > 0 ? -0.22 : 0.22), Math.sin(elapsed * 2 + buddy.phase) * 0.12);
+        animateCharacterRig(buddy.rig, elapsed + buddy.phase, 0, { windSpeed: 2.4 });
+        buddy.rig.bodyPivot.rotation.x = 0.65;
+        buddy.rig.rightArm.rotation.set(-1.35, -0.15, 0.25);
+        buddy.rig.leftArm.rotation.set(-0.85, 0, -0.55);
+      }
+
+      const push = t > 1.1 ? Math.min(1, (t - 1.1) / 1.4) : 0;
+      const targetFov = 62 - push * 8;
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, 1 - Math.exp(-5 * dt));
+      this.camera.updateProjectionMatrix();
+      const shakeX = Math.sin(elapsed * 28) * 0.035;
+      const shakeY = Math.cos(elapsed * 33) * 0.035;
+      this.camera.position.set(
+        -0.55 + shakeX,
+        0.55 + shakeY,
+        4.6 - push * 0.85
+      );
+      this.camera.lookAt(0.1, 1.05, -2.5);
+
+      if (t >= 4.4 && !this.onboardingJumpDoneNotified) {
+        this.onboardingJumpDoneNotified = true;
+        this.callbacks.onOnboardingJumpComplete?.();
+      }
+      return;
+    }
+
+    // Close-up Head & Neck Portrait Framing
+    const aspect = this.camera.aspect || 1;
+    const isNarrow = aspect < 1.05;
+    const targetX = this.onboardingStep === 'login' ? 0 : isNarrow ? 0 : -0.23;
+    const slideEase = 1 - Math.exp(-5.8 * dt);
+    this.onboardingPortraitPosX = THREE.MathUtils.lerp(this.onboardingPortraitPosX, targetX, slideEase);
+
+    const targetYaw =
+      this.onboardingStep === 'password'
+        ? Math.PI + 0.12
+        : this.onboardingStep === 'login'
+        ? 0.08
+        : 0.22;
+    this.onboardingPortraitYaw = THREE.MathUtils.lerp(this.onboardingPortraitYaw, targetYaw, 1 - Math.exp(-8.5 * dt));
+
+    if (this.onboardingPortraitRig) {
+      this.onboardingPortraitRig.root.position.set(this.onboardingPortraitPosX, 0, 0);
+      this.onboardingPortraitRig.root.rotation.y = this.onboardingPortraitYaw;
+      const portraitWind = this.getWorldWind(elapsed, -0.25);
+      animateCharacterRig(this.onboardingPortraitRig, elapsed, 0, {
+        windSpeed: Math.max(0.55, portraitWind.speed * 0.72),
+        windDirX: portraitWind.dirX,
+        windDirZ: portraitWind.dirZ,
+      });
+
+      if (this.onboardingStep === 'password') {
+        // Politely look down/away while turned around
+        this.onboardingPortraitRig.head.rotation.x = 0.14 + Math.sin(elapsed * 1.6) * 0.03;
+        this.onboardingPortraitRig.head.rotation.y = Math.sin(elapsed * 0.9) * 0.08;
+      } else {
+        this.onboardingPortraitRig.head.rotation.x = Math.sin(elapsed * 1.5) * 0.035;
+        this.onboardingPortraitRig.head.rotation.y = Math.sin(elapsed * 0.9) * 0.06;
+      }
+    }
+
+    const lookY = isNarrow ? 1.56 : 1.68;
+    const camZ = isNarrow ? 1.62 : 1.44;
+    this.camera.position.set(0, lookY + 0.01, camZ);
+    this.camera.lookAt(0, lookY, 0);
+  }
+
+  private getWorldWind(elapsed: number, speedBoost = 0): { dirX: number; dirZ: number; speed: number } {
+    const angle = elapsed * 0.19 + Math.sin(elapsed * 0.08) * 0.85;
+    const speed = Math.max(
+      0.2,
+      1.55 + Math.sin(elapsed * 0.72) * 0.5 + Math.cos(elapsed * 1.45) * 0.25 + speedBoost
+    );
+    return {
+      dirX: Math.cos(angle),
+      dirZ: Math.sin(angle),
+      speed,
+    };
+  }
+
+  private updateCutscene(dt: number) {
+    if (!this.cutsceneDirector) return;
+    const state = this.cutsceneDirector.update(dt, this.camera);
+    if (state.actIndex === 1 || state.actIndex === 6) {
+      this.scene.background = new THREE.Color(0x09090b);
+      this.scene.fog = new THREE.FogExp2(0x09090b, 0.018);
+    } else {
+      this.scene.background = new THREE.Color(0x7dd3fc);
+      this.scene.fog = new THREE.FogExp2(0xbae6fd, 0.0035);
+    }
+    this.callbacks.onCutsceneUpdate?.(state);
+  }
+
+  private updateSplash(dt: number, elapsed: number) {
+    // High-altitude camera looking down past foreground skydiver & parachutes onto Bermuda
+    this.camera.position.set(
+      Math.sin(elapsed * 0.35) * 0.55,
+      3.4 + Math.cos(elapsed * 0.5) * 0.25,
+      9.6
+    );
+    this.camera.lookAt(0.5, -18, -36);
+
+    if (this.splashPlane) {
+      const planeCycle = (elapsed * 0.08) % 1;
+      this.splashPlane.group.position.set(
+        26 - planeCycle * 22,
+        11 + Math.sin(elapsed * 1.1) * 0.4,
+        -24 - planeCycle * 28
+      );
+      this.splashPlane.propellers.forEach((p) => {
+        p.rotation.z += dt * 28;
+      });
+    }
+
+    for (const c of this.splashClouds) {
+      c.mesh.position.x = c.baseX + Math.sin(elapsed * 0.14 + c.speedZ) * 4.5;
+    }
+
+    for (const jumper of this.splashJumpers) {
+      if (jumper.isSkydiver) {
+        jumper.rig.root.position.y = jumper.baseY + Math.sin(elapsed * 2.1) * 0.18;
+        jumper.rig.root.position.x = jumper.baseX + Math.cos(elapsed * 1.3) * 0.12;
+        jumper.rig.root.rotation.z = -0.18 + Math.sin(elapsed * 1.7) * 0.07;
+        animateCharacterRig(jumper.rig, elapsed, 0, { skydiving: true });
+      } else {
+        jumper.baseY -= jumper.speedY * dt;
+        if (jumper.baseY < -36) {
+          jumper.baseY = 20;
+        }
+        const sway = Math.sin(elapsed * 1.15 + jumper.swayPhase);
+        jumper.rig.root.position.set(
+          jumper.baseX + sway * 1.35,
+          jumper.baseY,
+          jumper.baseZ + Math.cos(elapsed * 0.8 + jumper.swayPhase) * 0.6
+        );
+        jumper.rig.root.rotation.z = sway * 0.12;
+        animateCharacterRig(jumper.rig, elapsed + jumper.swayPhase, 0, { parachuting: true });
+      }
+    }
+  }
+
+  private updateLobby(dt: number, elapsed: number) {
+    const sway = this.lobbyDragging ? 0 : Math.sin(elapsed * 0.45) * 0.08;
+    const actorCount = this.lobbyActors.length;
+    const camDist = actorCount >= 4 ? 5.65 : actorCount === 3 ? 5.15 : actorCount === 2 ? 4.65 : 4.15;
+    const yaw = this.lobbyOrbitYaw + sway;
+    const cx = Math.sin(yaw) * camDist;
+    const cz = Math.cos(yaw) * camDist;
+    this.camera.position.set(cx, 1.82 + Math.sin(elapsed * 0.7) * 0.04, cz);
+    this.camera.lookAt(0, 1.18, 0);
+
+    for (const em of this.lobbyEmbers) {
+      em.mesh.position.y += em.speedY * dt;
+      if (em.mesh.position.y > 4.2) em.mesh.position.y = 0.35;
+      em.mesh.position.x = em.baseX + Math.sin(elapsed * 1.4 + em.phase) * 0.16;
+      em.mesh.rotation.y += dt * 1.8;
+    }
+
+    for (const actor of this.lobbyActors) {
+      if (!actor.isLocal && actor.emoteId) {
+        actor.emoteTimer -= dt;
+        actor.emoteElapsed += dt;
+        if (actor.emoteTimer <= 0) {
+          actor.emoteId = null;
+          actor.emoteTimer = 0;
+          actor.emoteElapsed = 0;
+        }
+      }
+      actor.haloMat.opacity = 0.55 + Math.sin(elapsed * 2.8 + actor.phaseOffset) * 0.25;
+
+      const emoteId = actor.isLocal ? this.activeEmoteId : actor.emoteId;
+      const emoteTime = actor.isLocal ? this.activeEmoteElapsed : actor.emoteElapsed;
+      const lobbyWind = this.getWorldWind(elapsed);
+      animateCharacterRig(actor.rig, elapsed + actor.phaseOffset, 0, {
+        aiming: false,
+        emoteId,
+        emoteTime,
+        windDirX: lobbyWind.dirX,
+        windDirZ: lobbyWind.dirZ,
+        windSpeed: lobbyWind.speed,
+      });
+    }
+  }
+
+  private updateMatch(dt: number, elapsed: number) {
+    if (this.phase === 'ended') {
+      // Smoothly reset zoom FOV back to normal 3rd-person view & frame standing hero
+      if (Math.abs(this.camera.fov - 62) > 0.1) {
+        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 62, 1 - Math.exp(-10 * dt));
+        this.camera.updateProjectionMatrix();
+      }
+      if (this.playerRig) {
+        this.playerRig.root.visible = true;
+        this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
+        this.playerRig.root.rotation.y = this.playerYaw;
+        animateCharacterRig(this.playerRig, elapsed, 0, { aiming: false });
+      }
+      this.camYaw += dt * 0.14;
+      const dist = 4.35;
+      this.camera.position.set(
+        this.playerX - Math.sin(this.camYaw) * dist,
+        this.playerY + 1.95,
+        this.playerZ - Math.cos(this.camYaw) * dist
+      );
+      this.camera.lookAt(this.playerX, this.playerY + 1.05, this.playerZ);
+      return;
+    }
+
+    this.matchDuration += dt;
+    this.damageFlash = Math.max(0, this.damageFlash - dt * 2.2);
+    this.recoilAmount = Math.max(0, this.recoilAmount - dt * 6);
+    this.updateRain(dt);
+
+    // Centro Cultural ambient drum sound trigger
+    if (this.mapId === 'inubia' && Math.hypot(this.playerX - 85, this.playerZ - 65) < 14) {
+      if (Math.random() < 0.085) {
+        gameAudio.playDrumBeat();
+      }
+    }
+
+    if (this.hitMarkerState.timer > 0) {
+      this.hitMarkerState.timer -= dt;
+      if (this.hitMarkerState.timer <= 0) {
+        this.hitMarkerState.active = false;
+      }
+    }
+
+    // Update Cake Reward Banner Timer
+    if (this.lastCakeRewardBanner) {
+      this.lastCakeRewardBanner.timer -= dt;
+      if (this.lastCakeRewardBanner.timer <= 0) {
+        this.lastCakeRewardBanner = null;
+      }
+    }
+
+    if (this.vehicleToastTimer > 0) {
+      this.vehicleToastTimer -= dt;
+      if (this.vehicleToastTimer <= 0) {
+        this.vehicleToast = null;
+      }
+    }
+
+    // Update Battle Bus & 25s Pre-Jump Countdown (Slower Battle Bus flight!)
+    if (this.planeModel && this.planeProgress <= 1.25) {
+      if (this.phase === 'plane') {
+        this.busHornTimer -= dt;
+        if (this.busHornTimer <= 0) {
+          this.busHornTimer = 8.5;
+          gameAudio.playBusHorn(true);
+        }
+      }
+
+      if (this.planeCountdown > 0) {
+        this.planeCountdown = Math.max(0, this.planeCountdown - dt);
+        this.planeProgress += dt * (0.14 / 25);
+
+        const ceilSec = Math.ceil(this.planeCountdown);
+        if (ceilSec < this.planeCountdownTick && ceilSec >= 1 && ceilSec <= 5) {
+          this.planeCountdownTick = ceilSec;
+          gameAudio.playCountdownBeep(ceilSec <= 3);
+        }
+
+        // Drop a bonus cake inside the bus around 13s left
+        if (!this.bonusCakeDropped && this.planeCountdown <= 13.0) {
+          this.bonusCakeDropped = true;
+          this.playerCakesAvailable += 1;
+          if (this.planeCakeMesh) this.planeCakeMesh.visible = true;
+          this.planeCakeNotifications = [
+            ...this.planeCakeNotifications.slice(-2),
+            {
+              id: `bonus_cake_${Date.now()}`,
+              playerName: 'Presente no Battle Bus',
+              rewardText: 'Novo Bolo de Aniversário surgiu no ônibus!',
+            },
+          ];
+          gameAudio.playPickup();
+        }
+
+        if (this.planeCountdown <= 0 && !this.planeDoorsOpenedSoundPlayed) {
+          this.planeDoorsOpenedSoundPlayed = true;
+          this.planeExteriorView = true;
+          this.camYaw = this.planeYaw;
+          this.camPitch = 0.24;
+          gameAudio.playCountdownBeep(true);
+          gameAudio.playBusHorn(true);
+          if (this.planeCabinStatusMat) {
+            this.planeCabinStatusMat.color.setHex(0x22c55e);
+            this.planeCabinStatusMat.emissive.setHex(0x22c55e);
+          }
+
+          // Spawn Giant Nine-Tails (Kurama) Global Roar Cutscene!
+          if (!this.kuramaRig && this.matchMode !== 'gladiadores' && this.matchMode !== 'treinamento') {
+            this.kuramaRig = createNineTailsModel();
+            const kuramaScale = this.mapId === 'inubia' ? 12 : 22;
+            this.kuramaRig.root.scale.setScalar(kuramaScale);
+            const pPos = this.planeModel.group.position;
+            const sinP = Math.sin(this.planeYaw);
+            const cosP = Math.cos(this.planeYaw);
+            this.kuramaRig.root.position.set(
+              pPos.x + sinP * 88 + cosP * 38,
+              pPos.y - 26,
+              pPos.z + cosP * 88 - sinP * 38
+            );
+            this.kuramaRig.root.lookAt(pPos.x, pPos.y, pPos.z);
+            this.matchGroup.add(this.kuramaRig.root);
+            this.kuramaPhase = 'cutscene';
+            this.kuramaTimer = 3.8;
+            gameAudio.playKuramaRoar();
+          }
+        }
+      } else {
+        this.planeProgress += dt * 0.028;
+      }
+
+      _v1.lerpVectors(this.planeStart, this.planeEnd, this.planeProgress);
+      this.planeModel.group.position.copy(_v1);
+      this.planeModel.propellers.forEach((p) => {
+        p.rotation.z += dt * 28;
+      });
+      if (this.planeCabinGroup) {
+        this.planeCabinGroup.position.copy(_v1);
+        this.planeCabinGroup.rotation.y = this.planeYaw;
+        if (this.planeCabinDoor && this.planeCountdown <= 0) {
+          this.planeCabinDoor.rotation.x = THREE.MathUtils.lerp(this.planeCabinDoor.rotation.x, 0.72, Math.min(1, dt * 4));
+        }
+        if (this.planeCakeMesh && this.planeCakeMesh.visible) {
+          this.planeCakeMesh.rotation.y += dt * 1.1;
+        }
+      }
+      if (this.planeProgress > 1.2) {
+        this.planeModel.group.visible = false;
+      }
+
+      // Animate Nine-Tails (Kurama) Global Roar -> Return Camera -> Lunge & Smoke Plane!
+      if (this.kuramaRig && this.kuramaPhase === 'cutscene') {
+        this.kuramaTimer -= dt;
+        const prog = THREE.MathUtils.clamp(1 - this.kuramaTimer / 3.8, 0, 1);
+        const pPos = this.planeModel.group.position;
+        const sinP = Math.sin(this.planeYaw);
+        const cosP = Math.cos(this.planeYaw);
+        this.kuramaRig.root.position.set(
+          pPos.x + sinP * 88 + cosP * 38,
+          pPos.y - 26 + Math.sin(prog * Math.PI) * 5,
+          pPos.z + cosP * 88 - sinP * 38
+        );
+        this.kuramaRig.root.lookAt(pPos.x, pPos.y, pPos.z);
+        animateNineTails(this.kuramaRig, elapsed, 'roar', prog);
+        if (this.kuramaTimer <= 0) {
+          this.kuramaPhase = 'attack';
+          this.kuramaTimer = 2.6;
+          this.camYaw = this.planeYaw;
+          this.camPitch = 0.24;
+        }
+      } else if (this.kuramaRig && this.kuramaPhase === 'attack') {
+        this.kuramaTimer -= dt;
+        const prog = THREE.MathUtils.clamp(1 - this.kuramaTimer / 2.6, 0, 1);
+        const pPos = this.planeModel.group.position;
+        if (prog < 0.44) {
+          const lp = prog / 0.44;
+          const sinP = Math.sin(this.planeYaw);
+          const cosP = Math.cos(this.planeYaw);
+          const startX = pPos.x + sinP * 88 + cosP * 38;
+          const startY = pPos.y - 26;
+          const startZ = pPos.z + cosP * 88 - sinP * 38;
+          this.kuramaRig.root.position.set(
+            THREE.MathUtils.lerp(startX, pPos.x, lp),
+            THREE.MathUtils.lerp(startY, pPos.y - 8, lp),
+            THREE.MathUtils.lerp(startZ, pPos.z, lp)
+          );
+          this.kuramaRig.root.lookAt(pPos.x, pPos.y, pPos.z);
+          animateNineTails(this.kuramaRig, elapsed, 'lunge', lp);
+          if (lp >= 0.88 && !this.planeSmoking) {
+            this.planeSmoking = true;
+            this.damageFlash = 0.42;
+            gameAudio.playExplosion(0);
+            const blast = new THREE.Mesh(
+              new THREE.SphereGeometry(2.6, 14, 12),
+              new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.9 })
+            );
+            blast.position.copy(pPos);
+            this.matchGroup.add(blast);
+            this.explosions.push({ mesh: blast, life: 0, maxLife: 0.65 });
+          }
+        } else {
+          this.kuramaRig.root.position.y -= dt * 78;
+          animateNineTails(this.kuramaRig, elapsed, 'idle', 0);
+        }
+        if (this.kuramaTimer <= 0) {
+          this.matchGroup.remove(this.kuramaRig.root);
+          this.kuramaRig = null;
+          this.kuramaPhase = 'done';
+        }
+      }
+    }
+
+    // Spawn Mid-match Airdrops (bot authority spawns and broadcasts so all players match)
+    if (!this.airdropSpawned1 && this.matchDuration > 25) {
+      this.airdropSpawned1 = true;
+      if (this.isBotAuthority()) this.spawnAirdrop();
+    }
+    if (!this.airdropSpawned2 && this.matchDuration > 75) {
+      this.airdropSpawned2 = true;
+      if (this.isBotAuthority()) this.spawnAirdrop();
+    }
+
+    // Update Airdrops descent
+    this.airdrops.forEach((d) => {
+      if (!d.landed) {
+        d.y -= dt * 10;
+        const gy = this.getTerrainHeight(d.x, d.z);
+        if (d.y <= gy) {
+          d.y = gy;
+          d.landed = true;
+        }
+        d.mesh.position.set(d.x, d.y, d.z);
+      }
+    });
+
+    // Update Safe Zone
+    this.updateSafeZone(dt);
+
+    // Update 3D Loot Chests & Light Beams
+    this.updateLootChests(dt, elapsed);
+
+    // Update Player State based on Phase
+    if (this.phase === 'plane') {
+      const px = this.planeModel ? this.planeModel.group.position.x : 0;
+      const py = this.planeModel ? this.planeModel.group.position.y : 82;
+      const pz = this.planeModel ? this.planeModel.group.position.z : 0;
+      this.playerX = px;
+      this.playerY = py;
+      this.playerZ = pz;
+
+      // Bots inside cabin periodically celebrate opening a birthday cake
+      this.cabinBotCakeTimer -= dt;
+      if (this.cabinBotCakeTimer <= 0 && this.bots.length > 0) {
+        this.cabinBotCakeTimer = 4.2 + Math.random() * 2.5;
+        const inPlaneBots = this.bots.filter((b) => b.inPlane);
+        if (inPlaneBots.length > 0) {
+          const lucky = inPlaneBots[Math.floor(Math.random() * inPlaneBots.length)];
+          const lootOptions = [
+            '+200 Ouro + Mochila Nv.2',
+            '+300 Ouro + Colete Nv.2',
+            '+150 Ouro + Mochila Nv.3',
+            '+250 Ouro + Parede de Gel',
+          ];
+          const chosen = lootOptions[Math.floor(Math.random() * lootOptions.length)];
+          this.planeCakeNotifications = [
+            ...this.planeCakeNotifications.slice(-2),
+            {
+              id: `bot_cake_${Date.now()}_${Math.random()}`,
+              playerName: lucky.name,
+              rewardText: `ganhou Bolo: ${chosen}`,
+            },
+          ];
+        }
+      }
+
+      if (this.planeProgress >= 0.94 && this.planeCountdown <= 0) {
+        this.jumpFromPlane();
+      } else if (this.kuramaPhase === 'cutscene' && this.kuramaRig) {
+        if (this.planeCabinGroup) this.planeCabinGroup.visible = false;
+        if (this.planeModel) this.planeModel.group.visible = true;
+        if (this.playerRig) this.playerRig.root.visible = false;
+
+        const kPos = this.kuramaRig.root.position;
+        const sinP = Math.sin(this.planeYaw);
+        const cosP = Math.cos(this.planeYaw);
+        this.camera.position.set(
+          px + sinP * 18 - cosP * 38,
+          py + 12,
+          pz + cosP * 18 + sinP * 38
+        );
+        this.camera.lookAt(
+          THREE.MathUtils.lerp(px, kPos.x, 0.65),
+          THREE.MathUtils.lerp(py, kPos.y + 18, 0.65),
+          THREE.MathUtils.lerp(pz, kPos.z, 0.65)
+        );
+      } else if (this.planeExteriorView) {
+        if (this.planeCabinGroup) this.planeCabinGroup.visible = false;
+        if (this.planeModel) this.planeModel.group.visible = true;
+        if (this.playerRig) this.playerRig.root.visible = false;
+
+        const camDist = 24;
+        this.camera.position.set(
+          px - Math.sin(this.camYaw) * camDist,
+          py + 7.2,
+          pz - Math.cos(this.camYaw) * camDist
+        );
+        this.camera.lookAt(
+          px + Math.sin(this.camYaw) * 8,
+          py - 1.6,
+          pz + Math.cos(this.camYaw) * 8
+        );
+      } else {
+        // Interior Spacious 3D Airplane Cabin View with Free Walking & Jumping!
+        if (this.planeCabinGroup) this.planeCabinGroup.visible = true;
+        if (this.planeModel) this.planeModel.group.visible = false;
+
+        const sinP = Math.sin(this.planeYaw);
+        const cosP = Math.cos(this.planeYaw);
+        const lookRel = this.camYaw - this.planeYaw;
+
+        const moveFwd =
+          (this.keys['KeyW'] || this.keys['ArrowUp'] ? 1 : 0) -
+          (this.keys['KeyS'] || this.keys['ArrowDown'] ? 1 : 0) -
+          this.touchMoveY;
+        const moveSide =
+          (this.keys['KeyD'] || this.keys['ArrowRight'] ? 1 : 0) -
+          (this.keys['KeyA'] || this.keys['ArrowLeft'] ? 1 : 0) +
+          this.touchMoveX;
+        const inputLen = Math.hypot(moveFwd, moveSide);
+        const sprinting = (this.keys['ShiftLeft'] || this.keys['ShiftRight']) && moveFwd > 0.1;
+        const walkSpeed = sprinting ? 7.8 : 5.4;
+
+        let activeWalkSpeed = 0;
+        if (inputLen > 0.05) {
+          const nf = moveFwd / Math.max(1, inputLen);
+          const ns = moveSide / Math.max(1, inputLen);
+          const vxLocal = (Math.sin(lookRel) * nf - Math.cos(lookRel) * ns) * walkSpeed;
+          const vzLocal = (Math.cos(lookRel) * nf + Math.sin(lookRel) * ns) * walkSpeed;
+          activeWalkSpeed = Math.hypot(vxLocal, vzLocal);
+
+          let nextLX = THREE.MathUtils.clamp(this.cabinLocalX + vxLocal * dt, -4.45, 4.45);
+          let nextLZ = THREE.MathUtils.clamp(this.cabinLocalZ + vzLocal * dt, -14.2, 14.2);
+
+          // Gently keep clear of central cake pedestal at (0, 4.5)
+          const dxCake = nextLX;
+          const dzCake = nextLZ - 4.5;
+          const dCake = Math.hypot(dxCake, dzCake);
+          if (dCake < 0.95 && dCake > 0.001) {
+            nextLX = (dxCake / dCake) * 0.95;
+            nextLZ = 4.5 + (dzCake / dCake) * 0.95;
+          }
+
+          this.cabinLocalX = nextLX;
+          this.cabinLocalZ = nextLZ;
+
+          const desiredWorldYaw = this.planeYaw + Math.atan2(vxLocal, vzLocal);
+          let yawDiff = desiredWorldYaw - this.cabinPlayerYaw;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          this.cabinPlayerYaw += yawDiff * Math.min(1, dt * 12);
+
+          if (this.cabinLocalY <= 0.05) {
+            this.footstepTimer -= dt;
+            if (this.footstepTimer <= 0) {
+              this.footstepTimer = sprinting ? 0.3 : 0.42;
+              gameAudio.playFootstep({ surface: 'metal', sprinting });
+            }
+          }
+        }
+
+        // In-cabin jump gravity
+        if (this.keys['Space'] && this.planeCountdown > 0 && this.cabinLocalY <= 0.05) {
+          this.cabinLocalVy = 7.5;
+          gameAudio.playJump();
+        }
+        if (this.cabinLocalVy !== 0 || this.cabinLocalY > 0) {
+          this.cabinLocalVy -= 22 * dt;
+          this.cabinLocalY += this.cabinLocalVy * dt;
+          if (this.cabinLocalY <= 0) {
+            this.cabinLocalY = 0;
+            this.cabinLocalVy = 0;
+          }
+        }
+
+        if (this.playerRig) {
+          this.playerRig.root.visible = true;
+          this.playerRig.root.position.set(
+            px + this.cabinLocalX * cosP + this.cabinLocalZ * sinP,
+            py + this.cabinLocalY,
+            pz - this.cabinLocalX * sinP + this.cabinLocalZ * cosP
+          );
+          this.playerRig.root.rotation.y = this.cabinPlayerYaw;
+          if (activeWalkSpeed > 0.6) {
+            this.activeEmoteId = null;
+          }
+          animateCharacterRig(this.playerRig, elapsed, activeWalkSpeed, {
+            aiming: false,
+            emoteId: this.activeEmoteId,
+            emoteTime: this.activeEmoteElapsed,
+          });
+        }
+
+        // Third-person camera inside the spacious cabin clamped safely inside the walls
+        const camBackDist = 3.35;
+        const camLocalX = THREE.MathUtils.clamp(
+          this.cabinLocalX - Math.sin(lookRel) * camBackDist,
+          -5.3,
+          5.3
+        );
+        const camLocalZ = THREE.MathUtils.clamp(
+          this.cabinLocalZ - Math.cos(lookRel) * camBackDist,
+          -15.6,
+          15.6
+        );
+        const camLocalY = THREE.MathUtils.clamp(
+          this.cabinLocalY + 1.95 + Math.sin(this.camPitch) * 1.15,
+          0.7,
+          3.85
+        );
+        const targetLocalX = this.cabinLocalX + Math.sin(lookRel) * 5.0;
+        const targetLocalZ = this.cabinLocalZ + Math.cos(lookRel) * 5.0;
+        const targetLocalY = this.cabinLocalY + 1.35 - Math.sin(this.camPitch) * 2.2;
+
+        this.camera.position.set(
+          px + camLocalX * cosP + camLocalZ * sinP,
+          py + camLocalY,
+          pz - camLocalX * sinP + camLocalZ * cosP
+        );
+        this.camera.lookAt(
+          px + targetLocalX * cosP + targetLocalZ * sinP,
+          py + targetLocalY,
+          pz - targetLocalX * sinP + targetLocalZ * cosP
+        );
+      }
+    } else if (this.phase === 'skydiving' || this.phase === 'parachute') {
+      this.updateAirborneMovement(dt, elapsed);
+      this.updateThirdPersonCamera(dt, 4.4);
+    } else if (this.phase === 'combat') {
+      this.updatePlayerCombat(dt, elapsed);
+      const wheelieExtraDist =
+        this.activeVehicle?.kind === 'motorcycle' ? (this.activeVehicle.wheeliePitch ?? 0) * 1.35 : 0;
+      const vehDist =
+        this.activeVehicleSeatIndex === 0
+          ? (this.activeVehicle?.kind === 'motorcycle' ? 5.6 + wheelieExtraDist : 6.2)
+          : this.isAiming
+          ? 2.2
+          : 5.2;
+      this.updateThirdPersonCamera(dt, this.activeVehicle ? vehDist : this.isAiming ? 1.85 : 3.45);
+    }
+
+    // Update Vehicles, Bots, Remote Players, Projectiles, Grenades, Explosions
+    this.updateVehicles(dt);
+    this.updateBots(dt, elapsed);
+    this.updateRemotePlayers(dt, elapsed);
+    this.updateGrenades(dt);
+    this.updateFX(dt);
+
+    // Track directional sun shadow frustum smoothly around player
+    if (this.sunLight && !this.isSoftwareGl && !this.settings.showTouchControls) {
+      this.sunLight.position.set(this.playerX + 70, 120, this.playerZ + 55);
+      this.sunLight.target.position.set(this.playerX, this.playerY, this.playerZ);
+      this.sunLight.target.updateMatrixWorld();
+    }
+
+    // Broadcast local player state to online room at ~18 Hz
+    if (this.onlineBridge) {
+      this.netStateTimer += dt;
+      if (this.netStateTimer >= 0.055) {
+        this.netStateTimer = 0;
+        this.onlineBridge.sendState({
+          x: this.playerX,
+          y: this.playerY,
+          z: this.playerZ,
+          yaw: this.phase === 'plane' ? this.cabinPlayerYaw : this.playerYaw,
+          pitch: this.camPitch,
+          phase: this.phase,
+          weaponId: this.getActiveWeapon().id,
+          skinId: this.lobbySkinId,
+          crouching: this.isCrouching,
+          prone: this.isProne,
+          downed: this.isDowned,
+          aiming: this.isAiming,
+          speed: this.playerSpeed,
+          hp: Math.ceil(this.hp),
+          emoteId: this.activeEmoteId,
+          emoteTime: this.activeEmoteElapsed,
+          vestLv: this.vestLv,
+          helmetLv: this.helmetLv,
+          backpackLv: this.backpackLv,
+          ...(this.phase === 'plane'
+            ? { cabinX: this.cabinLocalX, cabinY: this.cabinLocalY, cabinZ: this.cabinLocalZ }
+            : {}),
+        });
+      }
+    }
+
+    // Rotate & distance-cull loot items (saves massive GPU/CPU on mobile)
+    if (this.world) {
+      const isMobile = this.settings.showTouchControls;
+      const rotRange = isMobile ? 42 : 85;
+      const checkVis = isMobile && (this.frameCounter & 7) === 0;
+      for (const loot of this.world.loots) {
+        if (loot.collected) continue;
+        const dx = Math.abs(loot.x - this.playerX);
+        const dz = Math.abs(loot.z - this.playerZ);
+        if (checkVis) {
+          loot.mesh.visible = dx < 95 && dz < 95;
+        }
+        if (dx < rotRange && dz < rotRange) {
+          loot.mesh.rotation.y += dt * 1.4;
+        }
+      }
+    }
+
+    // Gladiadores Round Timers & Transitions
+    if (this.matchMode === 'gladiadores') {
+      if (this.gladRoundCountdown > 0) {
+        const prevCeil = Math.ceil(this.gladRoundCountdown);
+        this.gladRoundCountdown = Math.max(0, this.gladRoundCountdown - dt);
+        const nextCeil = Math.ceil(this.gladRoundCountdown);
+        if (nextCeil < prevCeil && nextCeil > 0) {
+          gameAudio.playCountdownBeep(false);
+        }
+        if (this.gladRoundCountdown <= 0) {
+          this.gladRoundBanner = 'VALENDO! ELIMINE O ADVERSÁRIO!';
+          this.gladRoundBannerTimer = 1.4;
+          gameAudio.playCountdownBeep(true);
+        }
+      }
+      if (this.gladRoundBannerTimer > 0) {
+        this.gladRoundBannerTimer -= dt;
+        if (this.gladRoundBannerTimer <= 0) {
+          this.gladRoundBanner = null;
+        }
+      }
+      if (this.gladResetTimer > 0) {
+        this.gladResetTimer -= dt;
+        if (this.gladResetTimer <= 0) {
+          this.setupGladiadoresRound(this.gladRound + 1);
+        }
+      }
+    }
+
+    // Age minimap blips & radial crosshair sound indicators
+    this.minimapBlips = this.minimapBlips
+      .map((b) => ({ ...b, age: b.age + dt }))
+      .filter((b) => b.age < 2.2);
+    if (this.soundIndicators.length > 0) {
+      this.soundIndicators = this.soundIndicators
+        .map((s) => ({ ...s, age: s.age + dt }))
+        .filter((s) => s.age < s.maxAge);
+    }
+
+    // Check Booyah! / Round Win (requires at least 1 enemy at match start)
+    const aliveEnemyBots = this.bots.filter((b) => b.alive && !b.isAlly).length;
+    const aliveEnemyRemoteHumans = Array.from(this.remotePlayers.values()).filter(
+      (r) => r.alive && !r.isAlly
+    ).length;
+    if (this.initialEnemyCount > 0) {
+      if (this.matchMode === 'gladiadores') {
+        if (aliveEnemyBots === 0 && aliveEnemyRemoteHumans === 0 && this.hp > 0 && this.gladResetTimer <= 0) {
+          this.gladPlayerWins += 1;
+          if (this.gladPlayerWins >= 3) {
+            this.finishMatch(true);
+          } else {
+            this.gladRoundBanner = `VITÓRIA NO ROUND ${this.gladRound}!`;
+            this.gladRoundBannerTimer = 2.0;
+            this.gladResetTimer = 2.0;
+            gameAudio.playBooyah(false);
+          }
+        }
+      } else if (this.matchMode !== 'treinamento') {
+        if (aliveEnemyBots === 0 && aliveEnemyRemoteHumans === 0 && this.hp > 0) {
+          this.finishMatch(true);
+        }
+      }
+    }
+
+    // Publish HUD snapshot (~11 Hz on mobile, ~24 Hz on desktop, 60 Hz during white pulse / finisher)
+    this.hudPublishTimer += dt;
+    const hudInterval =
+      this.finisherPulse > 0 || this.finisherTimer > 0
+        ? 0.016
+        : this.settings.showTouchControls
+        ? 0.085
+        : 0.042;
+    if (this.hudPublishTimer >= hudInterval) {
+      this.hudPublishTimer = 0;
+      this.publishHud();
+    }
+  }
+
+  private updateRemotePlayers(dt: number, elapsed: number) {
+    const smooth = 1 - Math.exp(-14 * dt);
+    const planePosX = this.planeModel ? this.planeModel.group.position.x : 0;
+    const planePosY = this.planeModel ? this.planeModel.group.position.y : 220;
+    const planePosZ = this.planeModel ? this.planeModel.group.position.z : 0;
+    const sinP = Math.sin(this.planeYaw);
+    const cosP = Math.cos(this.planeYaw);
+
+    for (const rp of this.remotePlayers.values()) {
+      if (!rp.alive || rp.phase === 'ended') {
+        rp.rig.root.visible = false;
+        continue;
+      }
+      if (rp.emoteId) {
+        rp.emoteTime += dt;
+      }
+
+      if (rp.phase === 'plane') {
+        if (this.phase === 'plane' && !this.planeExteriorView) {
+          const lx = rp.cabinX;
+          const ly = rp.cabinY;
+          const lz = rp.cabinZ;
+          rp.rig.root.visible = true;
+          rp.rig.root.position.set(
+            planePosX + lx * cosP + lz * sinP,
+            planePosY + ly,
+            planePosZ - lx * sinP + lz * cosP
+          );
+          rp.yaw = rp.targetYaw;
+          rp.rig.root.rotation.y = rp.yaw;
+          animateCharacterRig(rp.rig, elapsed, rp.speed, {
+            aiming: false,
+            emoteId: rp.emoteId,
+            emoteTime: rp.emoteTime,
+          });
+        } else {
+          rp.rig.root.visible = false;
+        }
+        continue;
+      }
+
+      if (rp.muzzleTimer > 0) {
+        rp.muzzleTimer -= dt;
+        if (rp.muzzleTimer <= 0) rp.rig.muzzleFlash.visible = false;
+      }
+      rp.recoil = Math.max(0, rp.recoil - dt * 5);
+
+      // Seated inside a 4-seat Jeep
+      if (rp.vehicleId && rp.seatIndex !== null && this.world) {
+        const veh = this.world.vehicles.find((vh) => vh.id === rp.vehicleId);
+        if (veh) {
+          const pos = getVehicleSeatWorldPos(veh, rp.seatIndex);
+          rp.x = pos.x;
+          rp.y = pos.y;
+          rp.z = pos.z;
+          rp.yaw = rp.seatIndex === 0 ? veh.yaw : rp.targetYaw;
+          rp.rig.root.visible = true;
+          rp.rig.root.position.set(rp.x, rp.y, rp.z);
+          rp.rig.root.rotation.y = rp.yaw;
+          rp.rig.root.rotation.x = veh.kind === 'motorcycle' ? -(veh.wheeliePitch ?? 0) * 0.55 : 0;
+          animateCharacterRig(rp.rig, elapsed, 0, {
+            seated: true,
+            isDriver: rp.seatIndex === 0,
+            aiming: rp.aiming,
+            recoil: rp.recoil,
+          });
+          continue;
+        }
+      }
+
+      const wasVisible = rp.rig.root.visible;
+      rp.rig.root.visible = true;
+      const jumpDist = Math.hypot(rp.targetX - rp.x, rp.targetY - rp.y, rp.targetZ - rp.z);
+      if (!wasVisible || jumpDist > 35) {
+        rp.x = rp.targetX;
+        rp.y = rp.targetY;
+        rp.z = rp.targetZ;
+      } else {
+        rp.x = THREE.MathUtils.lerp(rp.x, rp.targetX, smooth);
+        rp.y = THREE.MathUtils.lerp(rp.y, rp.targetY, smooth);
+        rp.z = THREE.MathUtils.lerp(rp.z, rp.targetZ, smooth);
+      }
+      rp.yaw = rp.targetYaw;
+
+      rp.rig.root.position.set(rp.x, rp.y, rp.z);
+      rp.rig.root.rotation.y = rp.yaw;
+      if (rp.phase === 'combat' && rp.speed > 1.35) {
+        rp.stepTimer = (rp.stepTimer ?? 0.2) - dt;
+        if (rp.stepTimer <= 0) {
+          const sprinting = rp.speed > 7.2 && !rp.crouching;
+          rp.stepTimer = rp.crouching ? 0.56 : sprinting ? 0.31 : 0.44;
+          const dist = Math.hypot(rp.x - this.playerX, rp.z - this.playerZ);
+          if (dist < 34) {
+            const pan = this.getSpatialAudioPan(rp.x, rp.z);
+            gameAudio.playFootstep({
+              surface: this.getFootstepSurface(rp.x, rp.y, rp.z),
+              sprinting,
+              crouching: rp.crouching,
+              distance: dist,
+              pan,
+            });
+            if (!rp.isAlly && !rp.crouching) {
+              this.pushSoundIndicator(
+                `step_${rp.uid}`,
+                'footstep',
+                rp.x,
+                rp.z,
+                (1 - dist / 34) * (sprinting ? 1 : 0.78),
+                0.7,
+                false
+              );
+            }
+          }
+        }
+      }
+      if (rp.downed || rp.prone) {
+        rp.hitboxMesh.scale.set(1.3, 0.55, 1.3);
+        rp.hitboxMesh.position.y = 0.42;
+      } else if (rp.crouching) {
+        rp.hitboxMesh.scale.set(1.05, 0.72, 1.05);
+        rp.hitboxMesh.position.y = 0.68;
+      } else {
+        rp.hitboxMesh.scale.set(1, 1, 1);
+        rp.hitboxMesh.position.y = 0.92;
+      }
+      animateCharacterRig(rp.rig, elapsed, rp.speed, {
+        skydiving: rp.phase === 'skydiving',
+        parachuting: rp.phase === 'parachute',
+        crouching: rp.crouching,
+        prone: rp.prone,
+        downed: rp.downed,
+        aiming: rp.aiming,
+        recoil: rp.recoil,
+        emoteId: rp.emoteId,
+        emoteTime: rp.emoteTime,
+      });
+    }
+  }
+
+  private updateAirborneMovement(dt: number, elapsed: number) {
+    const moveFwd = (this.keys['KeyW'] || this.keys['ArrowUp'] ? 1 : 0) - (this.keys['KeyS'] || this.keys['ArrowDown'] ? 1 : 0) - this.touchMoveY;
+    const moveSide = (this.keys['KeyD'] || this.keys['ArrowRight'] ? 1 : 0) - (this.keys['KeyA'] || this.keys['ArrowLeft'] ? 1 : 0) + this.touchMoveX;
+
+    const isChute = this.phase === 'parachute';
+    const horizSpeed = isChute ? 14 : 19;
+    const fallSpeed = isChute ? -5.8 : moveFwd > 0.2 ? -21 : -13.5;
+
+    const sin = Math.sin(this.camYaw);
+    const cos = Math.cos(this.camYaw);
+    const vx = (sin * moveFwd - cos * moveSide) * horizSpeed;
+    const vz = (cos * moveFwd + sin * moveSide) * horizSpeed;
+
+    const islandBound =
+      this.mapId === 'inubia'
+        ? 135
+        : this.mapId === 'laguna'
+        ? LAGUNA_ISLAND_RADIUS - 8
+        : this.mapId === 'bermuda2'
+        ? BERMUDA2_ISLAND_RADIUS - 8
+        : ISLAND_RADIUS - 8;
+    this.playerX = THREE.MathUtils.clamp(this.playerX + vx * dt, -islandBound, islandBound);
+    this.playerZ = THREE.MathUtils.clamp(this.playerZ + vz * dt, -islandBound, islandBound);
+    this.playerY += fallSpeed * dt;
+    this.playerYaw = this.camYaw;
+
+    const gy = this.getTerrainHeight(this.playerX, this.playerZ);
+    const waterLvl = this.getWaterLevel();
+    const alt = this.playerY - gy;
+    if (this.phase === 'skydiving' && alt < 38) {
+      this.phase = 'parachute';
+    }
+    if (gy < waterLvl - 0.55 && this.playerY <= waterLvl - 0.95) {
+      this.playerY = waterLvl - 1.02;
+      this.playerVy = 0;
+      this.isGrounded = true;
+      this.isSwimming = true;
+      this.phase = 'combat';
+      gameAudio.playWaterSplash(false);
+    } else if (alt <= 0.1) {
+      this.playerY = gy;
+      this.playerVy = 0;
+      this.isGrounded = true;
+      this.phase = 'combat';
+      gameAudio.playLand(this.getFootstepSurface(this.playerX, this.playerY, this.playerZ));
+    }
+
+    if (this.playerRig) {
+      this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
+      this.playerRig.root.rotation.y = this.playerYaw;
+      const airWind = this.getWorldWind(elapsed, 2.4);
+      animateCharacterRig(this.playerRig, elapsed, 0, {
+        skydiving: this.phase === 'skydiving',
+        parachuting: this.phase === 'parachute',
+        hasJetpack: this.hasJetpack,
+        windDirX: airWind.dirX,
+        windDirZ: airWind.dirZ,
+        windSpeed: airWind.speed,
+        moveVelX: vx,
+        moveVelZ: vz,
+        verticalVel: fallSpeed,
+        inAir: true,
+      });
+    }
+    if (this.playerShadow) {
+      this.playerShadow.position.set(this.playerX, Math.max(gy, waterLvl) + 0.05, this.playerZ);
+    }
+  }
+
+  private updatePlayerCombat(dt: number, elapsed: number) {
+    // Cooldowns & Active Skill
+    if (this.skillCooldownLeft > 0) {
+      this.skillCooldownLeft = Math.max(0, this.skillCooldownLeft - dt);
+    }
+    if (this.skillActive) {
+      this.skillTimer -= dt;
+      if (this.lobbyCharacterId === 'krono' || this.lobbyCharacterId === 'alok') {
+        this.hp = Math.min(this.maxHp, this.hp + 8 * dt);
+      }
+      if (this.skillTimer <= 0) {
+        this.skillActive = false;
+        if (this.playerRig) this.playerRig.auraRing.visible = false;
+      }
+    }
+
+    // EP -> HP Passive Regeneration (Iconic Free Fire mechanic)
+    if (this.ep > 0 && this.hp < this.maxHp) {
+      const conv = Math.min(this.ep, 2.5 * dt);
+      this.ep -= conv;
+      this.hp = Math.min(this.maxHp, this.hp + conv);
+    }
+
+    // Reload Timer
+    if (this.isReloading) {
+      this.reloadTimer -= dt;
+      if (this.reloadTimer <= 0) {
+        this.isReloading = false;
+        const eq = this.getActiveWeapon();
+        const spec = WEAPONS[eq.id];
+        const needed = spec.magSize - eq.ammoInMag;
+        const take = Math.min(needed, eq.reserveAmmo);
+        eq.ammoInMag += take;
+        eq.reserveAmmo -= take;
+      }
+    }
+
+    // Heal Timer
+    if (this.isHealing) {
+      this.healTimer -= dt;
+      if (this.healTimer <= 0) {
+        this.isHealing = false;
+        if (this.medkits > 0) {
+          this.medkits--;
+          this.hp = Math.min(this.maxHp, this.hp + 75);
+          gameAudio.playHeal();
+        }
+      }
+    }
+
+    // Muzzle flash decay
+    if (this.muzzleTimer > 0) {
+      this.muzzleTimer -= dt;
+      if (this.muzzleTimer <= 0 && this.playerRig) {
+        this.playerRig.muzzleFlash.visible = false;
+      }
+    }
+
+    // White pulse fade-out & Finisher execution animation
+    if (this.finisherPulse > 0) {
+      this.finisherPulse = Math.max(0, this.finisherPulse - dt * 2.05);
+    }
+    if (this.finisherTimer > 0) {
+      this.finisherTimer = Math.max(0, this.finisherTimer - dt);
+      const prog = 1 - this.finisherTimer / Math.max(0.1, this.finisherDuration);
+      const targetBot = this.finisherTargetBotId
+        ? this.bots.find((b) => b.id === this.finisherTargetBotId) || null
+        : null;
+      const wId = this.finisherWeaponId || this.getActiveWeapon().id;
+
+      if (targetBot && targetBot.alive) {
+        const faceYaw = Math.atan2(targetBot.x - this.playerX, targetBot.z - this.playerZ);
+        this.playerYaw = faceYaw;
+        this.camYaw = faceYaw;
+        const holdDist = 0.92;
+        const bx = this.playerX + Math.sin(faceYaw) * holdDist;
+        const bz = this.playerZ + Math.cos(faceYaw) * holdDist;
+        targetBot.x = bx;
+        targetBot.z = bz;
+        targetBot.y = this.getTerrainHeight(bx, bz, targetBot.y);
+        targetBot.yaw = faceYaw;
+      }
+
+      const fireShotFx = (spread = 0.04, pellets = 1, dmgPop = 220, isKillHit = false) => {
+        if (this.playerRig) {
+          this.playerRig.muzzleFlash.visible = true;
+          this.playerRig.muzzleFlash.rotation.z = Math.random() * Math.PI;
+          this.muzzleTimer = 0.075;
+        }
+        const tx = targetBot ? targetBot.x : this.playerX + Math.sin(this.playerYaw) * 0.92;
+        const ty = targetBot ? targetBot.y + 0.44 : this.playerY + 0.44;
+        const tz = targetBot ? targetBot.z : this.playerZ + Math.cos(this.playerYaw) * 0.92;
+        const sx = this.playerX + Math.sin(this.playerYaw) * 0.35;
+        const sy = this.playerY + 1.05;
+        const sz = this.playerZ + Math.cos(this.playerYaw) * 0.35;
+        for (let k = 0; k < pellets; k++) {
+          this.spawnTracer(
+            _v1.set(sx, sy, sz),
+            _v2.set(
+              tx + (Math.random() - 0.5) * spread,
+              ty + (Math.random() - 0.5) * spread * 0.5,
+              tz + (Math.random() - 0.5) * spread
+            ),
+            0xfef08a
+          );
+        }
+        if (isKillHit) {
+          gameAudio.playFinisherImpact(wId);
+          this.finisherPulse = Math.max(this.finisherPulse, 0.32);
+          if (targetBot && targetBot.alive) {
+            this.spawnDamageNumber(targetBot.x, targetBot.y + 0.9, targetBot.z, 999, true);
+            this.damageBot(targetBot, 9999, true, true);
+          }
+        } else {
+          gameAudio.playGunshot(wId, 0);
+          gameAudio.playHitmarker(false, false);
+          if (targetBot && targetBot.alive) {
+            this.spawnDamageNumber(targetBot.x, targetBot.y + 0.72, targetBot.z, dmgPop, false);
+          }
+        }
+      };
+
+      if (wId === 'katana') {
+        if ((this.finisherStageMask & 1) === 0 && prog >= 0.34) {
+          this.finisherStageMask |= 1;
+          gameAudio.playFinisherStart();
+          if (targetBot) this.spawnKatanaSlashArc(targetBot.x, targetBot.y + 0.52, targetBot.z, this.playerYaw, 0.55);
+        }
+        if (!this.finisherImpactDone && prog >= 0.68) {
+          this.finisherImpactDone = true;
+          this.finisherStageMask |= 2;
+          gameAudio.playFinisherImpact('katana');
+          this.finisherPulse = Math.max(this.finisherPulse, 0.34);
+          if (targetBot) {
+            this.spawnKatanaSlashArc(targetBot.x, targetBot.y + 0.48, targetBot.z, this.playerYaw, -0.85, 0xfef08a);
+            if (targetBot.alive) {
+              this.spawnDamageNumber(targetBot.x, targetBot.y + 0.9, targetBot.z, 999, true);
+              this.damageBot(targetBot, 9999, true, true);
+            }
+          }
+        }
+      } else if (wId === 'mp40' || wId === 'ump') {
+        const marks = [0.3, 0.42, 0.54, 0.68];
+        marks.forEach((m, idx) => {
+          const bit = 1 << idx;
+          if ((this.finisherStageMask & bit) === 0 && prog >= m) {
+            this.finisherStageMask |= bit;
+            const last = idx === marks.length - 1;
+            if (last) this.finisherImpactDone = true;
+            fireShotFx(0.24, 1, 180, last);
+          }
+        });
+      } else if (wId === 'g18') {
+        const marks = [0.5, 0.6, 0.7];
+        marks.forEach((m, idx) => {
+          const bit = 1 << idx;
+          if ((this.finisherStageMask & bit) === 0 && prog >= m) {
+            this.finisherStageMask |= bit;
+            const last = idx === marks.length - 1;
+            if (last) this.finisherImpactDone = true;
+            fireShotFx(0.16, 1, 210, last);
+          }
+        });
+      } else if (wId === 'm1887') {
+        if ((this.finisherStageMask & 1) === 0 && prog >= 0.18) {
+          this.finisherStageMask |= 1;
+          gameAudio.playEquip();
+        }
+        if (!this.finisherImpactDone && prog >= 0.64) {
+          this.finisherImpactDone = true;
+          this.finisherStageMask |= 2;
+          fireShotFx(0.38, 5, 999, true);
+        }
+      } else if (wId === 'awm') {
+        if (!this.finisherImpactDone && prog >= 0.64) {
+          this.finisherImpactDone = true;
+          this.finisherStageMask |= 1;
+          fireShotFx(0.03, 1, 999, true);
+        }
+        if ((this.finisherStageMask & 2) === 0 && prog >= 0.84) {
+          this.finisherStageMask |= 2;
+          gameAudio.playEquip();
+        }
+      } else if (wId === 'desert') {
+        if (!this.finisherImpactDone && prog >= 0.64) {
+          this.finisherImpactDone = true;
+          this.finisherStageMask |= 1;
+          fireShotFx(0.05, 1, 999, true);
+        }
+      } else {
+        // ARs (m4a1, scar, ak47, groza): rifle-butt smash -> point-blank double tap
+        if ((this.finisherStageMask & 1) === 0 && prog >= 0.18) {
+          this.finisherStageMask |= 1;
+          gameAudio.playHitmarker(false, false);
+          if (targetBot && targetBot.alive) {
+            this.spawnDamageNumber(targetBot.x, targetBot.y + 0.65, targetBot.z, 140, false);
+          }
+        }
+        if ((this.finisherStageMask & 2) === 0 && prog >= 0.52) {
+          this.finisherStageMask |= 2;
+          fireShotFx(0.1, 1, 260, false);
+        }
+        if (!this.finisherImpactDone && prog >= 0.68) {
+          this.finisherImpactDone = true;
+          this.finisherStageMask |= 4;
+          fireShotFx(0.08, 1, 999, true);
+        }
+      }
+
+      if (this.playerRig) {
+        this.playerRig.root.visible = true;
+        this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
+        this.playerRig.root.rotation.y = this.playerYaw;
+        const combatWind = this.getWorldWind(elapsed);
+        animateCharacterRig(this.playerRig, elapsed, 0, {
+          finisherWeaponId: wId,
+          finisherProgress: prog,
+          windDirX: combatWind.dirX,
+          windDirZ: combatWind.dirZ,
+          windSpeed: combatWind.speed,
+        });
+      }
+
+      if (this.finisherTimer <= 0) {
+        this.finisherTargetBotId = null;
+        this.finisherWeaponId = null;
+        this.finisherTargetName = null;
+        this.finisherStageMask = 0;
+        this.finisherCamSnap = false;
+      }
+      return;
+    }
+
+    // Anime Cutscene Ultimate Skill (Goku Kamehameha, Naruto Rasengan, Sasuke/Kakashi Chidori)
+    if (this.skillCutsceneTimer > 0 && this.skillCutsceneChar) {
+      this.skillCutsceneTimer = Math.max(0, this.skillCutsceneTimer - dt);
+      const cid = this.skillCutsceneChar;
+      const prog = THREE.MathUtils.clamp(1 - this.skillCutsceneTimer / Math.max(0.1, this.skillCutsceneDuration), 0, 1);
+
+      if ((cid === 'sasuke' || cid === 'kakashi') && prog > 0.42 && prog < 0.78) {
+        const dashSpeed = 20;
+        const res = this.resolveCollisions(
+          this.playerX + Math.sin(this.playerYaw) * dashSpeed * dt,
+          this.playerZ + Math.cos(this.playerYaw) * dashSpeed * dt,
+          0.45,
+          this.playerY
+        );
+        this.playerX = res.x;
+        this.playerZ = res.z;
+        this.playerY = this.getTerrainHeight(this.playerX, this.playerZ, this.playerY);
+      }
+
+      if (prog >= 0.54 && !this.skillCutsceneApplied) {
+        this.skillCutsceneApplied = true;
+        const sinY = Math.sin(this.playerYaw);
+        const cosY = Math.cos(this.playerYaw);
+
+        if (cid === 'goku') {
+          gameAudio.playKamehameha('fire');
+          const beamLen = 46;
+          const beamMesh = new THREE.Mesh(
+            new THREE.CylinderGeometry(1.15, 0.85, beamLen, 16),
+            new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9 })
+          );
+          beamMesh.rotation.x = Math.PI / 2;
+          beamMesh.rotation.z = -this.playerYaw;
+          beamMesh.position.set(
+            this.playerX + sinY * (beamLen * 0.5 + 1.0),
+            this.playerY + 1.15,
+            this.playerZ + cosY * (beamLen * 0.5 + 1.0)
+          );
+          this.matchGroup.add(beamMesh);
+          this.skillVfxMeshes.push({ mesh: beamMesh, life: 0, maxLife: 0.95 });
+
+          const innerCore = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.45, 0.45, beamLen, 12),
+            new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.98 })
+          );
+          innerCore.rotation.copy(beamMesh.rotation);
+          innerCore.position.copy(beamMesh.position);
+          this.matchGroup.add(innerCore);
+          this.skillVfxMeshes.push({ mesh: innerCore, life: 0, maxLife: 0.85 });
+
+          for (const bot of this.bots) {
+            if (!bot.alive || bot.isAlly) continue;
+            const dx = bot.x - this.playerX;
+            const dz = bot.z - this.playerZ;
+            const along = dx * sinY + dz * cosY;
+            const perp = Math.abs(dx * cosY - dz * sinY);
+            if (along >= -1 && along <= beamLen + 2 && perp <= 3.8) {
+              this.spawnDamageNumber(bot.x, bot.y + 1.3, bot.z, 185, true);
+              this.damageBot(bot, 185, true, true);
+            }
+          }
+          if (this.onlineBridge) {
+            for (const rp of this.remotePlayers.values()) {
+              if (!rp.alive || rp.isAlly) continue;
+              const dx = rp.x - this.playerX;
+              const dz = rp.z - this.playerZ;
+              const along = dx * sinY + dz * cosY;
+              const perp = Math.abs(dx * cosY - dz * sinY);
+              if (along >= -1 && along <= beamLen + 2 && perp <= 3.8) {
+                this.spawnDamageNumber(rp.x, rp.y + 1.3, rp.z, 185, true);
+                this.onlineBridge.sendPvpHit({ targetId: rp.uid, damage: 185, isHeadshot: true, weaponName: 'Kamehameha' });
+              }
+            }
+          }
+        } else if (cid === 'naruto') {
+          gameAudio.playExplosion(0);
+          const impactX = this.playerX + sinY * 3.4;
+          const impactZ = this.playerZ + cosY * 3.4;
+          const rasenBlast = new THREE.Mesh(
+            new THREE.SphereGeometry(2.2, 18, 16),
+            new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.88 })
+          );
+          rasenBlast.position.set(impactX, this.playerY + 1.2, impactZ);
+          this.matchGroup.add(rasenBlast);
+          this.explosions.push({ mesh: rasenBlast, life: 0, maxLife: 0.72 });
+
+          for (const bot of this.bots) {
+            if (!bot.alive || bot.isAlly) continue;
+            if (Math.hypot(bot.x - impactX, bot.z - impactZ) <= 10.5) {
+              this.spawnDamageNumber(bot.x, bot.y + 1.3, bot.z, 175, true);
+              this.damageBot(bot, 175, true, true);
+            }
+          }
+          if (this.onlineBridge) {
+            for (const rp of this.remotePlayers.values()) {
+              if (!rp.alive || rp.isAlly) continue;
+              if (Math.hypot(rp.x - impactX, rp.z - impactZ) <= 10.5) {
+                this.spawnDamageNumber(rp.x, rp.y + 1.3, rp.z, 175, true);
+                this.onlineBridge.sendPvpHit({ targetId: rp.uid, damage: 175, isHeadshot: true, weaponName: 'Rasengan Kurama' });
+              }
+            }
+          }
+        } else {
+          // Sasuke Chidori / Kakashi Raikiri
+          gameAudio.playExplosion(0);
+          const burst = new THREE.Mesh(
+            new THREE.SphereGeometry(1.9, 16, 14),
+            new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.92 })
+          );
+          burst.position.set(this.playerX + sinY * 2.2, this.playerY + 1.15, this.playerZ + cosY * 2.2);
+          this.matchGroup.add(burst);
+          this.explosions.push({ mesh: burst, life: 0, maxLife: 0.55 });
+
+          for (const bot of this.bots) {
+            if (!bot.alive || bot.isAlly) continue;
+            if (Math.hypot(bot.x - this.playerX, bot.z - this.playerZ) <= 9.2) {
+              this.spawnDamageNumber(bot.x, bot.y + 1.3, bot.z, 170, true);
+              this.damageBot(bot, 170, true, true);
+            }
+          }
+          if (this.onlineBridge) {
+            for (const rp of this.remotePlayers.values()) {
+              if (!rp.alive || rp.isAlly) continue;
+              if (Math.hypot(rp.x - this.playerX, rp.z - this.playerZ) <= 9.2) {
+                this.spawnDamageNumber(rp.x, rp.y + 1.3, rp.z, 170, true);
+                this.onlineBridge.sendPvpHit({
+                  targetId: rp.uid,
+                  damage: 170,
+                  isHeadshot: true,
+                  weaponName: cid === 'kakashi' ? 'Raikiri' : 'Chidori',
+                });
+              }
+            }
+          }
+        }
+      }
+
+      if (this.playerRig) {
+        this.playerRig.root.visible = true;
+        this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
+        this.playerRig.root.rotation.y = this.playerYaw;
+        const combatWind = this.getWorldWind(elapsed);
+        animateCharacterRig(this.playerRig, elapsed, 0, {
+          cutsceneSkillId: cid,
+          cutsceneProgress: prog,
+          hasJetpack: this.hasJetpack,
+          windDirX: combatWind.dirX,
+          windDirZ: combatWind.dirZ,
+          windSpeed: combatWind.speed,
+        });
+      }
+
+      if (this.skillCutsceneTimer <= 0) {
+        this.skillCutsceneChar = null;
+      }
+      return;
+    }
+
+    // Downed State ("Deitar"): allow slow crawl, bleed out, and squadmate revival
+    if (this.isDowned) {
+      this.isReloading = false;
+      this.isHealing = false;
+      this.isAiming = false;
+      this.mouseDownLeft = false;
+      this.updateOnFootMovement(dt, elapsed);
+
+      // Check if an alive ally bot is close enough to revive
+      const revivingAlly = this.bots.find(
+        (b) => b.alive && b.isAlly && !b.isParachuting && Math.hypot(b.x - this.playerX, b.z - this.playerZ) < 3.2
+      );
+      if (revivingAlly) {
+        this.reviveProgress += dt / 3.0;
+        this.squadHelpStatus = `${revivingAlly.name} está reanimando você...`;
+        if (this.reviveProgress >= 1) {
+          this.completePlayerRevive(75, revivingAlly.name);
+          return;
+        }
+      } else {
+        this.reviveProgress = Math.max(0, this.reviveProgress - dt * 0.4);
+        this.downedHp -= 4.0 * dt;
+        if (this.downedHp <= 0) {
+          this.downedHp = 0;
+          this.handleDownedBleedout(this.killerName || 'Sangramento');
+        }
+      }
+      return;
+    }
+
+    // Vehicle Driving, Passenger Seat, or On-Foot Movement
+    if (this.activeVehicle) {
+      if (this.activeVehicleSeatIndex === 0 || this.activeVehicleSeatIndex === null) {
+        this.updateVehicleDriving(dt, this.activeVehicle, elapsed);
+      } else {
+        this.updateVehiclePassenger(elapsed, this.activeVehicle, this.activeVehicleSeatIndex);
+      }
+    } else {
+      this.updateOnFootMovement(dt, elapsed);
+    }
+
+    // Treinamento Auto-Restock
+    if (this.matchMode === 'treinamento') {
+      if (this.weapons[0]) this.weapons[0].reserveAmmo = Math.max(this.weapons[0].reserveAmmo, 300);
+      if (this.weapons[1]) this.weapons[1].reserveAmmo = Math.max(this.weapons[1].reserveAmmo, 300);
+      this.glooWallsCount = Math.max(this.glooWallsCount, 4);
+      this.medkits = Math.max(this.medkits, 3);
+      this.grenadesCount = Math.max(this.grenadesCount, 2);
+    }
+
+    const lockedGladiatorsFreeze =
+      this.matchMode === 'gladiadores' && (this.gladRoundCountdown > 0 || this.gladResetTimer > 0);
+
+    // Shooting (allowed on foot or as Jeep passenger; blocked only for driver)
+    const canFireFromSeat =
+      !this.activeVehicle || (this.activeVehicleSeatIndex !== null && this.activeVehicleSeatIndex > 0);
+    this.fireCooldown = Math.max(0, this.fireCooldown - dt);
+    if (!lockedGladiatorsFreeze && this.mouseDownLeft && canFireFromSeat && this.fireCooldown <= 0 && !this.isReloading) {
+      this.firePlayerWeapon();
+      const spec = this.getActiveWeaponSpec();
+      if (!spec.isAuto) {
+        this.mouseDownLeft = false;
+      }
+    }
+
+    // Auto-Loot nearby items
+    if (this.settings.autoLoot && this.world && !this.activeVehicle && !this.isVendingOpen) {
+      for (const loot of this.world.loots) {
+        if (loot.collected) continue;
+        if (Math.hypot(loot.x - this.playerX, loot.z - this.playerZ) < 1.85) {
+          // Auto-pickup essentials: meds, gloo, mushrooms, ammo, better armor, or weapon if empty slot
+          const shouldAuto =
+            loot.category === 'medkit' ||
+            loot.category === 'gloo' ||
+            loot.category === 'grenade' ||
+            loot.category === 'mushroom' ||
+            loot.category === 'ammo' ||
+            (loot.category === 'jetpack' && !this.hasJetpack) ||
+            (loot.category === 'vest' && loot.level > this.vestLv) ||
+            (loot.category === 'helmet' && loot.level > this.helmetLv) ||
+            (loot.category === 'backpack' && loot.level > this.backpackLv) ||
+            (loot.category === 'weapon' && (!this.weapons[0] || this.weapons[0].id === 'g18' || !this.weapons[1]));
+          if (shouldAuto) {
+            this.collectLoot(loot);
+          }
+        }
+      }
+    }
+  }
+
+  private updateOnFootMovement(dt: number, elapsed: number) {
+    const rawMoveFwd =
+      (this.keys['KeyW'] || this.keys['ArrowUp'] ? 1 : 0) -
+      (this.keys['KeyS'] || this.keys['ArrowDown'] ? 1 : 0) -
+      this.touchMoveY;
+    const moveSide =
+      (this.keys['KeyD'] || this.keys['ArrowRight'] ? 1 : 0) -
+      (this.keys['KeyA'] || this.keys['ArrowLeft'] ? 1 : 0) +
+      this.touchMoveX;
+
+    const lockedFreeze =
+      this.matchMode === 'gladiadores' && (this.gladRoundCountdown > 0 || this.gladResetTimer > 0);
+    const manualHasInput = Math.hypot(rawMoveFwd, moveSide) > 0.08;
+    const autoSprintForward =
+      this.isTouchSprinting && !manualHasInput && !this.isAiming && !this.isCrouching && !this.isProne;
+    const moveFwd = lockedFreeze ? 0 : autoSprintForward ? 1 : rawMoveFwd;
+    const finalSide = lockedFreeze ? 0 : moveSide;
+
+    const sprinting =
+      !this.isDowned &&
+      !this.isProne &&
+      ((this.keys['ShiftLeft'] || this.keys['ShiftRight']) || this.isTouchSprinting) &&
+      moveFwd > 0.1 &&
+      !this.isAiming &&
+      !this.isCrouching;
+    let baseSpeed = this.isDowned
+      ? 2.6
+      : this.isProne
+      ? 2.95
+      : this.isCrouching
+      ? 4.2
+      : this.isAiming
+      ? 4.6
+      : sprinting
+      ? 9.6
+      : 6.8;
+    if (!this.isDowned) {
+      if (this.lobbyCharacterId === 'kelly') {
+        baseSpeed *= 1.18;
+      } else if (this.lobbyCharacterId === 'rino') {
+        baseSpeed *= 1.15;
+      }
+      if (this.skillActive) {
+        if (this.lobbyCharacterId === 'valk') baseSpeed *= 1.35;
+        else if (this.lobbyCharacterId === 'alok' || this.lobbyCharacterId === 'wukong') baseSpeed *= 1.2;
+      }
+    }
+
+    const inputLen = Math.hypot(moveFwd, finalSide);
+    let targetVx = 0;
+    let targetVz = 0;
+    if (inputLen > 0.05) {
+      const nf = moveFwd / Math.max(1, inputLen);
+      const ns = finalSide / Math.max(1, inputLen);
+      const sin = Math.sin(this.camYaw);
+      const cos = Math.cos(this.camYaw);
+      targetVx = (sin * nf - cos * ns) * baseSpeed;
+      targetVz = (cos * nf + sin * ns) * baseSpeed;
+
+      if (this.isHealing && inputLen > 0.3) {
+        this.isHealing = false;
+      }
+    }
+
+    this.playerSpeed = Math.hypot(targetVx, targetVz);
+
+    const nextX = this.playerX + targetVx * dt;
+    const nextZ = this.playerZ + targetVz * dt;
+    const resolved = this.resolveCollisions(nextX, nextZ, 0.45, this.playerY);
+    this.playerX = resolved.x;
+    this.playerZ = resolved.z;
+
+    // Jump, Swimming, & Jetpack Physics
+    const wasGrounded = this.isGrounded;
+    const prevVy = this.playerVy;
+    const gyRaw = this.getTerrainHeight(this.playerX, this.playerZ, this.playerY);
+    const waterLvl = this.getWaterLevel();
+    const inDeepWater = gyRaw < waterLvl - 0.55;
+
+    if (this.keys['Space'] && this.isGrounded && !this.isDowned) {
+      if (this.isProne) {
+        this.isProne = false;
+      } else {
+        this.playerVy = inDeepWater ? 6.4 : 8.4;
+        this.isGrounded = false;
+        this.isSwimming = false;
+        gameAudio.playJump();
+      }
+    }
+
+    // Jetpack Thrust
+    this.jetpackActive = false;
+    const jetpackPressed = this.keys['Space'] || this.touchJetpackDown;
+    if (!this.isDowned && this.hasJetpack && jetpackPressed && this.jetpackFuel > 1.5) {
+      if (this.touchJetpackDown && this.isGrounded) {
+        this.playerVy = 6.8;
+        this.isGrounded = false;
+      }
+      if (!this.isGrounded && (this.touchJetpackDown || this.playerVy < 5.2)) {
+        this.jetpackActive = true;
+        this.isSwimming = false;
+        this.playerVy = Math.min(11.8, this.playerVy + 38 * dt);
+        this.jetpackFuel = Math.max(0, this.jetpackFuel - 22 * dt);
+        this.jetpackSfxTimer -= dt;
+        if (this.jetpackSfxTimer <= 0) {
+          this.jetpackSfxTimer = 0.11;
+          gameAudio.playJetpackThrust();
+        }
+      }
+    }
+
+    this.playerVy -= 22 * dt;
+    this.playerY += this.playerVy * dt;
+
+    const swimSurfaceY = waterLvl - 1.02 + Math.sin(elapsed * 3.0) * 0.04;
+    if (inDeepWater && this.playerY <= swimSurfaceY) {
+      if (!this.isSwimming && prevVy < -3.2) {
+        gameAudio.playWaterSplash(false);
+      }
+      this.playerY = swimSurfaceY;
+      this.playerVy = 0;
+      this.isGrounded = true;
+      this.isSwimming = true;
+      this.isProne = false;
+      this.isCrouching = false;
+    } else if (this.playerY <= gyRaw) {
+      this.playerY = gyRaw;
+      this.playerVy = 0;
+      this.isGrounded = true;
+      this.isSwimming = false;
+      if (!wasGrounded && prevVy < -4.2) {
+        gameAudio.playLand(this.getFootstepSurface(this.playerX, this.playerY, this.playerZ));
+      }
+    } else if (!inDeepWater) {
+      this.isSwimming = false;
+    }
+
+    if (this.hasJetpack && this.isGrounded && !this.jetpackActive) {
+      this.jetpackFuel = Math.min(100, this.jetpackFuel + 16 * dt);
+    }
+
+    if (this.isSwimming) {
+      this.playerSpeed *= 0.78;
+      if (this.playerSpeed > 1.0) {
+        this.swimSplashTimer -= dt;
+        if (this.swimSplashTimer <= 0) {
+          this.swimSplashTimer = sprinting ? 0.36 : 0.52;
+          gameAudio.playWaterSplash(false);
+        }
+      }
+    }
+
+    // Footstep / crawl rustle sound (surface-aware + sprint/crouch/prone cadence)
+    if (!this.isDowned && !this.isSwimming && this.isGrounded && this.playerSpeed > 1.3) {
+      this.footstepTimer -= dt;
+      if (this.footstepTimer <= 0) {
+        this.footstepTimer = this.isProne ? 0.58 : this.isCrouching ? 0.54 : sprinting ? 0.29 : 0.43;
+        gameAudio.playFootstep({
+          surface: this.getFootstepSurface(this.playerX, this.playerY, this.playerZ),
+          sprinting,
+          crouching: this.isCrouching || this.isProne,
+        });
+      }
+    }
+
+    // Character orientation faces camera yaw when aiming/shooting or moving
+    const targetYaw = this.camYaw;
+    this.playerYaw = targetYaw;
+
+    if (this.playerRig) {
+      this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
+      this.playerRig.root.rotation.y = this.playerYaw;
+      this.playerRig.torso.rotation.x =
+        this.isDowned || this.isProne || this.isSwimming
+          ? 0
+          : THREE.MathUtils.clamp(-this.camPitch * 0.45, -0.4, 0.4);
+      if (
+        this.playerSpeed > 0.8 ||
+        this.isAiming ||
+        this.mouseDownLeft ||
+        this.isCrouching ||
+        this.isProne ||
+        this.isDowned ||
+        this.isSwimming
+      ) {
+        this.activeEmoteId = null;
+      }
+      const combatWind = this.getWorldWind(elapsed);
+      animateCharacterRig(this.playerRig, elapsed, this.playerSpeed, {
+        crouching: this.isCrouching,
+        prone: this.isProne,
+        aiming: !this.isDowned && !this.isSwimming && (this.isAiming || this.mouseDownLeft),
+        aimPitch: this.camPitch,
+        recoil: this.recoilAmount,
+        emoteId: this.activeEmoteId,
+        emoteTime: this.activeEmoteElapsed,
+        inAir: !this.isGrounded,
+        verticalVel: this.playerVy,
+        downed: this.isDowned,
+        swimming: this.isSwimming,
+        hasJetpack: this.hasJetpack,
+        jetpackThrusting: this.jetpackActive,
+        windDirX: combatWind.dirX,
+        windDirZ: combatWind.dirZ,
+        windSpeed: combatWind.speed,
+        moveVelX: targetVx,
+        moveVelZ: targetVz,
+      });
+    }
+    if (this.playerShadow) {
+      this.playerShadow.visible = !this.isSwimming;
+      this.playerShadow.position.set(this.playerX, Math.max(gyRaw, waterLvl) + 0.05, this.playerZ);
+    }
+  }
+
+  private updateVehicleDriving(dt: number, v: VehicleEntity, elapsed: number) {
+    const kind = v.kind ?? 'jeep';
+    const maxFwd = kind === 'motorcycle' ? 39 : kind === 'supercar' ? 37 : kind === 'surfboard' ? 28 : 25;
+    const maxRev = kind === 'motorcycle' ? -7 : kind === 'surfboard' ? -6 : kind === 'supercar' ? -13 : -10;
+    const accelRate = kind === 'motorcycle' ? 30 : kind === 'supercar' ? 28 : kind === 'surfboard' ? 24 : 18;
+    const steerRate = kind === 'motorcycle' ? 2.6 : kind === 'surfboard' ? 2.65 : kind === 'supercar' ? 2.35 : 2.1;
+
+    const throttle =
+      (this.keys['KeyW'] || this.keys['ArrowUp'] ? 1 : 0) -
+      (this.keys['KeyS'] || this.keys['ArrowDown'] ? 1 : 0) -
+      this.touchMoveY;
+    const steer =
+      (this.keys['KeyA'] || this.keys['ArrowLeft'] ? 1 : 0) -
+      (this.keys['KeyD'] || this.keys['ArrowRight'] ? 1 : 0) -
+      this.touchMoveX;
+
+    const waterLvl = this.getWaterLevel();
+    const rawUnder = this.getTerrainHeight(v.x, v.z, v.y);
+    const onWater = waterLvl > -500 && rawUnder < waterLvl + 0.08;
+    const effMaxFwd = kind === 'surfboard' && !onWater ? 7.5 : maxFwd;
+
+    if (throttle !== 0) {
+      v.speed = THREE.MathUtils.clamp(v.speed + throttle * accelRate * dt, maxRev, effMaxFwd);
+    } else {
+      v.speed *= Math.exp(-3.2 * dt);
+    }
+
+    if (Math.abs(v.speed) > 0.35) {
+      v.yaw += steer * (v.speed >= 0 ? 1 : -1) * steerRate * dt;
+    }
+
+    const nx = v.x + Math.sin(v.yaw) * v.speed * dt;
+    const nz = v.z + Math.cos(v.yaw) * v.speed * dt;
+    const res = this.resolveCollisions(
+      nx,
+      nz,
+      kind === 'surfboard' ? 0.75 : kind === 'motorcycle' ? 0.9 : 1.5,
+      v.y
+    );
+    if (Math.hypot(res.x - nx, res.z - nz) > 0.05) {
+      v.speed *= 0.4;
+    }
+    v.x = res.x;
+    v.z = res.z;
+
+    const groundY = this.getTerrainHeight(v.x, v.z, v.y);
+    const rampInfo = sampleRampAndDeckHeight(v.x, v.z, v.y, this.world?.ramps, this.world?.walkableDecks);
+    const wasOnRamp = this.vehicleWasOnRamp.get(v) ?? false;
+    this.vehicleWasOnRamp.set(v, rampInfo.onRamp);
+
+    const surfaceY = kind === 'surfboard' && groundY < waterLvl ? waterLvl + Math.sin(elapsed * 4.0) * 0.05 : groundY;
+
+    // Launch into air cleanly when driving fast off a ramp lip!
+    if (wasOnRamp && !rampInfo.onRamp && Math.abs(v.speed) > 9.5) {
+      v.vy = Math.max(v.vy ?? 0, Math.abs(v.speed) * 0.44 + 3.5);
+    }
+    // Wave hop on Surfboard with Space!
+    if (kind === 'surfboard' && this.keys['Space'] && v.y <= surfaceY + 0.15) {
+      v.vy = 7.4;
+      gameAudio.playWaterSplash(false);
+    }
+
+    v.vy = (v.vy ?? 0) - 22 * dt;
+    v.y += v.vy * dt;
+    if (v.y <= surfaceY) {
+      if ((v.vy ?? 0) < -5 && onWater && kind === 'surfboard') {
+        gameAudio.playWaterSplash(false);
+      }
+      v.y = surfaceY;
+      v.vy = 0;
+    }
+
+    // Motorcycle Wheelie ("Grau") physics + exhaust flames!
+    let wheeliePitch = v.wheeliePitch ?? 0;
+    if (kind === 'motorcycle') {
+      const wantWheelie = Boolean(
+        this.keys['ShiftLeft'] || this.keys['ShiftRight'] || this.keys['KeyQ'] || this.touchWheelie
+      );
+      const isGroundedEnough = v.y <= surfaceY + 0.6;
+      const canWheelie = wantWheelie && v.speed > 4.5 && isGroundedEnough;
+      const speedFactor = THREE.MathUtils.clamp(v.speed / 39, 0, 1);
+      const balanceWave = canWheelie ? Math.sin(elapsed * 8.5) * 0.025 : 0;
+      const targetPitch = canWheelie ? 0.58 + speedFactor * 0.34 + balanceWave : 0;
+      const rate = canWheelie ? 7.2 : 8.5;
+      wheeliePitch = THREE.MathUtils.lerp(wheeliePitch, targetPitch, 1 - Math.exp(-rate * dt));
+      if (wheeliePitch < 0.008 && !canWheelie) wheeliePitch = 0;
+      v.wheeliePitch = wheeliePitch;
+      if (v.wheeliePivot) {
+        v.wheeliePivot.rotation.x = -wheeliePitch;
+      }
+      const flameOn = wheeliePitch > 0.08 && throttle >= 0;
+      v.exhaustFlames?.forEach((f, idx) => {
+        f.visible = flameOn;
+        if (flameOn) {
+          const flick = 0.8 + Math.sin(elapsed * 42 + idx * 1.9) * 0.35 + (Math.random() - 0.5) * 0.25;
+          f.scale.set(0.9 + speedFactor * 0.3, Math.max(0.45, flick + speedFactor * 0.65), 0.9 + speedFactor * 0.3);
+        }
+      });
+    } else if (v.wheeliePivot) {
+      v.wheeliePivot.rotation.x = 0;
+    }
+
+    v.group.position.set(v.x, v.y, v.z);
+    v.group.rotation.y = v.yaw;
+    v.group.rotation.x = rampInfo.onRamp
+      ? -Math.atan2(rampInfo.rampHeight, Math.max(1, rampInfo.rampLength)) * (v.speed >= 0 ? 1 : -1)
+      : v.y > surfaceY + 0.15
+      ? THREE.MathUtils.clamp(-(v.vy ?? 0) * 0.032, -0.35, 0.35)
+      : 0;
+    v.wheels.forEach((w, idx) => {
+      if (w.children[0]) w.children[0].rotation.x += v.speed * dt * 1.4;
+      if (kind === 'motorcycle') {
+        if (idx === 0) w.rotation.y = steer * 0.35;
+      } else if (idx < 2) {
+        w.rotation.y = steer * 0.35;
+      }
+    });
+
+    // Ramming bots with vehicle!
+    if (Math.abs(v.speed) > 8) {
+      for (const bot of this.bots) {
+        if (!bot.alive) continue;
+        if (Math.hypot(bot.x - v.x, bot.z - v.z) < 2.3) {
+          this.damageBot(bot, kind === 'supercar' ? 120 : kind === 'motorcycle' ? 85 : 95, false, true);
+          v.speed *= 0.72;
+        }
+      }
+    }
+
+    const seatPos = getVehicleSeatWorldPos(v, 0);
+    this.playerX = seatPos.x;
+    this.playerY = seatPos.y;
+    this.playerZ = seatPos.z;
+    this.playerYaw = v.yaw;
+    this.playerSpeed = 0;
+    if (this.playerRig) {
+      this.playerRig.root.visible = true;
+      this.playerRig.root.position.set(seatPos.x, seatPos.y, seatPos.z);
+      this.playerRig.root.rotation.y = v.yaw;
+      this.playerRig.root.rotation.x = kind === 'motorcycle' ? -wheeliePitch * 0.55 : 0;
+      const vehWind = this.getWorldWind(elapsed);
+      animateCharacterRig(this.playerRig, elapsed, kind === 'surfboard' ? Math.abs(v.speed) : 0, {
+        seated: kind !== 'surfboard',
+        surfing: kind === 'surfboard',
+        isDriver: true,
+        hasJetpack: this.hasJetpack,
+        windDirX: vehWind.dirX,
+        windDirZ: vehWind.dirZ,
+        windSpeed: vehWind.speed,
+        moveVelX: Math.sin(v.yaw) * v.speed,
+        moveVelZ: Math.cos(v.yaw) * v.speed,
+      });
+    }
+    if (this.playerShadow) {
+      this.playerShadow.position.set(v.x, surfaceY + 0.05, v.z);
+    }
+
+    if (this.onlineBridge) {
+      this.vehSyncTimer += dt;
+      if (this.vehSyncTimer >= 0.055) {
+        this.vehSyncTimer = 0;
+        this.onlineBridge.sendVehicleUpdate({
+          vehicleId: v.id,
+          x: v.x,
+          y: v.y,
+          z: v.z,
+          yaw: v.yaw,
+          speed: v.speed,
+          hp: v.hp,
+          wheeliePitch: v.wheeliePitch ?? 0,
+        });
+      }
+    }
+  }
+
+  private updateVehiclePassenger(elapsed: number, v: VehicleEntity, seatIndex: number) {
+    const seatPos = getVehicleSeatWorldPos(v, seatIndex);
+    this.playerX = seatPos.x;
+    this.playerY = seatPos.y;
+    this.playerZ = seatPos.z;
+    this.playerYaw = this.isAiming || this.mouseDownLeft ? this.camYaw : v.yaw;
+    this.playerSpeed = 0;
+    if (this.playerRig) {
+      const spec = this.getActiveWeaponSpec();
+      this.playerRig.root.visible = !(this.isAiming && spec.id === 'awm');
+      this.playerRig.root.position.set(seatPos.x, seatPos.y, seatPos.z);
+      this.playerRig.root.rotation.y = this.playerYaw;
+      this.playerRig.root.rotation.x = v.kind === 'motorcycle' ? -(v.wheeliePitch ?? 0) * 0.55 : 0;
+      const passWind = this.getWorldWind(elapsed);
+      animateCharacterRig(this.playerRig, elapsed, 0, {
+        seated: true,
+        isDriver: false,
+        aiming: this.isAiming || this.mouseDownLeft,
+        aimPitch: this.camPitch,
+        recoil: this.recoilAmount,
+        windDirX: passWind.dirX,
+        windDirZ: passWind.dirZ,
+        windSpeed: passWind.speed,
+        moveVelX: Math.sin(v.yaw) * v.speed,
+        moveVelZ: Math.cos(v.yaw) * v.speed,
+      });
+    }
+    if (this.playerShadow) {
+      this.playerShadow.position.set(v.x, v.y + 0.05, v.z);
+    }
+  }
+
+  private updateVehicles(dt: number) {
+    if (!this.world) return;
+    const smooth = 1 - Math.exp(-14 * dt);
+    const nowSec = performance.now() * 0.001;
+    for (const v of this.world.vehicles) {
+      if (v === this.activeVehicle && this.activeVehicleSeatIndex === 0) continue;
+      if (v.targetX === undefined || v.targetZ === undefined) continue;
+
+      v.x = THREE.MathUtils.lerp(v.x, v.targetX, smooth);
+      v.y = THREE.MathUtils.lerp(v.y, v.targetY ?? v.y, smooth);
+      v.z = THREE.MathUtils.lerp(v.z, v.targetZ, smooth);
+
+      let yawDiff = (v.targetYaw ?? v.yaw) - v.yaw;
+      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+      v.yaw += yawDiff * smooth;
+      v.speed = v.targetSpeed ?? 0;
+
+      if (v.kind === 'motorcycle') {
+        v.wheeliePitch = THREE.MathUtils.lerp(v.wheeliePitch ?? 0, v.targetWheeliePitch ?? 0, smooth);
+        if (v.wheeliePivot) {
+          v.wheeliePivot.rotation.x = -(v.wheeliePitch ?? 0);
+        }
+        const flameOn = (v.wheeliePitch ?? 0) > 0.08;
+        v.exhaustFlames?.forEach((f, idx) => {
+          f.visible = flameOn;
+          if (flameOn) {
+            const flick = 0.8 + Math.sin(nowSec * 38 + idx * 1.9) * 0.35;
+            f.scale.set(1.0, Math.max(0.5, flick + 0.3), 1.0);
+          }
+        });
+      }
+
+      v.group.position.set(v.x, v.y, v.z);
+      v.group.rotation.y = v.yaw;
+      v.wheels.forEach((w) => {
+        if (w.children[0]) w.children[0].rotation.x += v.speed * dt * 1.4;
+      });
+    }
+  }
+
+  private updateThirdPersonCamera(dt: number, targetDist: number) {
+    const spec = this.getActiveWeaponSpec();
+    const isDriver = this.activeVehicleSeatIndex === 0;
+    const isSniperAim = this.isAiming && !isDriver && spec.id === 'awm';
+    const firstPersonStreetView =
+      this.isStreetView && this.phase === 'combat' && !this.activeVehicle;
+    const baseFov = firstPersonStreetView ? 74 : 62;
+    const targetFov = this.isAiming && !isDriver ? spec.zoomFov : baseFov;
+    const fovLambda = isSniperAim ? 9.5 : this.isAiming && !isDriver ? 12.5 : 14;
+    this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, 1 - Math.exp(-fovLambda * dt));
+    this.camera.updateProjectionMatrix();
+
+    if (this.finisherTimer > 0 && this.finisherWeaponId) {
+      if (this.playerRig) this.playerRig.root.visible = true;
+      const p = 1 - this.finisherTimer / Math.max(0.1, this.finisherDuration);
+      const targetBot = this.finisherTargetBotId
+        ? this.bots.find((b) => b.id === this.finisherTargetBotId) || null
+        : null;
+      const midX = targetBot ? (this.playerX + targetBot.x) * 0.5 : this.playerX + Math.sin(this.playerYaw) * 0.48;
+      const midZ = targetBot ? (this.playerZ + targetBot.z) * 0.5 : this.playerZ + Math.cos(this.playerYaw) * 0.48;
+      const midY = this.playerY + 0.85;
+      const orbitYaw = this.playerYaw + 0.96 - p * 0.42;
+      const camDist = 2.75;
+      const desiredX = midX + Math.sin(orbitYaw) * camDist;
+      const desiredZ = midZ + Math.cos(orbitYaw) * camDist;
+      const desiredY = Math.max(this.getTerrainHeight(desiredX, desiredZ) + 0.55, this.playerY + 1.44 - p * 0.14);
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 54, 1 - Math.exp(-12 * dt));
+      this.camera.updateProjectionMatrix();
+      if (this.finisherCamSnap) {
+        this.finisherCamSnap = false;
+        this.camera.position.set(desiredX, desiredY, desiredZ);
+      } else {
+        this.camera.position.lerp(_v1.set(desiredX, desiredY, desiredZ), 1 - Math.exp(-16 * dt));
+      }
+      this.camera.lookAt(midX, midY, midZ);
+      return;
+    }
+
+    if (this.skillCutsceneTimer > 0 && this.skillCutsceneChar) {
+      if (this.playerRig) this.playerRig.root.visible = true;
+      const prog = THREE.MathUtils.clamp(1 - this.skillCutsceneTimer / Math.max(0.1, this.skillCutsceneDuration), 0, 1);
+      const orbitYaw = this.playerYaw + (prog < 0.52 ? Math.PI - 0.65 + prog * 1.4 : 0.45);
+      const dist = prog < 0.52 ? 3.2 : 4.6;
+      const desiredX = this.playerX + Math.sin(orbitYaw) * dist;
+      const desiredZ = this.playerZ + Math.cos(orbitYaw) * dist;
+      const desiredY = Math.max(this.getTerrainHeight(desiredX, desiredZ) + 0.5, this.playerY + 1.55);
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, prog < 0.52 ? 50 : 68, 1 - Math.exp(-10 * dt));
+      this.camera.updateProjectionMatrix();
+      this.camera.position.lerp(_v1.set(desiredX, desiredY, desiredZ), 1 - Math.exp(-14 * dt));
+      this.camera.lookAt(
+        this.playerX + Math.sin(this.playerYaw) * (prog < 0.52 ? 0.2 : 6.0),
+        this.playerY + 1.15,
+        this.playerZ + Math.cos(this.playerYaw) * (prog < 0.52 ? 0.2 : 6.0)
+      );
+      return;
+    }
+
+    // Hide player mesh only once sniper scope zooms close in (smooth transition, no instant blink!)
+    if (this.playerRig && this.phase === 'combat') {
+      if (isDriver) {
+        this.playerRig.root.visible = true;
+      } else {
+        const hideForScope = isSniperAim && this.camera.fov < 38;
+        this.playerRig.root.visible = !(firstPersonStreetView || hideForScope);
+      }
+    }
+
+    const sinY = Math.sin(this.camYaw);
+    const cosY = Math.cos(this.camYaw);
+    const cosP = Math.cos(this.camPitch);
+    const sinP = Math.sin(this.camPitch);
+
+    if (firstPersonStreetView) {
+      const eyeY =
+        this.playerY + (this.isDowned ? 0.52 : this.isProne ? 0.56 : this.isCrouching ? 1.15 : 1.64);
+      this.camera.position.set(this.playerX, eyeY, this.playerZ);
+      this.camera.lookAt(
+        this.playerX + sinY * cosP * 20,
+        eyeY - sinP * 20,
+        this.playerZ + cosY * cosP * 20
+      );
+      return;
+    }
+
+    // Smoothly glide shoulder offset to center when scoping AWM (zero snap jump!)
+    const targetShoulder = this.activeVehicle ? 0 : isSniperAim ? 0 : 0.62;
+    this.camShoulderCurrent = THREE.MathUtils.lerp(
+      this.camShoulderCurrent,
+      targetShoulder,
+      1 - Math.exp(-(isSniperAim ? 13 : 16) * dt)
+    );
+    const shoulderOffset = this.camShoulderCurrent;
+
+    // Gentle optical breathing sway for precision sniper aiming (extra steady when crouching/prone)
+    let breathYaw = 0;
+    let breathPitch = 0;
+    if (isSniperAim) {
+      this.sniperBreathPhase += dt * 1.35;
+      const stanceSteady = this.isProne ? 0.25 : this.isCrouching ? 0.52 : 1.0;
+      breathYaw = Math.sin(this.sniperBreathPhase) * 0.0022 * stanceSteady;
+      breathPitch = Math.sin(this.sniperBreathPhase * 2) * 0.0014 * stanceSteady;
+    }
+
+    const effYaw = this.camYaw + breathYaw;
+    const effPitch = this.camPitch + breathPitch;
+    const eSinY = Math.sin(effYaw);
+    const eCosY = Math.cos(effYaw);
+    const eCosP = Math.cos(effPitch);
+    const eSinP = Math.sin(effPitch);
+
+    const pivotY =
+      this.playerY +
+      (this.activeVehicle ? 1.9 : this.isDowned ? 0.65 : this.isProne ? 0.68 : this.isCrouching ? 1.15 : 1.55);
+
+    const desiredX = this.playerX - eSinY * eCosP * targetDist - eCosY * shoulderOffset;
+    const desiredY = Math.max(this.getTerrainHeight(this.playerX, this.playerZ) + 0.6, pivotY + eSinP * targetDist);
+    const desiredZ = this.playerZ - eCosY * eCosP * targetDist + eSinY * shoulderOffset;
+
+    const camPosLambda = isSniperAim ? 16 : 20;
+    const smooth = 1 - Math.exp(-camPosLambda * dt);
+    this.camera.position.lerp(_v1.set(desiredX, desiredY, desiredZ), smooth);
+
+    const lookX = this.playerX + eSinY * 22 - eCosY * shoulderOffset * 0.5;
+    const lookY = pivotY - eSinP * 22;
+    const lookZ = this.playerZ + eCosY * 22 + eSinY * shoulderOffset * 0.5;
+    this.camera.lookAt(lookX, lookY, lookZ);
+  }
+
+  private firePlayerWeapon() {
+    const eq = this.getActiveWeapon();
+    const spec = WEAPONS[eq.id];
+
+    if (spec.magSize > 0) {
+      if (eq.ammoInMag <= 0) {
+        const nowMs = performance.now();
+        if (nowMs - this.lastEmptyMagSfx > 220) {
+          this.lastEmptyMagSfx = nowMs;
+          gameAudio.playEmptyMag();
+        }
+        this.startReload();
+        return;
+      }
+      eq.ammoInMag--;
+      if (eq.ammoInMag === 0 && eq.reserveAmmo > 0) {
+        setTimeout(() => {
+          if (!this.disposed && this.mode === 'match') this.startReload();
+        }, 120);
+      }
+    }
+
+    this.fireCooldown = 1 / spec.fireRate;
+    this.recoilAmount = Math.min(1, this.recoilAmount + 0.45);
+    this.shotsFired++;
+    this.isHealing = false;
+
+    gameAudio.playGunshot(spec.id, 0);
+
+    if (this.playerRig && spec.id !== 'katana') {
+      this.playerRig.muzzleFlash.visible = true;
+      this.playerRig.muzzleFlash.rotation.z = Math.random() * Math.PI;
+      this.muzzleTimer = 0.055;
+    }
+
+    // Melee Katana slash check
+    if (spec.id === 'katana') {
+      for (const bot of this.bots) {
+        if (!bot.alive || bot.isAlly) continue;
+        const dist = Math.hypot(bot.x - this.playerX, bot.z - this.playerZ);
+        if (dist <= spec.range) {
+          this.shotsHit++;
+          const dmg = spec.damage;
+          this.damageBot(bot, dmg, false, true);
+          this.spawnDamageNumber(bot.x, bot.y + 1.7, bot.z, dmg, false);
+        }
+      }
+      for (const rp of this.remotePlayers.values()) {
+        if (!rp.alive || rp.phase === 'plane' || rp.isAlly) continue;
+        const dist = Math.hypot(rp.x - this.playerX, rp.z - this.playerZ);
+        if (dist <= spec.range) {
+          this.shotsHit++;
+          this.damageDealt += spec.damage;
+          this.hitMarkerState = {
+            active: true,
+            isHeadshot: false,
+            isKill: false,
+            key: this.hitMarkerState.key + 1,
+            timer: 0.2,
+          };
+          gameAudio.playHitmarker(false, false);
+          this.spawnDamageNumber(rp.x, rp.y + 1.7, rp.z, spec.damage, false);
+          this.onlineBridge?.sendPvpHit({
+            targetId: rp.uid,
+            damage: spec.damage,
+            isHeadshot: false,
+            weaponName: spec.name,
+          });
+        }
+      }
+      return;
+    }
+
+    // Raycast pellets from center of camera
+    const spreadMult =
+      (this.isAiming ? 0.35 : 1.0) *
+      (this.isProne ? 0.45 : this.isCrouching ? 0.65 : 1.0) *
+      (this.playerSpeed > 5 ? 1.45 : 1.0);
+    const hitTargets = this.hitTargetsScratch;
+    hitTargets.length = 0;
+    this.bots.forEach((b) => {
+      if (b.alive && !b.isAlly && !b.inPlane) {
+        b.rig.root.updateMatrixWorld(true);
+        hitTargets.push(b.hitboxMesh);
+      }
+    });
+    this.remotePlayers.forEach((rp) => {
+      if (rp.alive && rp.phase !== 'plane' && !rp.isAlly) {
+        rp.rig.root.updateMatrixWorld(true);
+        hitTargets.push(rp.hitboxMesh);
+      }
+    });
+    this.glooWalls.forEach((g) => hitTargets.push(g.colliderMesh));
+    if (this.world) {
+      this.world.barrels.forEach((br) => {
+        if (!br.exploded) hitTargets.push(br.mesh);
+      });
+      this.world.shootableMeshes.forEach((m) => hitTargets.push(m));
+    }
+
+    // Muzzle world origin for tracer visual
+    _v2.set(
+      this.playerX + Math.sin(this.camYaw) * 0.7 - Math.cos(this.camYaw) * 0.25,
+      this.playerY + (this.isProne ? 0.42 : this.isCrouching ? 1.05 : 1.42),
+      this.playerZ + Math.cos(this.camYaw) * 0.7 + Math.sin(this.camYaw) * 0.25
+    );
+
+    let hitAnyTarget = false;
+    let bestHeadshot = false;
+    let lastEndPoint = _v3.copy(_v2);
+
+    for (let p = 0; p < spec.pellets; p++) {
+      _rayOrigin.copy(this.camera.position);
+      this.camera.getWorldDirection(_rayDir);
+      const sp = spec.spread * spreadMult;
+      _rayDir.x += (Math.random() - 0.5) * sp;
+      _rayDir.y += (Math.random() - 0.5) * sp;
+      _rayDir.z += (Math.random() - 0.5) * sp;
+      _rayDir.normalize();
+
+      _raycaster.set(_rayOrigin, _rayDir);
+      _raycaster.far = spec.range;
+      const hits = _raycaster.intersectObjects(hitTargets, true);
+
+      let endPoint = _v3.copy(_rayOrigin).addScaledVector(_rayDir, Math.min(spec.range, 90));
+
+      if (hits.length > 0) {
+        const hit = hits[0];
+        endPoint = hit.point;
+
+        // Check Remote Human Player hit
+        const remoteUid =
+          (hit.object.userData.remoteUid as string | undefined) ||
+          (hit.object.parent?.userData.remoteUid as string | undefined);
+        if (remoteUid) {
+          const rp = this.remotePlayers.get(remoteUid);
+          if (rp && rp.alive) {
+            const isHead =
+              hit.point.y >= rp.y + (rp.downed || rp.prone ? 0.52 : rp.crouching ? 1.05 : 1.38);
+            let dmg = spec.damage * (isHead ? spec.headshotMult : 1.0);
+            if (this.lobbyCharacterId === 'kael' && (spec.category === 'SMG' || spec.category === 'SG')) {
+              dmg *= 1.2;
+            }
+            if (this.lobbyCharacterId === 'hayato' && (spec.category === 'AR' || spec.category === 'SR')) {
+              dmg *= 1.2;
+            }
+            if (this.lobbyCharacterId === 'rino') {
+              dmg *= 1.15;
+            }
+            dmg = Math.round(dmg);
+            hitAnyTarget = true;
+            if (isHead) bestHeadshot = true;
+            this.damageDealt += dmg;
+            this.hitMarkerState = {
+              active: true,
+              isHeadshot: isHead,
+              isKill: false,
+              key: this.hitMarkerState.key + 1,
+              timer: 0.2,
+            };
+            gameAudio.playHitmarker(isHead, false);
+            if (isHead) {
+              gameAudio.playCapa();
+              this.emitCapaBanner();
+            }
+            this.spawnDamageNumber(hit.point.x, hit.point.y + 0.2, hit.point.z, dmg, isHead);
+            this.onlineBridge?.sendPvpHit({
+              targetId: remoteUid,
+              damage: dmg,
+              isHeadshot: isHead,
+              weaponName: spec.name,
+            });
+          }
+        } else {
+          // Check Bot hit
+          let botIdx = hit.object.userData.botIndex;
+          if (botIdx === undefined && hit.object.parent) {
+            botIdx = hit.object.parent.userData.botIndex;
+          }
+          if (typeof botIdx === 'number') {
+            const bot = this.bots[botIdx];
+            if (bot && bot.alive) {
+              const isHead =
+                hit.point.y >= bot.y + (bot.isDowned ? 0.52 : bot.isCrouching ? 1.05 : 1.38);
+              let dmg = spec.damage * (isHead ? spec.headshotMult : 1.0);
+              if (this.lobbyCharacterId === 'kael' && (spec.category === 'SMG' || spec.category === 'SG')) {
+                dmg *= 1.2;
+              }
+              if (this.lobbyCharacterId === 'hayato' && (spec.category === 'AR' || spec.category === 'SR')) {
+                dmg *= 1.2;
+              }
+              if (this.lobbyCharacterId === 'rino') {
+                dmg *= 1.15;
+              }
+              dmg = Math.round(dmg);
+              hitAnyTarget = true;
+              if (isHead) bestHeadshot = true;
+              this.damageBot(bot, dmg, isHead, true);
+              this.spawnDamageNumber(hit.point.x, hit.point.y + 0.2, hit.point.z, dmg, isHead);
+            }
+          } else if (hit.object.userData.glooId) {
+            const gw = this.glooWalls.find((g) => g.id === hit.object.userData.glooId);
+            if (gw) {
+              gw.hp -= spec.damage;
+              if (gw.hp <= 0) this.destroyGlooWall(gw);
+            }
+          } else if (this.world) {
+            // Check barrel hit
+            for (const br of this.world.barrels) {
+              if (!br.exploded && (hit.object === br.mesh || hit.object.parent === br.mesh)) {
+                br.hp -= spec.damage;
+                if (br.hp <= 0) this.explodeBarrel(br);
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      lastEndPoint = endPoint;
+      this.spawnTracer(_v2, endPoint, 0xfef08a);
+    }
+
+    this.onlineBridge?.sendFire({
+      weaponId: spec.id,
+      sx: _v2.x,
+      sy: _v2.y,
+      sz: _v2.z,
+      ex: lastEndPoint.x,
+      ey: lastEndPoint.y,
+      ez: lastEndPoint.z,
+    });
+
+    if (hitAnyTarget) {
+      this.shotsHit++;
+      if (bestHeadshot) this.headshots++;
+    }
+  }
+
+  private damageBot(bot: BotActor, rawDamage: number, isHeadshot: boolean, fromPlayer: boolean) {
+    if (!bot.alive) return;
+    const armorRed = bot.isDowned ? 0 : isHeadshot ? bot.helmetLv * 0.14 : bot.vestLv * 0.16;
+    const dmg = Math.max(4, Math.round(rawDamage * (1 - armorRed)));
+    const isBattleRoyale =
+      this.matchMode !== 'treinamento' && this.matchMode !== 'gladiadores' && !bot.isTrainingDummy;
+    const hasOtherStandingEnemies =
+      this.bots.some((b) => b.alive && !b.isAlly && b.id !== bot.id && !b.isDowned) ||
+      Array.from(this.remotePlayers.values()).some((r) => r.alive && !r.isAlly);
+    const canKnockDown =
+      isBattleRoyale && !bot.isDowned && (bot.isAlly || hasOtherStandingEnemies);
+
+    if (fromPlayer) {
+      this.damageDealt += dmg;
+      const killedOptimistic = bot.isDowned
+        ? (bot.downedHp ?? 80) - dmg <= 0
+        : !canKnockDown && bot.hp - dmg <= 0;
+      this.hitMarkerState = {
+        active: true,
+        isHeadshot,
+        isKill: killedOptimistic,
+        key: this.hitMarkerState.key + 1,
+        timer: 0.2,
+      };
+      gameAudio.playHitmarker(isHeadshot, killedOptimistic);
+      if (isHeadshot) {
+        gameAudio.playCapa();
+        if (!killedOptimistic) {
+          this.emitCapaBanner();
+        }
+      }
+    }
+
+    // Tactical Bot Gloo Wall & Cover defense when shot (standing bots only)
+    if (
+      this.isBotAuthority() &&
+      !bot.isDowned &&
+      bot.hp - dmg > 0 &&
+      !bot.isParachuting &&
+      !bot.isTrainingDummy &&
+      bot.glooCooldown <= 0
+    ) {
+      if (bot.hp - dmg < bot.maxHp * 0.8 || Math.random() < 0.65) {
+        const threatYaw = fromPlayer
+          ? Math.atan2(this.playerX - bot.x, this.playerZ - bot.z)
+          : bot.yaw;
+        const gx = bot.x + Math.sin(threatYaw) * 2.8;
+        const gz = bot.z + Math.cos(threatYaw) * 2.8;
+        const gy = this.getTerrainHeight(gx, gz);
+
+        if (bot.glooCount > 0) {
+          const glooId = `bot_gloo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          this.spawnGlooWallAt(glooId, gx, gy, gz, threatYaw);
+          this.onlineBridge?.sendGlooDeploy({ id: glooId, x: gx, y: gy, z: gz, yaw: threatYaw });
+          bot.glooCount--;
+        }
+
+        const retreatX = bot.x - Math.sin(threatYaw) * 3.4;
+        const retreatZ = bot.z - Math.cos(threatYaw) * 3.4;
+        const res = this.resolveCollisions(retreatX, retreatZ, 0.45, bot.y);
+        bot.x = res.x;
+        bot.z = res.z;
+        bot.aiState = 'heal_cover';
+        bot.healTimer = 2.4;
+        bot.isCrouching = true;
+        bot.glooCooldown = 4.0;
+        bot.burstPauseTimer = Math.max(bot.burstPauseTimer, 1.6);
+      }
+    }
+
+    // Online rooms resolve bot HP & kills authoritatively on the server when WebSocket is connected
+    if (this.onlineBridge && fromPlayer) {
+      const sent = this.onlineBridge.sendBotHit({
+        botId: bot.id,
+        botName: bot.name,
+        damage: dmg,
+        maxHp: bot.maxHp,
+        isHeadshot,
+        weaponName: this.getActiveWeaponSpec().name,
+        x: bot.x,
+        y: bot.y,
+        z: bot.z,
+      });
+      if (sent) {
+        if (bot.isDowned) {
+          bot.downedHp = Math.max(1, (bot.downedHp ?? 80) - dmg);
+        } else {
+          bot.hp = Math.max(1, bot.hp - dmg);
+        }
+        return;
+      }
+    }
+
+    if (this.onlineBridge && !fromPlayer && !this.isBotAuthority()) {
+      return;
+    }
+
+    if (bot.isDowned) {
+      bot.downedHp = (bot.downedHp ?? 80) - dmg;
+      if (bot.downedHp > 0) return;
+      bot.hp = 0;
+    } else {
+      bot.hp -= dmg;
+      if (bot.hp > 0) return;
+      if (canKnockDown) {
+        bot.hp = 1;
+        bot.downedHp = 80;
+        this.setBotDownedState(bot, true);
+        gameAudio.playDownedSfx();
+        const wName = fromPlayer ? this.getActiveWeaponSpec().name : 'Derrubado';
+        if (fromPlayer) {
+          this.callbacks.onKillBanner?.({
+            id: `down_${Date.now()}_${Math.random()}`,
+            kind: 'capa',
+            title: 'DEITOU!',
+            subtitle: `${bot.name} DE QUATRO · FINALIZE!`,
+            streak: 0,
+            isHeadshot,
+          });
+        }
+        this.pushKillFeed({
+          killer: fromPlayer ? this.localPlayerName : 'Combatente',
+          victim: `${bot.name} (Deitado)`,
+          weapon: wName,
+          isHeadshot,
+          isPlayerKiller: fromPlayer,
+          isPlayerVictim: false,
+        });
+        return;
+      }
+    }
+
+    bot.alive = false;
+    bot.hp = 0;
+    this.setBotDownedState(bot, false);
+    bot.rig.root.visible = false;
+    if (this.matchMode === 'treinamento') {
+      bot.respawnTimer = bot.isTrainingDummy ? 1.5 : 2.5;
+    }
+    const wName = fromPlayer ? this.getActiveWeaponSpec().name : 'Explosão';
+    if (this.onlineBridge && !fromPlayer && this.isBotAuthority()) {
+      this.onlineBridge.sendBotEnvDeath({
+        botId: bot.id,
+        botName: bot.name,
+        killerName: 'Barril',
+        weaponName: wName,
+        isHeadshot: false,
+        x: bot.x,
+        y: bot.y,
+        z: bot.z,
+      });
+      return;
+    }
+    if (fromPlayer) {
+      this.kills++;
+      this.registerPlayerKill(bot.name, wName, isHeadshot);
+    }
+    this.pushKillFeed({
+      killer: fromPlayer ? this.localPlayerName : 'Combatente',
+      victim: bot.name,
+      weapon: wName,
+      isHeadshot,
+      isPlayerKiller: fromPlayer,
+      isPlayerVictim: false,
+    });
+
+    if (this.world && isBattleRoyale) {
+      this.spawnLootChest(bot.x, bot.y, bot.z, bot.name, 'kill', isHeadshot);
+      const med = this.world.loots.find((l) => l.collected && l.category === 'medkit');
+      if (med) {
+        med.collected = false;
+        med.x = bot.x;
+        med.y = bot.y;
+        med.z = bot.z;
+        med.mesh.position.set(bot.x, bot.y, bot.z);
+        med.mesh.visible = true;
+      }
+    }
+    this.eliminateFinalDownedBotsIfNoStanding();
+  }
+
+  private damagePlayer(rawDamage: number, attackerName: string, isHeadshot = false, ignoreArmor = false) {
+    if (this.hp <= 0 || this.phase === 'ended') return;
+    if (this.matchMode === 'gladiadores' && (this.gladRoundCountdown > 0 || this.gladResetTimer > 0)) return;
+
+    if (this.isDowned) {
+      const bleedHit = Math.max(4, Math.round(rawDamage * 0.42));
+      this.downedHp = Math.max(0, this.downedHp - bleedHit);
+      this.damageFlash = 0.85;
+      if (attackerName === 'Zona Segura') {
+        gameAudio.playZoneTick();
+      } else {
+        gameAudio.playPlayerHit(false);
+      }
+      if (this.downedHp <= 0) {
+        this.handleDownedBleedout(attackerName);
+      }
+      return;
+    }
+
+    let dmg = rawDamage;
+    if (!ignoreArmor) {
+      if (isHeadshot && this.helmetLv > 0) {
+        dmg *= 1 - this.helmetLv * 0.16;
+        this.helmetDur = Math.max(0, this.helmetDur - rawDamage * 0.35);
+        if (this.helmetDur <= 0) this.helmetLv = 0;
+      } else if (!isHeadshot && this.vestLv > 0) {
+        dmg *= 1 - this.vestLv * 0.18;
+        this.vestDur = Math.max(0, this.vestDur - rawDamage * 0.35);
+        if (this.vestDur <= 0) this.vestLv = 0;
+      }
+      if (this.playerRig) {
+        updateGearVisuals(this.playerRig, this.vestLv, this.helmetLv, this.backpackLv);
+      }
+    }
+    if (this.skillActive && this.lobbyCharacterId === 'wukong') {
+      dmg *= 0.7;
+    }
+
+    this.hp = Math.max(0, this.hp - Math.round(dmg));
+    this.damageFlash = 1.0;
+    if (attackerName === 'Zona Segura') {
+      gameAudio.playZoneTick();
+    } else {
+      gameAudio.playPlayerHit(isHeadshot);
+    }
+
+    if (this.hp <= 0) {
+      if (this.matchMode === 'treinamento') {
+        this.hp = 200;
+        this.ep = 100;
+        this.playerX = 0;
+        this.playerY = 0;
+        this.playerZ = -11;
+        gameAudio.playHeal();
+        return;
+      }
+      if (this.matchMode === 'gladiadores') {
+        this.gladEnemyWins += 1;
+        if (this.gladEnemyWins >= 3) {
+          this.killerName = attackerName;
+          this.pushKillFeed({
+            killer: attackerName,
+            victim: this.localPlayerName,
+            weapon: 'Duelo',
+            isHeadshot,
+            isPlayerKiller: false,
+            isPlayerVictim: true,
+          });
+          this.finishMatch(false);
+        } else {
+          this.hp = 1;
+          this.gladRoundBanner = `ADVERSÁRIO VENCEU O ROUND ${this.gladRound}!`;
+          this.gladRoundBannerTimer = 2.0;
+          this.gladResetTimer = 2.0;
+        }
+        return;
+      }
+
+      // Battle Royale (Clássico / Blitz): DEITAR em vez de morrer direto!
+      if (this.activeVehicle) {
+        this.exitVehicle();
+      }
+      this.isDowned = true;
+      this.hp = 1;
+      this.downedHp = 100;
+      this.downedMaxHp = 100;
+      this.reviveProgress = 0;
+      this.squadHelpRequested = false;
+      this.squadHelpStatus = null;
+      this.isVendingOpen = false;
+      this.isAiming = false;
+      this.isReloading = false;
+      this.isHealing = false;
+      this.isCrouching = false;
+      this.isProne = false;
+      this.mouseDownLeft = false;
+      this.mouseDownRight = false;
+      this.killerName = attackerName;
+      gameAudio.playDownedSfx();
+      this.releasePointerLock();
+      this.pushKillFeed({
+        killer: attackerName,
+        victim: `${this.localPlayerName} (Deitado)`,
+        weapon: attackerName === 'Zona Segura' ? 'Gás' : 'Derrubado',
+        isHeadshot,
+        isPlayerKiller: false,
+        isPlayerVictim: true,
+      });
+      this.publishHud();
+    }
+  }
+
+  private updateBots(dt: number, elapsed: number) {
+    const isMobile = this.settings.showTouchControls;
+    const diffMult = this.difficulty === 'mestre' ? 1.15 : this.difficulty === 'veterano' ? 0.78 : 0.45;
+
+    const planePosX = this.planeModel ? this.planeModel.group.position.x : 0;
+    const planePosY = this.planeModel ? this.planeModel.group.position.y : 220;
+    const planePosZ = this.planeModel ? this.planeModel.group.position.z : 0;
+    const sinP = Math.sin(this.planeYaw);
+    const cosP = Math.cos(this.planeYaw);
+
+    // Non-host clients render bots smoothly from authoritative server/host snapshots
+    if (!this.isBotAuthority()) {
+      const smooth = 1 - Math.exp(-12 * dt);
+      for (const bot of this.bots) {
+        if (!bot.alive) {
+          bot.rig.root.visible = false;
+          continue;
+        }
+        if (bot.inPlane) {
+          if (this.phase === 'plane' && !this.planeExteriorView && bot.showInCabin) {
+            bot.rig.root.visible = true;
+            bot.rig.root.position.set(
+              planePosX + bot.planeSeatX * cosP + bot.planeSeatZ * sinP,
+              planePosY + (bot.cabinSeated ? 0.12 : 0),
+              planePosZ - bot.planeSeatX * sinP + bot.planeSeatZ * cosP
+            );
+            bot.rig.root.rotation.y = this.planeYaw + bot.planeSeatYaw;
+            animateCharacterRig(bot.rig, elapsed, 0, { crouching: bot.cabinSeated });
+          } else {
+            bot.rig.root.visible = false;
+          }
+          continue;
+        }
+
+        if (bot.muzzleTimer > 0) {
+          bot.muzzleTimer -= dt;
+          if (bot.muzzleTimer <= 0) bot.rig.muzzleFlash.visible = false;
+        }
+        bot.recoil = Math.max(0, bot.recoil - dt * 5);
+
+        let approxSpeed = 0;
+        if (bot.netTargetX !== undefined && bot.netTargetZ !== undefined) {
+          const prevX = bot.x;
+          const prevZ = bot.z;
+          const jumpDist = Math.hypot(bot.netTargetX - bot.x, bot.netTargetZ - bot.z);
+          if (jumpDist > 30) {
+            bot.x = bot.netTargetX;
+            bot.y = bot.netTargetY ?? bot.y;
+            bot.z = bot.netTargetZ;
+          } else {
+            bot.x = THREE.MathUtils.lerp(bot.x, bot.netTargetX, smooth);
+            bot.y = THREE.MathUtils.lerp(bot.y, bot.netTargetY ?? bot.y, smooth);
+            bot.z = THREE.MathUtils.lerp(bot.z, bot.netTargetZ, smooth);
+          }
+          approxSpeed = Math.hypot(bot.x - prevX, bot.z - prevZ) / Math.max(0.005, dt);
+        }
+        if (bot.netTargetYaw !== undefined) {
+          let yawDiff = bot.netTargetYaw - bot.yaw;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          bot.yaw += yawDiff * smooth;
+        }
+
+        const dPlayerSq = (bot.x - this.playerX) ** 2 + (bot.z - this.playerZ) ** 2;
+        if (!bot.isParachuting && approxSpeed > 1.35 && dPlayerSq < 34 * 34) {
+          bot.stepTimer = (bot.stepTimer ?? 0.2) - dt;
+          if (bot.stepTimer <= 0) {
+            const sprinting = approxSpeed > 5.4 && !bot.isCrouching;
+            bot.stepTimer = bot.isCrouching ? 0.56 : sprinting ? 0.31 : 0.45;
+            const dToPlayer = Math.sqrt(dPlayerSq);
+            const pan = this.getSpatialAudioPan(bot.x, bot.z);
+            gameAudio.playFootstep({
+              surface: this.getFootstepSurface(bot.x, bot.y, bot.z),
+              sprinting,
+              crouching: bot.isCrouching,
+              distance: dToPlayer,
+              pan,
+            });
+            if (!bot.isAlly && !bot.isCrouching) {
+              this.pushSoundIndicator(
+                `step_${bot.id}`,
+                'footstep',
+                bot.x,
+                bot.z,
+                (1 - dToPlayer / 34) * (sprinting ? 1 : 0.78),
+                0.7,
+                false
+              );
+            }
+          }
+        }
+        bot.rig.root.visible = !isMobile || dPlayerSq <= 14400;
+        bot.rig.root.position.set(bot.x, bot.y, bot.z);
+        bot.rig.root.rotation.y = bot.yaw;
+        if (!isMobile || dPlayerSq <= 2500) {
+          animateCharacterRig(bot.rig, elapsed, Math.min(8, approxSpeed), {
+            parachuting: bot.isParachuting,
+            aiming: !bot.isDowned && Boolean(bot.netIsAiming),
+            crouching: bot.isCrouching,
+            downed: Boolean(bot.isDowned),
+            recoil: bot.recoil,
+          });
+        }
+      }
+      return;
+    }
+
+    for (let botIdx = 0; botIdx < this.bots.length; botIdx++) {
+      const bot = this.bots[botIdx];
+      if (!bot.alive) {
+        if (this.matchMode === 'treinamento' && bot.respawnTimer !== undefined && bot.respawnTimer > 0) {
+          bot.respawnTimer -= dt;
+          if (bot.respawnTimer <= 0) {
+            bot.alive = true;
+            bot.hp = bot.maxHp;
+            this.setBotDownedState(bot, false);
+            bot.x = bot.spawnX ?? 0;
+            bot.z = bot.spawnZ ?? 12;
+            bot.y = 0;
+            bot.rig.root.position.set(bot.x, bot.y, bot.z);
+            bot.rig.root.visible = true;
+            bot.rig.root.updateMatrixWorld(true);
+            this.onlineBridge?.sendBotRespawn({
+              botId: bot.id,
+              hp: bot.maxHp,
+              maxHp: bot.maxHp,
+              x: bot.x,
+              y: bot.y,
+              z: bot.z,
+            });
+          }
+        }
+        continue;
+      }
+
+      if (bot.inPlane) {
+        const shouldAllyFollowJump = bot.isAlly && this.phase !== 'plane';
+        if (shouldAllyFollowJump || (this.planeCountdown <= 0 && this.planeProgress >= bot.planeJumpProgress)) {
+          bot.inPlane = false;
+          bot.isParachuting = true;
+          bot.x = planePosX + (Math.random() - 0.5) * 3.5;
+          bot.y = planePosY - 2.2;
+          bot.z = planePosZ + (Math.random() - 0.5) * 3.5;
+          if (bot.isAlly) {
+            bot.targetLandingX = this.playerX + (Math.random() - 0.5) * 14;
+            bot.targetLandingZ = this.playerZ + (Math.random() - 0.5) * 14;
+          }
+          bot.vy = -7.5;
+          bot.rig.root.visible = true;
+        } else {
+          if (this.phase === 'plane' && !this.planeExteriorView && bot.showInCabin) {
+            bot.rig.root.visible = true;
+            bot.rig.root.position.set(
+              planePosX + bot.planeSeatX * cosP + bot.planeSeatZ * sinP,
+              planePosY + (bot.cabinSeated ? 0.12 : 0),
+              planePosZ - bot.planeSeatX * sinP + bot.planeSeatZ * cosP
+            );
+            bot.rig.root.rotation.y = this.planeYaw + bot.planeSeatYaw;
+            animateCharacterRig(bot.rig, elapsed, 0, { crouching: bot.cabinSeated });
+          } else {
+            bot.rig.root.visible = false;
+          }
+          continue;
+        }
+      }
+
+      if (bot.isTrainingDummy) {
+        const baseX = bot.spawnX ?? 0;
+        const strafe = botIdx % 2 === 1 ? Math.sin(elapsed * 1.4 + botIdx) * 2.8 : 0;
+        bot.x = baseX + strafe;
+        bot.y = 0;
+        bot.yaw = 0;
+        bot.rig.root.visible = true;
+        bot.rig.root.position.set(bot.x, 0, bot.z);
+        bot.rig.root.rotation.y = 0;
+        animateCharacterRig(bot.rig, elapsed, Math.abs(strafe) > 0.05 ? 2.5 : 0, { aiming: false });
+        continue;
+      }
+
+      if (this.matchMode === 'gladiadores' && (this.gladRoundCountdown > 0 || this.gladResetTimer > 0)) {
+        bot.rig.root.position.set(bot.x, bot.y, bot.z);
+        bot.rig.root.rotation.y = bot.yaw;
+        animateCharacterRig(bot.rig, elapsed, 0, { aiming: true });
+        continue;
+      }
+
+      const dPlayerSq = (bot.x - this.playerX) ** 2 + (bot.z - this.playerZ) ** 2;
+      const farBot = dPlayerSq > (isMobile ? 1600 : 3025);
+
+      if (isMobile) {
+        bot.rig.root.visible = dPlayerSq <= 14400;
+        if (dPlayerSq > 4225 && (botIdx + this.frameCounter) % 3 !== 0) {
+          continue;
+        }
+      }
+      const bdt = isMobile && dPlayerSq > 4225 ? dt * 3 : dt;
+
+      if (bot.isParachuting) {
+        const dxTarget = (bot.isAlly ? this.playerX : bot.targetLandingX) - bot.x;
+        const dzTarget = (bot.isAlly ? this.playerZ : bot.targetLandingZ) - bot.z;
+        const distTarget = Math.hypot(dxTarget, dzTarget);
+        if (distTarget > 2) {
+          const glideSpeed = Math.min(28, distTarget * 0.45);
+          bot.x += (dxTarget / distTarget) * glideSpeed * bdt;
+          bot.z += (dzTarget / distTarget) * glideSpeed * bdt;
+          bot.yaw = Math.atan2(dxTarget, dzTarget);
+        }
+        bot.y += bot.vy * bdt;
+        const gy = this.getTerrainHeight(bot.x, bot.z, bot.y, farBot);
+        if (bot.y <= gy) {
+          bot.y = gy;
+          bot.isParachuting = false;
+        }
+        bot.rig.root.visible = !isMobile || dPlayerSq <= 14400;
+        bot.rig.root.position.set(bot.x, bot.y, bot.z);
+        bot.rig.root.rotation.y = bot.yaw;
+        if (!isMobile || dPlayerSq <= 2500) {
+          animateCharacterRig(bot.rig, elapsed, 0, { parachuting: true });
+        }
+        continue;
+      }
+
+      const gyRaw = this.getTerrainHeight(bot.x, bot.z, bot.y, farBot);
+      const botWaterLvl = this.getWaterLevel();
+      const botSwimming = gyRaw < botWaterLvl - 0.55;
+      const gy = botSwimming ? botWaterLvl - 1.02 : gyRaw;
+
+      bot.jumpTimer = Math.max(0, bot.jumpTimer - bdt);
+      if (bot.vy !== 0 || bot.y > gy) {
+        bot.vy -= 22 * bdt;
+        bot.y += bot.vy * bdt;
+        if (bot.y <= gy) {
+          bot.y = gy;
+          bot.vy = 0;
+        }
+      } else {
+        bot.y = gy;
+      }
+
+      if (bot.muzzleTimer > 0) {
+        bot.muzzleTimer -= bdt;
+        if (bot.muzzleTimer <= 0) bot.rig.muzzleFlash.visible = false;
+      }
+      bot.fireCooldown = Math.max(0, bot.fireCooldown - bdt);
+      bot.glooCooldown = Math.max(0, bot.glooCooldown - bdt);
+      bot.burstPauseTimer = Math.max(0, bot.burstPauseTimer - bdt);
+      bot.recoil = Math.max(0, bot.recoil - bdt * 5);
+
+      if (this.matchMode !== 'gladiadores' && this.matchMode !== 'treinamento') {
+        const dZone = Math.hypot(bot.x - this.zoneCurrentX, bot.z - this.zoneCurrentZ);
+        if (dZone > this.zoneCurrentR) {
+          bot.hp -= 5 * bdt;
+          if (bot.hp <= 0) {
+            if (this.onlineBridge) {
+              bot.hp = 0;
+              bot.alive = false;
+              bot.rig.root.visible = false;
+              this.onlineBridge.sendBotEnvDeath({
+                botId: bot.id,
+                botName: bot.name,
+                killerName: 'Zona Segura',
+                weaponName: 'Gás',
+                isHeadshot: false,
+                x: bot.x,
+                y: bot.y,
+                z: bot.z,
+              });
+            } else {
+              bot.alive = false;
+              bot.rig.root.visible = false;
+              this.pushKillFeed({
+                killer: 'Zona Segura',
+                victim: bot.name,
+                weapon: 'Gás',
+                isHeadshot: false,
+                isPlayerKiller: false,
+                isPlayerVictim: false,
+              });
+            }
+            continue;
+          }
+        }
+      }
+
+      if (bot.isDowned) {
+        bot.downedHp = (bot.downedHp ?? 80) - 4.2 * bdt;
+        if (bot.downedHp <= 0) {
+          if (this.onlineBridge) {
+            bot.alive = false;
+            bot.hp = 0;
+            this.setBotDownedState(bot, false);
+            bot.rig.root.visible = false;
+            this.onlineBridge.sendBotEnvDeath({
+              botId: bot.id,
+              botName: bot.name,
+              killerName: 'Sangramento',
+              weaponName: 'Nocauteado',
+              isHeadshot: false,
+              x: bot.x,
+              y: bot.y,
+              z: bot.z,
+            });
+          } else {
+            bot.alive = false;
+            bot.hp = 0;
+            this.setBotDownedState(bot, false);
+            bot.rig.root.visible = false;
+            this.pushKillFeed({
+              killer: 'Sangramento',
+              victim: bot.name,
+              weapon: 'Nocauteado',
+              isHeadshot: false,
+              isPlayerKiller: false,
+              isPlayerVictim: false,
+            });
+            this.eliminateFinalDownedBotsIfNoStanding();
+          }
+          continue;
+        }
+
+        const isBeingExecuted = this.finisherTimer > 0 && this.finisherTargetBotId === bot.id;
+        let actualCrawlSpeed = 0;
+        if (bot.isAlly && !isBeingExecuted) {
+          const cdx = this.playerX - bot.x;
+          const cdz = this.playerZ - bot.z;
+          const cdist = Math.hypot(cdx, cdz);
+          if (cdist > 2.4) {
+            const crawlSpeed = 2.05;
+            bot.yaw = Math.atan2(cdx, cdz);
+            const cres = this.resolveCollisions(
+              bot.x + (cdx / cdist) * crawlSpeed * bdt,
+              bot.z + (cdz / cdist) * crawlSpeed * bdt,
+              0.45,
+              bot.y,
+              farBot
+            );
+            bot.x = cres.x;
+            bot.z = cres.z;
+            actualCrawlSpeed = crawlSpeed;
+          }
+        }
+        bot.netIsAiming = false;
+        bot.rig.root.visible = !isMobile || dPlayerSq <= 14400;
+        bot.rig.root.position.set(bot.x, bot.y, bot.z);
+        bot.rig.root.rotation.y = bot.yaw;
+        if (!isMobile || dPlayerSq <= 2304) {
+          animateCharacterRig(bot.rig, elapsed, actualCrawlSpeed, {
+            downed: true,
+            aiming: false,
+            crouching: false,
+          });
+        }
+        continue;
+      }
+
+      if (bot.aiState === 'heal_cover') {
+        bot.healTimer -= bdt;
+        bot.isCrouching = true;
+        bot.hp = Math.min(bot.maxHp, bot.hp + 25 * bdt);
+        const distToPlayer = Math.hypot(this.playerX - bot.x, this.playerZ - bot.z);
+        if (!bot.isAlly && distToPlayer < 8) {
+          bot.aiState = 'combat';
+          bot.isCrouching = false;
+        } else if (bot.healTimer <= 0 || bot.hp >= bot.maxHp * 0.95) {
+          bot.aiState = 'combat';
+          bot.isCrouching = false;
+        }
+      }
+
+      let targetDistSq = Infinity;
+      let targetPosX = 0;
+      let targetPosY = 0;
+      let targetPosZ = 0;
+      let targetIsPlayer = false;
+      let targetRemoteUid: string | null = null;
+      let targetBot: BotActor | null = null;
+
+      // Enemy bots detect local player AND remote human players (never friendly-fire allies!)
+      const playerDetectMax =
+        this.matchMode === 'gladiadores'
+          ? 70
+          : this.matchMode === 'treinamento'
+          ? 36
+          : this.shotsFired > 0 || this.activeVehicle
+          ? 120
+          : 75;
+      if (!bot.isAlly && this.phase === 'combat' && this.hp > 0) {
+        if (!(this.matchMode === 'treinamento' && this.playerZ < -4)) {
+          const dpSq = (this.playerX - bot.x) ** 2 + (this.playerZ - bot.z) ** 2;
+          if (dpSq < playerDetectMax * playerDetectMax) {
+            targetDistSq = dpSq;
+            targetPosX = this.playerX;
+            targetPosY =
+              this.playerY +
+              (this.isDowned || this.isProne ? 0.42 : this.isCrouching ? 0.95 : 1.3);
+            targetPosZ = this.playerZ;
+            targetIsPlayer = true;
+          }
+        }
+      }
+
+      if (!bot.isAlly && this.onlineBridge) {
+        for (const rp of this.remotePlayers.values()) {
+          if (!rp.alive || rp.phase !== 'combat' || rp.hp <= 0) continue;
+          const drSq = (rp.x - bot.x) ** 2 + (rp.z - bot.z) ** 2;
+          if (drSq < 80 * 80 && drSq < targetDistSq) {
+            targetDistSq = drSq;
+            targetPosX = rp.x;
+            targetPosY =
+              rp.y + (rp.downed || rp.prone ? 0.42 : rp.crouching ? 0.95 : 1.3);
+            targetPosZ = rp.z;
+            targetIsPlayer = false;
+            targetRemoteUid = rp.uid;
+            targetBot = null;
+          }
+        }
+      }
+
+      if (!isMobile || dPlayerSq <= 6400 || (this.frameCounter & 1) === (botIdx & 1)) {
+        for (let oi = 0; oi < this.bots.length; oi++) {
+          if (oi === botIdx) continue;
+          const other = this.bots[oi];
+          if (!other.alive || other.isParachuting || other.isTrainingDummy) continue;
+          if (other.teamId === bot.teamId) continue; // Same squad/team
+          const dxB = other.x - bot.x;
+          const dzB = other.z - bot.z;
+          const dbSq = dxB * dxB + dzB * dzB;
+          if (dbSq < 3600 && dbSq < targetDistSq) {
+            targetDistSq = dbSq;
+            targetPosX = other.x;
+            targetPosY = other.y + (other.isDowned ? 0.42 : other.isCrouching ? 0.95 : 1.3);
+            targetPosZ = other.z;
+            targetIsPlayer = false;
+            targetRemoteUid = null;
+            targetBot = other;
+          }
+        }
+      }
+      const targetDist = targetDistSq < Infinity ? Math.sqrt(targetDistSq) : Infinity;
+
+      let moveSpeed = 5.2;
+      let isAiming = false;
+
+      if (targetDist < 75 && bot.aiState !== 'heal_cover') {
+        isAiming = true;
+        bot.yaw = Math.atan2(targetPosX - bot.x, targetPosZ - bot.z);
+
+        if (!bot.hadTarget) {
+          bot.hadTarget = true;
+          bot.reactionTimer =
+            this.difficulty === 'mestre' ? 0.35 : this.difficulty === 'veterano' ? 0.6 : 0.9;
+        } else {
+          bot.reactionTimer = Math.max(0, bot.reactionTimer - bdt);
+        }
+
+        bot.aiTimer -= bdt;
+        if (bot.aiTimer <= 0) {
+          bot.aiTimer = 0.7 + Math.random() * 1.1;
+          bot.strafeDir = Math.random() > 0.5 ? 1 : -1;
+        }
+
+        const isShotgunOrSmg = bot.weaponId === 'm1887' || bot.weaponId === 'mp40';
+        const isRifle = bot.weaponId === 'm4a1' || bot.weaponId === 'scar';
+
+        if (isShotgunOrSmg && targetDist > 10) {
+          bot.aiState = 'rush';
+        } else if (isRifle && targetDist > 22) {
+          bot.aiState = 'combat';
+          bot.isCrouching = bot.fireCooldown < 0.25;
+        } else {
+          bot.isCrouching = false;
+        }
+
+        let fwdBias = 0;
+        let strafeWeight = targetIsPlayer && this.isDowned ? 0.12 : 0.75;
+        if (bot.aiState === 'rush') {
+          fwdBias = targetIsPlayer && this.isDowned ? (targetDist > 4.5 ? 0.45 : 0) : 0.85;
+          strafeWeight = targetIsPlayer && this.isDowned ? 0.12 : 0.45;
+          moveSpeed = 6.2;
+        } else {
+          fwdBias =
+            targetIsPlayer && this.isDowned
+              ? targetDist > 6
+                ? 0.35
+                : 0
+              : targetDist > 28
+              ? 0.55
+              : targetDist < 12
+              ? -0.45
+              : 0;
+          moveSpeed = 4.6;
+        }
+
+        if (
+          !(targetIsPlayer && this.isDowned) &&
+          targetDist < 18 &&
+          bot.vy === 0 &&
+          bot.jumpTimer <= 0 &&
+          Math.random() < 0.45
+        ) {
+          bot.vy = 6.8;
+          bot.jumpTimer = 2.2 + Math.random() * 1.6;
+          const dToPlayer = Math.hypot(bot.x - this.playerX, bot.z - this.playerZ);
+          if (dToPlayer < 36) {
+            const pan = this.getSpatialAudioPan(bot.x, bot.z);
+            gameAudio.playJump(dToPlayer, pan);
+            if (!bot.isAlly) {
+              this.pushSoundIndicator(`step_${bot.id}`, 'footstep', bot.x, bot.z, 1 - dToPlayer / 36, 0.72, false);
+            }
+          }
+        }
+
+        const sx = (Math.sin(bot.yaw) * fwdBias + Math.cos(bot.yaw) * bot.strafeDir * strafeWeight) * moveSpeed;
+        const sz = (Math.cos(bot.yaw) * fwdBias - Math.sin(bot.yaw) * bot.strafeDir * strafeWeight) * moveSpeed;
+        const res = this.resolveCollisions(bot.x + sx * bdt, bot.z + sz * bdt, 0.45, bot.y, farBot);
+        bot.x = res.x;
+        bot.z = res.z;
+
+        if (bot.burstPauseTimer <= 0 && bot.burstShotsLeft <= 0) {
+          bot.burstShotsLeft = isShotgunOrSmg ? 2 : 2 + Math.floor(Math.random() * 4);
+        }
+
+        if (
+          bot.reactionTimer <= 0 &&
+          bot.burstPauseTimer <= 0 &&
+          bot.burstShotsLeft > 0 &&
+          bot.fireCooldown <= 0
+        ) {
+          const spec = WEAPONS[bot.weaponId];
+          bot.fireCooldown = Math.max(0.18, (1 / spec.fireRate) * (2.6 - diffMult));
+          bot.burstShotsLeft--;
+          if (bot.burstShotsLeft <= 0) {
+            bot.burstPauseTimer =
+              (this.difficulty === 'mestre' ? 0.85 : this.difficulty === 'veterano' ? 1.25 : 1.75) +
+              Math.random() * 0.6;
+          }
+
+          const skipLosCheck = isMobile && !targetIsPlayer && dPlayerSq > 6400;
+          if (skipLosCheck || this.hasLineOfSight(bot.x, bot.y + 1.45, bot.z, targetPosX, targetPosY, targetPosZ)) {
+            bot.rig.muzzleFlash.visible = true;
+            bot.muzzleTimer = 0.06;
+            bot.recoil = 0.5;
+            const dToPlayer = Math.hypot(bot.x - this.playerX, bot.z - this.playerZ);
+            if (dToPlayer < 95) {
+              const pan = this.getSpatialAudioPan(bot.x, bot.z);
+              gameAudio.playGunshot(bot.weaponId, dToPlayer, pan);
+              this.minimapBlips.push({ x: bot.x, z: bot.z, type: 'bot_fire', age: 0 });
+              this.pushSoundIndicator(
+                `shot_${bot.id}`,
+                'gunshot',
+                bot.x,
+                bot.z,
+                1 - dToPlayer / 95,
+                0.85,
+                bot.isAlly
+              );
+            }
+
+            const headAimBonus = bot.vy > 0 ? 0.35 : bot.isCrouching ? 0.2 : 0;
+            _v1.set(bot.x, bot.y + 1.42, bot.z);
+            _v2.set(
+              targetPosX + (Math.random() - 0.5) * (1.8 - diffMult * 0.7),
+              targetPosY + headAimBonus + (Math.random() - 0.5) * 0.5,
+              targetPosZ + (Math.random() - 0.5) * (1.8 - diffMult * 0.7)
+            );
+            if (!isMobile || dPlayerSq <= 6400) {
+              this.spawnTracer(_v1, _v2, bot.isAlly ? 0x34d399 : 0xfca5a5);
+            }
+            this.onlineBridge?.sendBotFire({
+              botId: bot.id,
+              weaponId: bot.weaponId,
+              sx: _v1.x,
+              sy: _v1.y,
+              sz: _v1.z,
+              ex: _v2.x,
+              ey: _v2.y,
+              ez: _v2.z,
+            });
+
+            const hitRoll = Math.random();
+            const hitChance = (targetIsPlayer || targetRemoteUid ? 0.28 : 0.4) * diffMult;
+            if (hitRoll < hitChance) {
+              const isHeadshot =
+                Math.random() < (0.15 + (bot.vy > 0 ? 0.25 : 0) + (bot.isCrouching ? 0.15 : 0)) * diffMult;
+              if (targetIsPlayer) {
+                const dmgBase = Math.round(spec.damage * (this.matchMode === 'treinamento' ? 0.24 : 0.42) * diffMult);
+                const dmg = isHeadshot ? Math.round(dmgBase * 1.95) : dmgBase;
+                this.damagePlayer(dmg, bot.name, isHeadshot);
+              } else if (targetRemoteUid) {
+                const dmgBase = Math.round(spec.damage * (this.matchMode === 'treinamento' ? 0.24 : 0.42) * diffMult);
+                const dmg = isHeadshot ? Math.round(dmgBase * 1.95) : dmgBase;
+                this.onlineBridge?.sendBotHitPlayer({
+                  targetUid: targetRemoteUid,
+                  damage: dmg,
+                  botName: bot.name,
+                  isHeadshot,
+                });
+              } else if (targetBot) {
+                const dmgBase = Math.round(spec.damage * 0.8);
+                const dmg = isHeadshot ? Math.round(dmgBase * 2.1) : dmgBase;
+                const isBrBot =
+                  this.matchMode !== 'treinamento' && this.matchMode !== 'gladiadores';
+                if (targetBot.isDowned) {
+                  targetBot.downedHp = (targetBot.downedHp ?? 80) - dmg;
+                  if (targetBot.downedHp <= 0) {
+                    targetBot.hp = 0;
+                  }
+                } else {
+                  targetBot.hp -= dmg;
+                }
+                const otherStanding =
+                  this.bots.some(
+                    (b) => b.alive && !b.isAlly && b.id !== targetBot!.id && !b.isDowned
+                  ) ||
+                  Array.from(this.remotePlayers.values()).some((r) => r.alive && !r.isAlly);
+                if (
+                  !targetBot.isDowned &&
+                  targetBot.hp <= 0 &&
+                  isBrBot &&
+                  (targetBot.isAlly || otherStanding)
+                ) {
+                  targetBot.hp = 1;
+                  targetBot.downedHp = 80;
+                  this.setBotDownedState(targetBot, true);
+                  this.pushKillFeed({
+                    killer: bot.name,
+                    victim: `${targetBot.name} (Deitado)`,
+                    weapon: spec.name,
+                    isHeadshot,
+                    isPlayerKiller: false,
+                    isPlayerVictim: false,
+                  });
+                } else if (
+                  (targetBot.isDowned ? (targetBot.downedHp ?? 0) <= 0 : targetBot.hp <= 0)
+                ) {
+                  targetBot.alive = false;
+                  targetBot.hp = 0;
+                  this.setBotDownedState(targetBot, false);
+                  targetBot.rig.root.visible = false;
+                  bot.kills += 1;
+                  if (this.matchMode === 'treinamento') {
+                    targetBot.respawnTimer = 2.5;
+                  }
+                  if (this.onlineBridge) {
+                    this.onlineBridge.sendBotEnvDeath({
+                      botId: targetBot.id,
+                      botName: targetBot.name,
+                      killerName: bot.name,
+                      weaponName: spec.name,
+                      isHeadshot,
+                      x: targetBot.x,
+                      y: targetBot.y,
+                      z: targetBot.z,
+                    });
+                  } else {
+                    this.pushKillFeed({
+                      killer: bot.name,
+                      victim: targetBot.name,
+                      weapon: spec.name,
+                      isHeadshot,
+                      isPlayerKiller: false,
+                      isPlayerVictim: false,
+                    });
+                    if (this.world && this.matchMode !== 'treinamento' && this.matchMode !== 'gladiadores') {
+                      this.spawnLootChest(targetBot.x, targetBot.y, targetBot.z, targetBot.name, 'kill', isHeadshot);
+                    }
+                    this.eliminateFinalDownedBotsIfNoStanding();
+                  }
+                }
+              }
+            }
+          }
+        }
+      } else {
+        bot.hadTarget = false;
+        bot.isCrouching = false;
+        bot.aiState = 'patrol';
+
+        if (bot.isAlly && this.phase === 'combat') {
+          const distFromPlayer = Math.hypot(this.playerX - bot.x, this.playerZ - bot.z);
+          if (this.isDowned && (this.squadHelpRequested || distFromPlayer < 45)) {
+            if (distFromPlayer > 2.2) {
+              bot.targetX = this.playerX;
+              bot.targetZ = this.playerZ;
+              moveSpeed = 8.8;
+            } else {
+              moveSpeed = 0;
+              bot.yaw = Math.atan2(this.playerX - bot.x, this.playerZ - bot.z);
+            }
+          } else if (distFromPlayer > 7.5) {
+            const ang = (botIdx + 1) * 1.9;
+            bot.targetX = this.playerX + Math.cos(ang) * 4.5;
+            bot.targetZ = this.playerZ + Math.sin(ang) * 4.5;
+          } else {
+            moveSpeed = 0;
+            bot.yaw = this.playerYaw;
+          }
+        } else {
+          bot.aiTimer -= bdt;
+          if (bot.aiTimer <= 0 || Math.hypot(bot.targetX - bot.x, bot.targetZ - bot.z) < 6) {
+            bot.aiTimer = 3.5 + Math.random() * 4;
+            if (this.matchMode === 'treinamento') {
+              bot.targetX = -25 + Math.random() * 50;
+              bot.targetZ = 4 + Math.random() * 28;
+            } else if (this.matchMode === 'gladiadores') {
+              bot.targetX = -16 + Math.random() * 32;
+              bot.targetZ = -16 + Math.random() * 32;
+            } else {
+              const r = Math.random() * Math.max(15, this.zoneCurrentR * 0.7);
+              const a = Math.random() * Math.PI * 2;
+              bot.targetX = this.zoneCurrentX + Math.cos(a) * r;
+              bot.targetZ = this.zoneCurrentZ + Math.sin(a) * r;
+            }
+          }
+        }
+
+        if (moveSpeed > 0) {
+          const dx = bot.targetX - bot.x;
+          const dz = bot.targetZ - bot.z;
+          bot.yaw = Math.atan2(dx, dz);
+          const sprintSpeed = bot.isAlly ? (this.isDowned ? 8.8 : 6.8) : 5.2;
+          const res = this.resolveCollisions(
+            bot.x + Math.sin(bot.yaw) * sprintSpeed * bdt,
+            bot.z + Math.cos(bot.yaw) * sprintSpeed * bdt,
+            0.45,
+            bot.y,
+            farBot
+          );
+          bot.x = res.x;
+          bot.z = res.z;
+          moveSpeed = sprintSpeed;
+        }
+      }
+
+      if (moveSpeed > 1.35 && bot.vy === 0 && !bot.inPlane && !bot.isParachuting && dPlayerSq < 34 * 34) {
+        bot.stepTimer = (bot.stepTimer ?? 0.25) - bdt;
+        if (bot.stepTimer <= 0) {
+          const sprinting = moveSpeed > 5.4 && !bot.isCrouching;
+          bot.stepTimer = (bot.isCrouching ? 0.56 : sprinting ? 0.31 : 0.45) + Math.random() * 0.05;
+          const dToPlayer = Math.sqrt(dPlayerSq);
+          const pan = this.getSpatialAudioPan(bot.x, bot.z);
+          gameAudio.playFootstep({
+            surface: this.getFootstepSurface(bot.x, bot.y, bot.z),
+            sprinting,
+            crouching: bot.isCrouching,
+            distance: dToPlayer,
+            pan,
+          });
+          if (!bot.isAlly && !bot.isCrouching) {
+            this.pushSoundIndicator(
+              `step_${bot.id}`,
+              'footstep',
+              bot.x,
+              bot.z,
+              (1 - dToPlayer / 34) * (sprinting ? 1 : 0.78),
+              0.7,
+              false
+            );
+          }
+        }
+      }
+
+      bot.netIsAiming = isAiming;
+      bot.rig.root.position.set(bot.x, bot.y, bot.z);
+      bot.rig.root.rotation.y = bot.yaw;
+      if (!isMobile || dPlayerSq <= 2304) {
+        animateCharacterRig(bot.rig, elapsed, moveSpeed, {
+          aiming: isAiming && !botSwimming,
+          crouching: bot.isCrouching && !botSwimming,
+          swimming: botSwimming,
+          recoil: bot.recoil,
+        });
+      }
+    }
+
+    if (this.onlineBridge && this.bots.length > 0 && this.isBotAuthority()) {
+      this.botSyncTimer += dt;
+      if (this.botSyncTimer >= 0.095) {
+        this.botSyncTimer = 0;
+        this.onlineBridge.sendBotsSync(
+          this.bots.map((b) => ({
+            i: b.id,
+            n: b.name,
+            x: Math.round(b.x * 100) / 100,
+            y: Math.round(b.y * 100) / 100,
+            z: Math.round(b.z * 100) / 100,
+            yw: Math.round(b.yaw * 100) / 100,
+            hp: Math.max(0, Math.round(b.isDowned ? (b.downedHp ?? 80) : b.hp)),
+            al: b.alive,
+            c: b.isCrouching,
+            p: b.isParachuting,
+            ip: b.inPlane,
+            a: Boolean(b.netIsAiming),
+            d: Boolean(b.isDowned),
+            w: b.weaponId,
+          }))
+        );
+      }
+    }
+  }
+
+  private hasLineOfSight(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number): boolean {
+    _rayOrigin.set(x1, y1, z1);
+    _rayDir.set(x2 - x1, y2 - y1, z2 - z1);
+    const dist = _rayDir.length();
+    if (dist < 0.5) return true;
+    _rayDir.divideScalar(dist);
+    _raycaster.set(_rayOrigin, _rayDir);
+    _raycaster.far = dist - 0.5;
+
+    const blockers = this.blockersScratch;
+    blockers.length = 0;
+    this.glooWalls.forEach((g) => blockers.push(g.colliderMesh));
+    if (this.world) {
+      this.world.shootableMeshes.forEach((m) => blockers.push(m));
+    }
+    const hits = _raycaster.intersectObjects(blockers, false);
+    return hits.length === 0;
+  }
+
+  private resolveCollisions(
+    nx: number,
+    nz: number,
+    radius: number,
+    currentY = this.playerY,
+    skipWallMesh = false
+  ): { x: number; z: number } {
+    const islandBound =
+      this.matchMode === 'gladiadores'
+        ? 25
+        : this.matchMode === 'treinamento'
+        ? 38
+        : this.mapId === 'inubia'
+        ? 140
+        : this.mapId === 'laguna'
+        ? LAGUNA_ISLAND_RADIUS - 4
+        : this.mapId === 'bermuda2'
+        ? BERMUDA2_ISLAND_RADIUS - 4
+        : ISLAND_RADIUS - 4;
+    let x = THREE.MathUtils.clamp(nx, -islandBound, islandBound);
+    let z = THREE.MathUtils.clamp(nz, -islandBound, islandBound);
+
+    if (
+      this.matchMode !== 'gladiadores' &&
+      this.matchMode !== 'treinamento' &&
+      this.mapId === 'bermuda2' &&
+      !skipWallMesh
+    ) {
+      const wRes = resolveBermuda2WallCollisions(x, currentY, z, radius);
+      x = wRes.x;
+      z = wRes.z;
+    }
+
+    if (this.world) {
+      for (const box of this.world.colliders) {
+        const cx = THREE.MathUtils.clamp(x, box.minX, box.maxX);
+        const cz = THREE.MathUtils.clamp(z, box.minZ, box.maxZ);
+        const dx = x - cx;
+        const dz = z - cz;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < radius * radius) {
+          const d = Math.sqrt(dSq) || 0.001;
+          const push = radius - d;
+          x += (dx / d) * push;
+          z += (dz / d) * push;
+        }
+      }
+      for (const obs of this.world.treeObstacles) {
+        const dx = x - obs.x;
+        const dz = z - obs.z;
+        const minDist = obs.radius + radius;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minDist * minDist) {
+          const d = Math.sqrt(dSq) || 0.001;
+          const push = minDist - d;
+          x += (dx / d) * push;
+          z += (dz / d) * push;
+        }
+      }
+    }
+
+    for (const gw of this.glooWalls) {
+      const dx = x - gw.x;
+      const dz = z - gw.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 1.85) {
+        const push = 1.85 - (d || 0.01);
+        x += (dx / (d || 1)) * push;
+        z += (dz / (d || 1)) * push;
+      }
+    }
+
+    return { x, z };
+  }
+
+  private destroyGlooWall(gw: ActiveGlooWall, broadcast = true) {
+    this.matchGroup.remove(gw.mesh);
+    this.glooWalls = this.glooWalls.filter((g) => g.id !== gw.id);
+    if (broadcast) {
+      this.onlineBridge?.sendGlooDestroy(gw.id);
+    }
+  }
+
+  private explodeBarrel(br: { id: string; x: number; y: number; z: number; exploded: boolean; mesh: THREE.Group }) {
+    if (br.exploded) return;
+    br.exploded = true;
+    br.mesh.visible = false;
+    this.onlineBridge?.sendBarrelExplode(br.id);
+    this.triggerExplosion(br.x, br.y + 0.8, br.z, 9.5, 130, true);
+  }
+
+  private updateGrenades(dt: number) {
+    for (let i = this.grenades.length - 1; i >= 0; i--) {
+      const g = this.grenades[i];
+      g.fuse -= dt;
+      g.vy -= 18 * dt;
+      g.x += g.vx * dt;
+      g.y += g.vy * dt;
+      g.z += g.vz * dt;
+      const gy = this.getTerrainHeight(g.x, g.z) + 0.18;
+      if (g.y < gy) {
+        g.y = gy;
+        g.vy = -g.vy * 0.42;
+        g.vx *= 0.65;
+        g.vz *= 0.65;
+      }
+      g.mesh.position.set(g.x, g.y, g.z);
+
+      if (g.fuse <= 0) {
+        this.matchGroup.remove(g.mesh);
+        this.grenades.splice(i, 1);
+        this.triggerExplosion(g.x, g.y + 0.4, g.z, 8.5, 150, g.ownerIsPlayer);
+      }
+    }
+  }
+
+  private triggerExplosion(
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    maxDmg: number,
+    fromPlayer: boolean,
+    hurtBots = true
+  ) {
+    const distToPlayer = Math.hypot(x - this.playerX, z - this.playerZ);
+    const pan = this.getSpatialAudioPan(x, z);
+    gameAudio.playExplosion(distToPlayer, pan);
+    if (distToPlayer > 1.2 && distToPlayer < 110) {
+      this.pushSoundIndicator(
+        `exp_${Math.round(x)}_${Math.round(z)}`,
+        'explosion',
+        x,
+        z,
+        1 - distToPlayer / 110,
+        1.1,
+        false
+      );
+    }
+
+    const sphere = new THREE.Mesh(
+      new THREE.SphereGeometry(1, 16, 12),
+      new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.88 })
+    );
+    sphere.position.set(x, y, z);
+    this.matchGroup.add(sphere);
+    this.explosions.push({ mesh: sphere, life: 0, maxLife: 0.48 });
+
+    // Damage bots (skip allies on player's own grenade)
+    if (hurtBots) {
+      for (const bot of this.bots) {
+        if (!bot.alive) continue;
+        if (fromPlayer && bot.isAlly) continue;
+        const d = Math.hypot(bot.x - x, bot.z - z);
+        if (d < radius) {
+          const dmg = Math.round(maxDmg * (1 - d / radius));
+          this.damageBot(bot, dmg, false, fromPlayer);
+          if (fromPlayer) this.spawnDamageNumber(bot.x, bot.y + 1.8, bot.z, dmg, false);
+        }
+      }
+    }
+
+    // Damage player
+    if (distToPlayer < radius && this.phase === 'combat') {
+      const dmg = Math.round(maxDmg * 0.7 * (1 - distToPlayer / radius));
+      this.damagePlayer(dmg, 'Explosão', false, false);
+    }
+  }
+
+  private spawnAirdrop() {
+    const x = this.zoneCurrentX + (this.matchRng() - 0.5) * this.zoneCurrentR * 0.65;
+    const z = this.zoneCurrentZ + (this.matchRng() - 0.5) * this.zoneCurrentR * 0.65;
+    const id = `drop_${this.airdrops.length}`;
+    if (this.airdrops.some((a) => a.id === id)) return;
+    const mesh = createAirdropModel();
+    mesh.position.set(x, 75, z);
+    this.matchGroup.add(mesh);
+    this.airdrops.push({
+      id,
+      x,
+      y: 75,
+      z,
+      landed: false,
+      looted: false,
+      mesh,
+    });
+    this.onlineBridge?.sendAirdropSpawn({ id, x, z });
+  }
+
+  public spawnLootChest(
+    x: number,
+    y: number,
+    z: number,
+    victimName?: string,
+    source: 'kill' | 'world' = 'kill',
+    isLegendary = false
+  ): ActiveLootChest {
+    const gy = this.getTerrainHeight(x, z, y);
+    const chestData = createLootChestModel(isLegendary);
+    chestData.group.position.set(x, gy, z);
+    chestData.group.rotation.y = this.matchRng() * Math.PI * 2;
+    this.matchGroup.add(chestData.group);
+
+    const goldReward = isLegendary ? 450 + Math.floor(this.matchRng() * 300) : 180 + Math.floor(this.matchRng() * 160);
+    const medReward = isLegendary ? 3 : 2;
+    const glooReward = isLegendary ? 4 : 2;
+    const ammoReward = isLegendary ? 90 : 45;
+
+    const chest: ActiveLootChest = {
+      id: `chest_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      x,
+      y: gy,
+      z,
+      data: chestData,
+      opened: false,
+      openProgress: 0,
+      source,
+      victimName,
+      isLegendary,
+      rewards: {
+        gold: goldReward,
+        medkits: medReward,
+        gloo: glooReward,
+        ammo: ammoReward,
+        weaponName: isLegendary ? 'AWM Franca-Atiradora' : undefined,
+      },
+    };
+
+    this.lootChests.push(chest);
+    return chest;
+  }
+
+  private spawnWorldSupplyChests() {
+    if (this.matchMode === 'gladiadores') return;
+    const chestLocs = [
+      { x: 35, z: -40, leg: true },
+      { x: -85, z: 60, leg: false },
+      { x: 120, z: -110, leg: false },
+      { x: -140, z: -90, leg: true },
+      { x: 70, z: 130, leg: false },
+      { x: -60, z: -160, leg: false },
+      { x: 150, z: 45, leg: true },
+      { x: -120, z: 140, leg: false },
+      { x: 10, z: 90, leg: false },
+      { x: -25, z: -80, leg: false },
+      { x: 95, z: -35, leg: true },
+      { x: -95, z: -30, leg: false },
+    ];
+
+    chestLocs.forEach((loc) => {
+      this.spawnLootChest(loc.x, 0, loc.z, undefined, 'world', loc.leg);
+    });
+  }
+
+  public openLootChest(chest: ActiveLootChest) {
+    if (chest.opened) return;
+    chest.opened = true;
+    gameAudio.playChestOpen();
+
+    this.gold += chest.rewards.gold;
+    this.medkits += chest.rewards.medkits;
+    this.glooWallsCount = Math.min(10, this.glooWallsCount + chest.rewards.gloo);
+    if (this.weapons[0]) this.weapons[0].reserveAmmo += chest.rewards.ammo;
+    if (this.weapons[1]) this.weapons[1].reserveAmmo += chest.rewards.ammo;
+
+    if (chest.rewards.weaponName) {
+      this.giveWeapon('awm', 15);
+    }
+
+    const rewardList = [
+      `+${chest.rewards.gold} OURO`,
+      `+${chest.rewards.medkits} KITS MÉDICOS`,
+      `+${chest.rewards.gloo} GLOO WALLS`,
+      `+${chest.rewards.ammo} MUNIÇÃO`,
+    ];
+    if (chest.rewards.weaponName) {
+      rewardList.unshift(`LENDÁRIO: ${chest.rewards.weaponName}`);
+    }
+
+    const title = chest.victimName
+      ? `BAÚ DE ${chest.victimName.toUpperCase()}`
+      : chest.isLegendary
+      ? 'BAÚ LENDÁRIO DE SUPRIMENTOS!'
+      : 'BAÚ DE SUPRIMENTOS!';
+
+    this.lastChestRewardBanner = {
+      id: chest.id,
+      title,
+      rewards: rewardList,
+    };
+    this.chestRewardBannerTimer = 3.8;
+    this.publishHud();
+  }
+
+  private updateLootChests(dt: number, elapsed: number) {
+    if (this.chestRewardBannerTimer > 0) {
+      this.chestRewardBannerTimer -= dt;
+      if (this.chestRewardBannerTimer <= 0) {
+        this.lastChestRewardBanner = null;
+        this.publishHud();
+      }
+    }
+
+    for (let idx = 0; idx < this.lootChests.length; idx++) {
+      const chest = this.lootChests[idx];
+      const model = chest.data;
+
+      model.floatingRings.rotation.y += dt * 1.6;
+      model.floatingRings.position.y = 1.05 + Math.sin(elapsed * 2.5 + idx) * 0.08;
+      model.glowCore.rotation.y += dt * 2.2;
+      model.glowCore.rotation.x += dt * 1.4;
+
+      const posAttr = model.sparkles.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      for (let i = 0; i < arr.length / 3; i++) {
+        arr[i * 3 + 1] += dt * 0.65;
+        if (arr[i * 3 + 1] > 2.6) {
+          arr[i * 3 + 1] = 0.35 + (i % 5) * 0.12;
+        }
+      }
+      posAttr.needsUpdate = true;
+
+      if (chest.opened) {
+        if (chest.openProgress < 1) {
+          chest.openProgress = Math.min(1, chest.openProgress + dt * 3.2);
+          model.lidGroup.rotation.x = -chest.openProgress * 1.85;
+        }
+        const beamMat = model.lightBeam.material as THREE.MeshBasicMaterial;
+        const haloMat = model.haloBeam.material as THREE.MeshBasicMaterial;
+        if (beamMat.opacity > 0) beamMat.opacity = Math.max(0, beamMat.opacity - dt * 0.28);
+        if (haloMat.opacity > 0) haloMat.opacity = Math.max(0, haloMat.opacity - dt * 0.18);
+        model.floatingRings.scale.setScalar(Math.max(0.1, 1 - chest.openProgress * 0.65));
+      } else {
+        const beamMat = model.lightBeam.material as THREE.MeshBasicMaterial;
+        beamMat.opacity = 0.38 + Math.sin(elapsed * 3.2 + idx) * 0.12;
+      }
+    }
+  }
+
+  private updateSafeZone(dt: number) {
+    if (this.matchMode === 'gladiadores' || this.matchMode === 'treinamento') {
+      return;
+    }
+    const phaseCfg = SAFE_ZONE_PHASES[Math.min(this.zonePhaseIdx, SAFE_ZONE_PHASES.length - 1)];
+    this.zoneTimer -= dt;
+
+    if (!this.zoneShrinking) {
+      if (this.zoneTimer <= 0) {
+        this.zoneShrinking = true;
+        this.zoneTimer = phaseCfg.shrink;
+        this.zoneStartX = this.zoneCurrentX;
+        this.zoneStartZ = this.zoneCurrentZ;
+        this.zoneStartR = this.zoneCurrentR;
+        gameAudio.playZoneAlarm();
+      }
+    } else {
+      const t = 1 - Math.max(0, this.zoneTimer) / phaseCfg.shrink;
+      this.zoneCurrentX = THREE.MathUtils.lerp(this.zoneStartX, this.zoneTargetX, t);
+      this.zoneCurrentZ = THREE.MathUtils.lerp(this.zoneStartZ, this.zoneTargetZ, t);
+      this.zoneCurrentR = THREE.MathUtils.lerp(this.zoneStartR, this.zoneTargetR, t);
+
+      if (this.zoneTimer <= 0) {
+        this.zoneShrinking = false;
+        if (this.zonePhaseIdx < SAFE_ZONE_PHASES.length - 1) {
+          this.zonePhaseIdx++;
+          const nextCfg = SAFE_ZONE_PHASES[this.zonePhaseIdx];
+          this.zoneTimer = nextCfg.wait;
+          this.zoneTargetX = this.zoneCurrentX + (this.matchRng() - 0.5) * (this.zoneCurrentR * 0.45);
+          this.zoneTargetZ = this.zoneCurrentZ + (this.matchRng() - 0.5) * (this.zoneCurrentR * 0.45);
+          this.zoneTargetR = nextCfg.targetRadius;
+        } else {
+          this.zoneTimer = 30;
+        }
+      }
+    }
+
+    if (this.safeZoneMesh) {
+      this.safeZoneMesh.position.x = this.zoneCurrentX;
+      this.safeZoneMesh.position.z = this.zoneCurrentZ;
+      this.safeZoneMesh.scale.set(this.zoneCurrentR, 1, this.zoneCurrentR);
+    }
+
+    // Gas damage to player
+    if (this.phase === 'combat') {
+      const dist = Math.hypot(this.playerX - this.zoneCurrentX, this.playerZ - this.zoneCurrentZ);
+      if (dist > this.zoneCurrentR) {
+        this.gasTickTimer += dt;
+        if (this.gasTickTimer >= 1.0) {
+          this.gasTickTimer = 0;
+          this.damagePlayer(phaseCfg.damagePerSec, 'Zona Segura', false, true);
+        }
+      }
+    }
+  }
+
+  private spawnTracer(start: THREE.Vector3, end: THREE.Vector3, colorHex: number) {
+    const dist = start.distanceTo(end);
+    if (dist < 0.3) return;
+    const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.9 });
+    const mesh = new THREE.Mesh(this.tracerGeo, mat);
+    mesh.position.copy(start).lerp(end, 0.5);
+    mesh.scale.set(1, 1, dist);
+    mesh.lookAt(end);
+    this.matchGroup.add(mesh);
+    this.tracers.push({ mesh, life: 0, maxLife: 0.08 });
+  }
+
+  private updateFX(dt: number) {
+    for (let i = this.tracers.length - 1; i >= 0; i--) {
+      const t = this.tracers[i];
+      t.life += dt;
+      if (t.life >= t.maxLife) {
+        this.matchGroup.remove(t.mesh);
+        (t.mesh.material as THREE.Material).dispose();
+        this.tracers.splice(i, 1);
+      } else {
+        (t.mesh.material as THREE.MeshBasicMaterial).opacity = 1 - t.life / t.maxLife;
+      }
+    }
+
+    for (let i = this.explosions.length - 1; i >= 0; i--) {
+      const e = this.explosions[i];
+      e.life += dt;
+      const p = e.life / e.maxLife;
+      if (p >= 1) {
+        this.matchGroup.remove(e.mesh);
+        e.mesh.geometry.dispose();
+        (e.mesh.material as THREE.Material).dispose();
+        this.explosions.splice(i, 1);
+      } else {
+        const sc = 1 + p * 7.5;
+        e.mesh.scale.setScalar(sc);
+        (e.mesh.material as THREE.MeshBasicMaterial).opacity = 0.88 * (1 - p);
+      }
+    }
+
+    // Thick smoke trail behind the damaged Battle Bus / Plane
+    if (this.planeSmoking && this.planeModel && this.planeModel.group.visible) {
+      this.planeSmokeTimer -= dt;
+      if (this.planeSmokeTimer <= 0) {
+        this.planeSmokeTimer = 0.065;
+        const pPos = this.planeModel.group.position;
+        const puff = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(1.8 + Math.random() * 1.4, 0),
+          new THREE.MeshBasicMaterial({
+            color: Math.random() > 0.25 ? 0x374151 : 0xf97316,
+            transparent: true,
+            opacity: 0.78,
+          })
+        );
+        puff.position.set(
+          pPos.x - Math.sin(this.planeYaw) * 8 + (Math.random() - 0.5) * 3,
+          pPos.y + 1.5 + (Math.random() - 0.5) * 1.6,
+          pPos.z - Math.cos(this.planeYaw) * 8 + (Math.random() - 0.5) * 3
+        );
+        this.matchGroup.add(puff);
+        this.smokeParticles.push({
+          mesh: puff,
+          vx: (Math.random() - 0.5) * 2.5,
+          vy: 4.5 + Math.random() * 3.0,
+          vz: (Math.random() - 0.5) * 2.5,
+          life: 0,
+          maxLife: 2.2,
+        });
+      }
+    }
+
+    for (let i = this.smokeParticles.length - 1; i >= 0; i--) {
+      const sp = this.smokeParticles[i];
+      sp.life += dt;
+      const p = sp.life / sp.maxLife;
+      if (p >= 1) {
+        this.matchGroup.remove(sp.mesh);
+        sp.mesh.geometry.dispose();
+        (sp.mesh.material as THREE.Material).dispose();
+        this.smokeParticles.splice(i, 1);
+      } else {
+        sp.mesh.position.x += sp.vx * dt;
+        sp.mesh.position.y += sp.vy * dt;
+        sp.mesh.position.z += sp.vz * dt;
+        sp.mesh.scale.setScalar(1 + p * 3.2);
+        (sp.mesh.material as THREE.MeshBasicMaterial).opacity = 0.78 * (1 - p);
+      }
+    }
+
+    for (let i = this.skillVfxMeshes.length - 1; i >= 0; i--) {
+      const fx = this.skillVfxMeshes[i];
+      fx.life += dt;
+      const p = fx.life / fx.maxLife;
+      if (p >= 1) {
+        this.matchGroup.remove(fx.mesh);
+        this.skillVfxMeshes.splice(i, 1);
+      } else if (fx.mesh instanceof THREE.Mesh) {
+        const mat = fx.mesh.material as THREE.MeshBasicMaterial;
+        mat.opacity = 0.92 * (1 - p * 0.85);
+      }
+    }
+  }
+
+  private spawnDamageNumber(wx: number, wy: number, wz: number, amount: number, isHeadshot: boolean) {
+    _projVec.set(wx, wy, wz).project(this.camera);
+    if (_projVec.z > 1) return;
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    const sx = ((_projVec.x + 1) / 2) * w;
+    const sy = (-(_projVec.y - 1) / 2) * h;
+
+    this.callbacks.onFloatingDamage({
+      id: `dmg_${Date.now()}_${Math.random()}`,
+      x: sx,
+      y: sy,
+      amount,
+      isHeadshot,
+    });
+  }
+
+  private emitCapaBanner() {
+    if (this.matchDuration - this.lastCapaBannerTime < 0.45) return;
+    this.lastCapaBannerTime = this.matchDuration;
+    this.callbacks.onKillBanner?.({
+      id: `capa_${Date.now()}_${Math.random()}`,
+      kind: 'capa',
+      title: 'CAPA!',
+      subtitle: 'TIRO NA CABEÇA',
+      streak: 0,
+      isHeadshot: true,
+    });
+  }
+
+  private registerPlayerKill(victimName: string, weaponName: string, isHeadshot: boolean) {
+    this.gold += 80;
+    if (this.matchDuration - this.lastKillTime <= 25) {
+      this.killStreak += 1;
+    } else {
+      this.killStreak = 1;
+    }
+    this.lastKillTime = this.matchDuration;
+    this.lastCapaBannerTime = this.matchDuration;
+
+    const isFirstBlood = !this.firstBloodClaimed;
+    this.firstBloodClaimed = true;
+
+    let streakTitle: string;
+    if (this.killStreak === 2) {
+      streakTitle = 'DOUBLE KILL!';
+    } else if (this.killStreak === 3) {
+      streakTitle = 'TRIPLE KILL!';
+    } else if (this.killStreak === 4) {
+      streakTitle = 'QUADRA KILL!';
+    } else if (this.killStreak === 5) {
+      streakTitle = 'PENTA KILL!';
+    } else if (this.killStreak === 6) {
+      streakTitle = 'HEXA KILL!';
+    } else if (this.killStreak === 7) {
+      streakTitle = 'ULTRA KILL!';
+    } else if (this.killStreak >= 8) {
+      streakTitle = `MONSTER KILL! ${this.killStreak}x`;
+    } else if (isFirstBlood) {
+      streakTitle = 'FIRST BLOOD!';
+    } else if (this.kills === 3) {
+      streakTitle = 'KILLING SPREE!';
+    } else if (this.kills === 4) {
+      streakTitle = 'RAMPAGE!';
+    } else if (this.kills === 5) {
+      streakTitle = 'DOMINATING!';
+    } else if (this.kills === 6) {
+      streakTitle = 'UNSTOPPABLE!';
+    } else if (this.kills === 7) {
+      streakTitle = 'GODLIKE!';
+    } else if (this.kills >= 8 && this.kills % 2 === 0) {
+      streakTitle = 'LEGENDARY!';
+    } else if (isHeadshot) {
+      streakTitle = 'HEADSHOT!';
+    } else {
+      streakTitle = 'KILL!';
+    }
+
+    gameAudio.playKillStreak(this.killStreak, isHeadshot, {
+      isFirstBlood,
+      totalKills: this.kills,
+    });
+    if (isHeadshot) {
+      gameAudio.playCapa();
+    }
+
+    this.callbacks.onKillBanner?.({
+      id: `kill_${Date.now()}_${Math.random()}`,
+      kind: 'kill',
+      title: streakTitle,
+      subtitle: isHeadshot ? `CAPA! · ${victimName} [${weaponName}]` : `${victimName} [${weaponName}]`,
+      streak: this.killStreak,
+      isHeadshot,
+    });
+  }
+
+  private pushKillFeed(entry: Omit<KillFeedEntry, 'id' | 'timestamp'>) {
+    this.killFeed = [
+      { ...entry, id: `kf_${Date.now()}_${Math.random()}`, timestamp: this.matchDuration },
+      ...this.killFeed,
+    ].slice(0, 5);
+  }
+
+  private setBotDownedState(bot: BotActor, downed: boolean) {
+    bot.isDowned = downed;
+    if (downed) {
+      bot.isCrouching = false;
+      bot.netIsAiming = false;
+      bot.hitboxMesh.scale.set(1.3, 0.55, 1.3);
+      bot.hitboxMesh.position.y = 0.42;
+    } else {
+      bot.hitboxMesh.scale.set(1, 1, 1);
+      bot.hitboxMesh.position.y = 0.92;
+    }
+  }
+
+  private eliminateFinalDownedBotsIfNoStanding() {
+    if (this.matchMode === 'treinamento' || this.matchMode === 'gladiadores') return;
+    const anyStandingEnemyBot = this.bots.some((b) => b.alive && !b.isAlly && !b.isDowned);
+    const anyEnemyHuman = Array.from(this.remotePlayers.values()).some((r) => r.alive && !r.isAlly);
+    if (anyStandingEnemyBot || anyEnemyHuman) return;
+    for (const b of this.bots) {
+      if (b.alive && !b.isAlly && b.isDowned) {
+        b.alive = false;
+        b.hp = 0;
+        this.setBotDownedState(b, false);
+        b.rig.root.visible = false;
+        this.pushKillFeed({
+          killer: this.localPlayerName,
+          victim: b.name,
+          weapon: 'Eliminado',
+          isHeadshot: false,
+          isPlayerKiller: true,
+          isPlayerVictim: false,
+        });
+      }
+    }
+  }
+
+  private findNearbyDownedEnemyBot(): BotActor | null {
+    if (this.phase !== 'combat' || this.isDowned || this.activeVehicle || this.finisherTimer > 0) {
+      return null;
+    }
+    let best: BotActor | null = null;
+    let bestDist = 3.45;
+    for (const b of this.bots) {
+      if (!b.alive || b.isAlly || !b.isDowned) continue;
+      const d = Math.hypot(b.x - this.playerX, b.z - this.playerZ);
+      if (d < bestDist) {
+        bestDist = d;
+        best = b;
+      }
+    }
+    return best;
+  }
+
+  private spawnKatanaSlashArc(
+    x: number,
+    y: number,
+    z: number,
+    yaw: number,
+    tiltZ: number,
+    colorHex = 0x38bdf8
+  ) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+    });
+    const arc = new THREE.Mesh(new THREE.RingGeometry(0.18, 0.28, 18, 1, -0.4, Math.PI * 1.15), mat);
+    arc.position.set(x, y, z);
+    arc.rotation.set(Math.PI * 0.48, yaw, tiltZ);
+    this.matchGroup.add(arc);
+    this.explosions.push({ mesh: arc, life: 0, maxLife: 0.16 });
+  }
+
+  private startFinisher(bot: BotActor) {
+    if (this.phase !== 'combat' || this.isDowned || this.activeVehicle || this.finisherTimer > 0) return;
+    if (!bot.alive || bot.isAlly || !bot.isDowned) return;
+
+    const wId = this.getActiveWeapon().id;
+    this.finisherWeaponId = wId;
+    this.finisherDuration =
+      wId === 'katana' ? 1.55 : wId === 'awm' ? 1.6 : wId === 'm1887' ? 1.45 : 1.38;
+    this.finisherTimer = this.finisherDuration;
+    this.finisherTargetBotId = bot.id;
+    this.finisherTargetName = bot.name;
+    this.finisherPulse = 1.0;
+    this.finisherImpactDone = false;
+    this.finisherStageMask = 0;
+    this.finisherCamSnap = true;
+
+    this.isReloading = false;
+    this.isHealing = false;
+    this.isAiming = false;
+    this.isCrouching = false;
+    this.isProne = false;
+    this.mouseDownLeft = false;
+    this.mouseDownRight = false;
+    this.activeEmoteId = null;
+
+    const dx = bot.x - this.playerX;
+    const dz = bot.z - this.playerZ;
+    const dist = Math.hypot(dx, dz) || 1;
+    const nx = dx / dist;
+    const nz = dz / dist;
+    // Only step closer if > 1.25m away — never push/repel the player backward if already close!
+    if (dist > 1.25) {
+      const res = this.resolveCollisions(bot.x - nx * 0.95, bot.z - nz * 0.95, 0.45, this.playerY);
+      this.playerX = res.x;
+      this.playerZ = res.z;
+      this.playerY = this.getTerrainHeight(this.playerX, this.playerZ, this.playerY);
+    }
+    const faceYaw = Math.atan2(bot.x - this.playerX, bot.z - this.playerZ);
+    this.playerYaw = faceYaw;
+    this.camYaw = faceYaw;
+
+    const bxRes = this.resolveCollisions(
+      this.playerX + Math.sin(faceYaw) * 0.92,
+      this.playerZ + Math.cos(faceYaw) * 0.92,
+      0.4,
+      bot.y
+    );
+    bot.x = bxRes.x;
+    bot.z = bxRes.z;
+    bot.y = this.getTerrainHeight(bot.x, bot.z, bot.y);
+    bot.yaw = faceYaw;
+
+    gameAudio.playFinisherStart();
+    this.publishHud();
+  }
+
+  private findNearbyPrompt(): LootPromptInfo | null {
+    if (this.phase !== 'combat' || this.isDowned || this.finisherTimer > 0) return null;
+    if (this.activeVehicle) {
+      const kind = this.activeVehicle.kind ?? 'jeep';
+      return {
+        id: 'exit_veh',
+        label:
+          kind === 'surfboard'
+            ? 'Sair da Prancha [F]'
+            : kind === 'motorcycle'
+            ? 'Sair da Moto [F]'
+            : kind === 'supercar'
+            ? 'Sair do Supercarro [F]'
+            : 'Sair do Jipe [F]',
+        category: 'vehicle',
+      };
+    }
+    const downedAlly = this.bots.find(
+      (b) => b.alive && b.isAlly && b.isDowned && Math.hypot(b.x - this.playerX, b.z - this.playerZ) < 3.1
+    );
+    if (downedAlly) {
+      return { id: downedAlly.id, label: `Reanimar ${downedAlly.name} [F]`, category: 'medkit' };
+    }
+    const downedEnemy = this.findNearbyDownedEnemyBot();
+    if (downedEnemy) {
+      const wName = WEAPONS[this.getActiveWeapon().id].name;
+      return {
+        id: downedEnemy.id,
+        label: `FINALIZAR ${downedEnemy.name} (${wName}) [F]`,
+        category: 'finisher',
+      };
+    }
+    const nearbyVm = this.findNearbyVending();
+    if (nearbyVm) {
+      return { id: nearbyVm.id, label: `Abrir ${nearbyVm.name} (Novo Futuro) [F]`, category: 'vending' };
+    }
+    for (const drop of this.airdrops) {
+      if (drop.landed && !drop.looted && Math.hypot(drop.x - this.playerX, drop.z - this.playerZ) < 3.4) {
+        return { id: drop.id, label: 'Abrir Airdrop [F]', category: 'airdrop' };
+      }
+    }
+    for (const chest of this.lootChests) {
+      if (!chest.opened && Math.hypot(chest.x - this.playerX, chest.z - this.playerZ) < 3.2) {
+        return {
+          id: chest.id,
+          label: chest.victimName
+            ? `Abrir Baú de ${chest.victimName} [F]`
+            : chest.isLegendary
+            ? 'Abrir Baú Lendário [F]'
+            : 'Abrir Baú de Suprimentos [F]',
+          category: 'chest',
+        };
+      }
+    }
+    const nearbyVeh = this.findNearbyVehicle();
+    if (nearbyVeh) {
+      const vKind = nearbyVeh.kind ?? 'jeep';
+      const vLabel =
+        vKind === 'surfboard'
+          ? 'Subir na Prancha [F]'
+          : vKind === 'motorcycle'
+          ? nearbyVeh.seats[0] === null
+            ? 'Subir na Moto [F]'
+            : 'Entrar Garupa [E]'
+          : vKind === 'supercar'
+          ? nearbyVeh.seats[0] === null
+            ? 'Dirigir Supercarro [F]'
+            : 'Entrar Supercarro [E]'
+          : nearbyVeh.seats[0] === null
+          ? 'Dirigir Jipe [F]'
+          : 'Entrar Passageiro [E]';
+      return {
+        id: nearbyVeh.id,
+        label: vLabel,
+        category: 'vehicle',
+      };
+    }
+    if (this.world) {
+      for (const loot of this.world.loots) {
+        if (!loot.collected && Math.hypot(loot.x - this.playerX, loot.z - this.playerZ) < 2.6) {
+          return { id: loot.id, label: `Pegar ${loot.label} [F]`, category: loot.category, level: loot.level };
+        }
+      }
+    }
+    return null;
+  }
+
+  private finishMatch(booyah: boolean) {
+    if (this.phase === 'ended') return;
+    gameAudio.setBattleBusMusic(false, true);
+    if (this.activeVehicle) {
+      this.exitVehicle();
+    }
+    this.phase = 'ended';
+    this.isDowned = false;
+    this.isVendingOpen = false;
+    this.finisherTimer = 0;
+    this.finisherPulse = 0;
+    this.finisherTargetBotId = null;
+    this.finisherWeaponId = null;
+    this.finisherTargetName = null;
+    this.isStreetView = false;
+    this.isAiming = false;
+    this.mouseDownLeft = false;
+    this.mouseDownRight = false;
+    if (this.playerRig) {
+      this.playerRig.root.visible = true;
+    }
+    this.camera.fov = 62;
+    this.camera.updateProjectionMatrix();
+    this.releasePointerLock();
+    this.unlockGameKeys();
+    const aliveBots = this.bots.filter((b) => b.alive).length;
+    const aliveEnemyRemoteHumans = Array.from(this.remotePlayers.values()).filter(
+      (r) => r.alive && !r.isAlly
+    ).length;
+    const placement = booyah ? 1 : aliveBots + aliveEnemyRemoteHumans + 1;
+
+    this.onlineBridge?.sendMatchEnded();
+
+    if (booyah) {
+      gameAudio.playBooyah();
+    }
+
+    const goldEarned = Math.min(
+      900,
+      (booyah ? 123 : Math.max(18, Math.round(90 * (1 - placement / Math.max(2, this.totalCombatants))))) +
+        this.kills * 24 +
+        Math.floor(this.damageDealt / 35) +
+        this.cakeGoldBonus
+    );
+
+    this.publishHud();
+    this.callbacks.onMatchEnd({
+      booyah,
+      placement,
+      totalCombatants: this.totalCombatants,
+      kills: this.kills,
+      headshots: this.headshots,
+      damageDealt: this.damageDealt,
+      survivalTime: this.matchDuration,
+      accuracy: this.shotsFired > 0 ? Math.round((this.shotsHit / this.shotsFired) * 100) : 0,
+      killerName: this.killerName,
+      characterName: this.localPlayerName,
+      mapId: this.mapId,
+      matchMode: this.matchMode,
+      teamSize: this.teamSize,
+      goldEarned,
+    });
+  }
+
+  private publishHud() {
+    const aliveEnemyBots = this.bots.filter((b) => b.alive && !b.isAlly).length;
+    const aliveAllyBots = this.bots.filter((b) => b.alive && b.isAlly).length;
+    const aliveRemoteHumans = Array.from(this.remotePlayers.values()).filter((r) => r.alive).length;
+    const aliveCount = aliveEnemyBots + aliveAllyBots + aliveRemoteHumans + (this.hp > 0 ? 1 : 0);
+    const activeSpec = this.getActiveWeaponSpec();
+    const gy = this.getTerrainHeight(this.playerX, this.playerZ);
+    const outsideZone =
+      this.matchMode !== 'gladiadores' &&
+      this.matchMode !== 'treinamento' &&
+      Math.hypot(this.playerX - this.zoneCurrentX, this.playerZ - this.zoneCurrentZ) > this.zoneCurrentR;
+
+    const blips: MinimapBlip[] = [...this.minimapBlips];
+    this.airdrops.forEach((d) => {
+      if (!d.looted) blips.push({ x: d.x, z: d.z, type: 'airdrop', age: 0 });
+    });
+    this.lootChests.forEach((c) => {
+      if (!c.opened) blips.push({ x: c.x, z: c.z, type: 'chest', age: 0 });
+    });
+    if (this.world) {
+      this.world.vehicles.forEach((v) => {
+        if (v.hp > 0 && v !== this.activeVehicle) blips.push({ x: v.x, z: v.z, type: 'vehicle', age: 0 });
+      });
+      this.world.vendingMachines.forEach((vm) => {
+        blips.push({ x: vm.x, z: vm.z, type: 'vending', age: 0 });
+      });
+    }
+    const squadMembers: SquadMemberHud[] = [];
+    const hasHumanAllies = Array.from(this.remotePlayers.values()).some((rp) => rp.isAlly);
+    if (this.teamSize !== 'solo' || hasHumanAllies) {
+      squadMembers.push({
+        id: 'local',
+        name: this.localPlayerName,
+        hp: Math.ceil(this.hp),
+        maxHp: this.maxHp,
+        alive: this.hp > 0,
+        kills: this.kills,
+        isLocal: true,
+      });
+      this.remotePlayers.forEach((rp) => {
+        if (rp.isAlly) {
+          squadMembers.push({
+            id: rp.uid,
+            name: rp.name,
+            hp: Math.max(0, Math.ceil(rp.hp)),
+            maxHp: rp.maxHp,
+            alive: rp.alive,
+            kills: 0,
+          });
+          if (rp.alive && rp.phase !== 'plane') {
+            blips.push({ x: rp.x, z: rp.z, type: 'ally', age: 0 });
+          }
+        }
+      });
+    }
+
+    const snapshot: HudSnapshot = {
+      phase: this.phase,
+      hp: Math.ceil(this.hp),
+      maxHp: this.maxHp,
+      ep: Math.floor(this.ep),
+      maxEp: this.maxEp,
+      vestLevel: this.vestLv,
+      vestDurability: Math.ceil(this.vestDur),
+      helmetLevel: this.helmetLv,
+      helmetDurability: Math.ceil(this.helmetDur),
+      backpackLevel: this.backpackLv,
+      medkits: this.medkits,
+      glooWalls: this.glooWallsCount,
+      grenades: this.grenadesCount,
+      aliveCount,
+      totalCombatants: this.totalCombatants,
+      kills: this.kills,
+      headshots: this.headshots,
+      damageDealt: this.damageDealt,
+      shotsFired: this.shotsFired,
+      shotsHit: this.shotsHit,
+      activeSlot: this.activeSlot,
+      weapons: [
+        this.weapons[0] ? { ...this.weapons[0] } : null,
+        this.weapons[1] ? { ...this.weapons[1] } : null,
+        { ...this.weapons[2] },
+      ],
+      isReloading: this.isReloading,
+      reloadProgress: this.isReloading ? 1 - this.reloadTimer / this.reloadTotal : 0,
+      isHealing: this.isHealing,
+      healProgress: this.isHealing ? 1 - this.healTimer / 2.1 : 0,
+      isAiming: this.isAiming,
+      isSniperScope: this.isAiming && activeSpec.id === 'awm',
+      isCrouching: this.isCrouching,
+      isProne: this.isProne,
+      isSprinting: this.isTouchSprinting,
+      isInVehicle: Boolean(this.activeVehicle),
+      vehicleKind: this.activeVehicle ? this.activeVehicle.kind ?? 'jeep' : null,
+      vehicleSpeed: this.activeVehicle ? Math.abs(Math.round(this.activeVehicle.speed * 4.5)) : 0,
+      vehicleSeatIndex: this.activeVehicleSeatIndex,
+      vehicleOccupants: this.activeVehicle ? this.activeVehicle.seats.filter(Boolean).length : 0,
+      vehicleMaxSeats:
+        this.activeVehicle?.kind === 'surfboard' ? 1 : this.activeVehicle?.kind === 'motorcycle' ? 2 : 4,
+      vehicleWheelie: Boolean(this.activeVehicle?.kind === 'motorcycle' && (this.activeVehicle.wheeliePitch ?? 0) > 0.14),
+      vehicleWheelieAngle:
+        this.activeVehicle?.kind === 'motorcycle'
+          ? Math.round(((this.activeVehicle.wheeliePitch ?? 0) * 180) / Math.PI)
+          : 0,
+      nearbyVehiclePrompt:
+        !this.activeVehicle && this.phase === 'combat'
+          ? (() => {
+              const nv = this.findNearbyVehicle();
+              if (!nv) return null;
+              const vMax = nv.kind === 'surfboard' ? 1 : nv.kind === 'motorcycle' ? 2 : 4;
+              const occupants = nv.seats.slice(0, vMax).filter(Boolean).length;
+              return {
+                vehicleId: nv.id,
+                kind: nv.kind ?? 'jeep',
+                canDrive: nv.seats[0] === null,
+                canPassenger: vMax > 1 && nv.seats.slice(1, vMax).some((s) => s === null),
+                occupants,
+                maxSeats: vMax,
+                full: occupants >= vMax,
+              };
+            })()
+          : null,
+      vehicleToast: this.vehicleToast,
+      altitude: Math.max(0, Math.round(this.playerY - gy)),
+      skillActive: this.skillActive,
+      skillCooldownLeft: Math.ceil(this.skillCooldownLeft),
+      skillMaxCooldown: (CHARACTERS[this.lobbyCharacterId] || CHARACTERS.kael).skillCooldown,
+      playerX: this.playerX,
+      playerZ: this.playerZ,
+      playerYaw: this.camYaw,
+      planeX: this.planeModel ? this.planeModel.group.position.x : 0,
+      planeZ: this.planeModel ? this.planeModel.group.position.z : 0,
+      planeYaw: this.planeYaw,
+      canJumpFromPlane:
+        this.phase === 'plane' &&
+        this.planeCountdown <= 0 &&
+        this.kuramaPhase !== 'cutscene' &&
+        this.planeProgress >= 0.08 &&
+        this.planeProgress < 0.92,
+      nearbyPrompt: this.findNearbyPrompt(),
+      safeZone: {
+        phase: this.zonePhaseIdx + 1,
+        currentX: this.zoneCurrentX,
+        currentZ: this.zoneCurrentZ,
+        currentRadius: this.zoneCurrentR,
+        targetX: this.zoneTargetX,
+        targetZ: this.zoneTargetZ,
+        targetRadius: this.zoneTargetR,
+        timeRemaining: Math.max(0, Math.ceil(this.zoneTimer)),
+        isShrinking: this.zoneShrinking,
+        outsideZone,
+      },
+      killFeed: this.killFeed,
+      minimapBlips: blips,
+      soundIndicators:
+        this.phase === 'combat' && this.settings.soundVisualizer !== false
+          ? this.buildHudSoundIndicators()
+          : [],
+      pointerLocked: this.pointerLocked,
+      crosshairSpread:
+        (this.isAiming ? 4 : 12) +
+        (this.playerSpeed > 4 ? 8 : 0) +
+        this.recoilAmount * 14 -
+        (this.isProne ? 6 : this.isCrouching ? 4 : 0),
+      damageFlash: this.damageFlash,
+      outsideGasFlash: outsideZone && this.phase === 'combat' ? 1 : 0,
+      hitMarker: {
+        active: this.hitMarkerState.active,
+        isHeadshot: this.hitMarkerState.isHeadshot,
+        isKill: this.hitMarkerState.isKill,
+        key: this.hitMarkerState.key,
+      },
+      matchDuration: this.matchDuration,
+      placement: aliveCount,
+      killerName: this.killerName,
+      mapId: this.mapId,
+      matchMode: this.matchMode,
+      teamSize: this.teamSize,
+      squadMembers,
+      gladiatorsRound:
+        this.matchMode === 'gladiadores'
+          ? {
+              round: this.gladRound,
+              maxRounds: this.gladMaxRounds,
+              playerWins: this.gladPlayerWins,
+              enemyWins: this.gladEnemyWins,
+              roundCountdown: Math.ceil(this.gladRoundCountdown),
+              roundBanner: this.gladRoundBanner,
+            }
+          : undefined,
+      isStreetView: this.isStreetView,
+      gold: this.gold,
+      planeCountdown: Math.ceil(this.planeCountdown),
+      inPlaneCount:
+        this.bots.filter((b) => b.alive && b.inPlane).length +
+        (this.phase === 'plane' ? 1 : 0) +
+        Array.from(this.remotePlayers.values()).filter((r) => r.alive && r.phase === 'plane').length,
+      cakesAvailable: this.phase === 'plane' ? this.playerCakesAvailable : 0,
+      cakesOpened: this.playerCakesOpened,
+      cakeNotifications: this.phase === 'plane' ? this.planeCakeNotifications : [],
+      cakeRewardBanner: this.lastCakeRewardBanner
+        ? { id: this.lastCakeRewardBanner.id, rewards: this.lastCakeRewardBanner.rewards }
+        : null,
+      chestRewardBanner: this.lastChestRewardBanner
+        ? {
+            id: this.lastChestRewardBanner.id,
+            title: this.lastChestRewardBanner.title,
+            rewards: this.lastChestRewardBanner.rewards,
+          }
+        : null,
+      busMusicPlaying: this.phase === 'plane',
+      isDowned: this.isDowned,
+      downedHp: Math.ceil(this.downedHp),
+      downedMaxHp: this.downedMaxHp,
+      reviveProgress: this.reviveProgress,
+      squadHelpRequested: this.squadHelpRequested,
+      squadHelpStatus: this.squadHelpStatus,
+      chancesLeft: this.chancesLeft,
+      maxChances: this.maxChances,
+      novoFuturoCount: this.novoFuturoCount,
+      isVendingOpen: this.isVendingOpen,
+      vendingItems: this.isVendingOpen ? this.buildVendingItems() : [],
+      finisherPulse: this.finisherPulse,
+      isExecutingFinisher: this.finisherTimer > 0,
+      finisherWeaponId: this.finisherWeaponId,
+      finisherTargetName: this.finisherTargetName,
+      hasJetpack: this.hasJetpack,
+      jetpackFuel: Math.round(this.jetpackFuel),
+      jetpackActive: this.jetpackActive,
+      isSwimming: this.isSwimming,
+      kuramaCutsceneActive: this.kuramaPhase === 'cutscene',
+      kuramaAttackActive: this.kuramaPhase === 'attack',
+      planeSmoking: this.planeSmoking,
+      skillCutsceneActive: this.skillCutsceneTimer > 0,
+      skillCutsceneTitle: this.skillCutsceneChar ? CHARACTERS[this.skillCutsceneChar].skillName : undefined,
+    };
+
+    this.callbacks.onHudUpdate(snapshot);
+  }
+
+  public captureFrameDataUrl(): string | null {
+    if (this.disposed) return null;
+    try {
+      this.renderer.render(this.scene, this.camera);
+      return this.renderer.domElement.toDataURL('image/png');
+    } catch {
+      return null;
+    }
+  }
+
+  private getSpatialAudioPan(worldX: number, worldZ: number): number {
+    const dx = worldX - this.playerX;
+    const dz = worldZ - this.playerZ;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.25) return 0;
+    const rightDist = dx * -Math.cos(this.camYaw) + dz * Math.sin(this.camYaw);
+    return THREE.MathUtils.clamp(rightDist / dist, -1, 1);
+  }
+
+  private getFootstepSurface(x: number, y: number, z: number): FootstepSurface {
+    if (this.phase === 'plane') return 'metal';
+    if (this.isSwimming || (this.getWaterLevel() > -500 && y < this.getWaterLevel() + 0.08)) return 'water';
+    if (this.matchMode === 'gladiadores' || this.matchMode === 'treinamento') return 'concrete';
+    if (this.mapId === 'bermuda2') {
+      const gridY = bermuda2GridHeightAt(x, z);
+      if (y > gridY + 0.55) return y > gridY + 3.2 ? 'wood' : 'concrete';
+      if (y < -25.4) return 'sand';
+      return 'grass';
+    }
+    if (this.world) {
+      for (const box of this.world.colliders) {
+        if (
+          x >= box.minX - 0.15 &&
+          x <= box.maxX + 0.15 &&
+          z >= box.minZ - 0.15 &&
+          z <= box.maxZ + 0.15 &&
+          Math.abs(y - box.maxY) < 0.35
+        ) {
+          return box.maxY > 2.8 ? 'wood' : 'concrete';
+        }
+      }
+    }
+    if (y < 0.6) return 'sand';
+    return 'grass';
+  }
+
+  private pushSoundIndicator(
+    id: string,
+    type: 'footstep' | 'gunshot' | 'explosion',
+    worldX: number,
+    worldZ: number,
+    intensity: number,
+    maxAge: number,
+    isAlly = false
+  ) {
+    if (this.phase !== 'combat') return;
+    const clampedIntensity = THREE.MathUtils.clamp(intensity, 0.18, 1);
+    const existing = this.soundIndicators.find((s) => s.id === id && s.type === type);
+    if (existing) {
+      existing.worldX = worldX;
+      existing.worldZ = worldZ;
+      existing.age = 0;
+      existing.maxAge = maxAge;
+      existing.intensity = Math.max(existing.intensity * 0.6, clampedIntensity);
+      existing.isAlly = isAlly;
+      return;
+    }
+    this.soundIndicators.push({
+      id,
+      type,
+      worldX,
+      worldZ,
+      age: 0,
+      maxAge,
+      intensity: clampedIntensity,
+      isAlly,
+    });
+    if (this.soundIndicators.length > 14) {
+      this.soundIndicators.sort((a, b) => b.intensity - a.intensity);
+      this.soundIndicators.length = 14;
+    }
+  }
+
+  private buildHudSoundIndicators(): HudSoundIndicator[] {
+    if (this.soundIndicators.length === 0) return [];
+    const sinY = Math.sin(this.camYaw);
+    const cosY = Math.cos(this.camYaw);
+    const out: HudSoundIndicator[] = [];
+    for (const s of this.soundIndicators) {
+      const dx = s.worldX - this.playerX;
+      const dz = s.worldZ - this.playerZ;
+      const distance = Math.hypot(dx, dz);
+      if (distance < 0.4) continue;
+      const forwardDist = dx * sinY + dz * cosY;
+      const rightDist = dx * -cosY + dz * sinY;
+      const angleDeg = (Math.atan2(rightDist, forwardDist) * 180) / Math.PI;
+      const fade = 1 - (s.age / s.maxAge) * 0.72;
+      out.push({
+        id: s.id,
+        type: s.type,
+        angleDeg,
+        intensity: THREE.MathUtils.clamp(s.intensity * fade, 0.12, 1),
+        distance: Math.round(distance),
+        isAlly: s.isAlly,
+      });
+    }
+    return out;
+  }
+
+  private setupBermudaWeather(isBermuda: boolean) {
+    if (!isBermuda) {
+      if (this.rainParticles) {
+        this.matchGroup.remove(this.rainParticles);
+        this.rainParticles = null;
+        this.rainPositions = null;
+      }
+      if (this.puddlesGroup) {
+        this.matchGroup.remove(this.puddlesGroup);
+        this.puddlesGroup = null;
+      }
+      return;
+    }
+
+    // Tactical Morning Fog & Stormy Dawn Sky (kept clear enough so the island stays visible from the plane and mobile GPUs)
+    const isMobileWeather = this.settings.showTouchControls;
+    this.scene.background = new THREE.Color(0x64748b);
+    this.scene.fog = new THREE.FogExp2(0x7c93aa, isMobileWeather ? 0.00082 : 0.00058);
+
+    // 1. Intense Rain Particle System (scaled down on mobile for smooth frame rates)
+    const rainCount = isMobileWeather ? 650 : 1800;
+    const rainGeo = new THREE.BufferGeometry();
+    const positions = new Float32Array(rainCount * 3);
+    this.rainPositions = positions;
+
+    for (let i = 0; i < rainCount; i++) {
+      positions[i * 3] = (Math.random() - 0.5) * 160;
+      positions[i * 3 + 1] = Math.random() * 90;
+      positions[i * 3 + 2] = (Math.random() - 0.5) * 160;
+    }
+    rainGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+    const rainMat = new THREE.PointsMaterial({
+      color: 0xbae6fd,
+      size: 0.85,
+      transparent: true,
+      opacity: 0.68,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    const rainMesh = new THREE.Points(rainGeo, rainMat);
+    this.rainParticles = rainMesh;
+    this.matchGroup.add(rainMesh);
+
+    // 2. Glossy Puddles on Dry Terrain
+    const puddles = new THREE.Group();
+    const puddleMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.06,
+      metalness: 0.9,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+
+    const puddleGeo = new THREE.CircleGeometry(6, 16);
+    puddleGeo.rotateX(-Math.PI / 2);
+
+    const waterLv = this.getWaterLevel();
+    for (let p = 0; p < (isMobileWeather ? 14 : 24); p++) {
+      const px = (Math.random() - 0.5) * 900;
+      const pz = (Math.random() - 0.5) * 900;
+      const groundY = this.getTerrainHeight(px, pz);
+      if (groundY <= waterLv + 0.5) continue;
+      const mesh = new THREE.Mesh(puddleGeo, puddleMat);
+      mesh.position.set(px, groundY + 0.12, pz);
+      mesh.scale.set(1 + Math.random() * 1.5, 1, 0.6 + Math.random() * 0.8);
+      mesh.rotation.y = Math.random() * Math.PI;
+      puddles.add(mesh);
+    }
+
+    this.puddlesGroup = puddles;
+    this.matchGroup.add(puddles);
+  }
+
+  private updateRain(delta: number) {
+    if (!this.rainParticles || !this.rainPositions) return;
+    const positions = this.rainPositions;
+    const count = positions.length / 3;
+    const px = this.playerX;
+    const pz = this.playerZ;
+
+    for (let i = 0; i < count; i++) {
+      let y = positions[i * 3 + 1];
+      y -= delta * 115;
+      if (y < 0) {
+        y = 85;
+        positions[i * 3] = px + (Math.random() - 0.5) * 150;
+        positions[i * 3 + 2] = pz + (Math.random() - 0.5) * 150;
+      }
+      positions[i * 3 + 1] = y;
+    }
+    this.rainParticles.geometry.attributes.position.needsUpdate = true;
+    this.rainParticles.position.set(px, 0, pz);
+  }
+
+  public dispose() {
+    this.disposed = true;
+    gameAudio.stopAnnouncer();
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    this.releasePointerLock();
+    this.unlockGameKeys();
+    window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('mousemove', this.onMouseMove);
+    window.removeEventListener('mousedown', this.onMouseDown);
+    window.removeEventListener('mouseup', this.onMouseUp);
+    window.removeEventListener('wheel', this.onWheel);
+    window.removeEventListener('beforeunload', this.onBeforeUnload);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChange);
+    document.removeEventListener('fullscreenchange', this.onFullscreenChange);
+    if (this.contextLostTimerId !== null) {
+      window.clearTimeout(this.contextLostTimerId);
+      this.contextLostTimerId = null;
+    }
+    this.renderer.domElement.removeEventListener('click', this.onCanvasClick);
+    this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenu);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestored);
+    this.renderer.domElement.removeEventListener('touchstart', this.onCanvasTouchStart);
+    this.renderer.domElement.removeEventListener('touchmove', this.onCanvasTouchMove);
+    this.renderer.domElement.removeEventListener('touchend', this.onCanvasTouchEnd);
+    this.glooTex.dispose();
+    this.contactShadowTex.dispose();
+    this.envTexture?.dispose();
+    this.tracerGeo.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}

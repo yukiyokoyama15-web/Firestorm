@@ -1,0 +1,20 @@
+appId: com.firestormroyale.game
+productName: Firestorm Royale
+extraMetadata:
+  main: electron/main.cjs
+directories:
+  output: release
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+  - "!node_modules/**/*"
+asar: true
+npmRebuild: false
+compression: store
+publish: null
+win:
+  target:
+    - portable
+portable:
+  artifactName: Firestorm-Royale-Portable-${version}-${arch}.${ext}

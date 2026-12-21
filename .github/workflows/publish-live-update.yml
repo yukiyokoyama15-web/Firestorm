@@ -1,0 +1,57 @@
+name: Publish Live Update
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-live-update-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  publish-live:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar código do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Cache npm
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: live-update-${{ hashFiles('package.json') }}
+          restore-keys: |
+            live-update-
+
+      - name: Instalar dependências do jogo
+        run: npm install --legacy-peer-deps --prefer-offline --no-audit --no-fund
+
+      - name: Gerar build do jogo (Vite)
+        run: npm run build
+
+      - name: Gerar manifesto de atualização
+        run: node scripts/generate-manifest.cjs
+
+      - name: Publicar atualização automática (gh-pages)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd dist
+          touch .nojekyll
+          git init -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Live update ${GITHUB_SHA}"
+          git push --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages

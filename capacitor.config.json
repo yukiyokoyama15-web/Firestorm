@@ -1,0 +1,13 @@
+{
+  "appId": "com.firestormroyale.game",
+  "appName": "Firestorm Royale",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https",
+    "hostname": "localhost"
+  },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#09090b"
+  }
+}

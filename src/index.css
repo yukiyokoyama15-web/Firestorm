@@ -1,0 +1,312 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Chakra Petch', sans-serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    background-color: #09090b;
+    color: #f4f4f5;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes floatDamage {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1.15);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, -14px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -44px) scale(0.9);
+  }
+}
+
+.animate-damage-float {
+  animation: floatDamage 0.75s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes hitmarkerFade {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.25);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.9);
+  }
+}
+
+.animate-hitmarker {
+  animation: hitmarkerFade 0.18s ease-out forwards;
+}
+
+@keyframes killBannerPop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -14px) scale(0.55);
+  }
+  16% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1.1);
+  }
+  26% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  85% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -8px) scale(0.95);
+  }
+}
+
+.animate-kill-banner {
+  animation: killBannerPop 2.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes capaBannerPop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 8px) scale(0.6);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1.12);
+  }
+  35% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  80% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -10px) scale(0.92);
+  }
+}
+
+.animate-capa-banner {
+  animation: capaBannerPop 1.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes booyahGrowSpin {
+  0% {
+    opacity: 0;
+    transform: scale(0.1) rotate(-720deg);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.12) rotate(12deg);
+  }
+  82% {
+    opacity: 1;
+    transform: scale(0.96) rotate(-4deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+.animate-booyah-grow-spin {
+  animation: booyahGrowSpin 1.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes booyahFadeIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.96) translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-booyah-fade-in {
+  animation: booyahFadeIn 0.6s ease-out forwards;
+}
+
+@keyframes booyahContinueReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.94);
+  }
+  60% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.94);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-booyah-continue {
+  animation: booyahContinueReveal 1.25s ease-out forwards;
+}
+
+@keyframes splashWind {
+  0% {
+    transform: translateY(105vh) scaleY(0.7);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.7;
+  }
+  80% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: translateY(-25vh) scaleY(1.2);
+    opacity: 0;
+  }
+}
+
+.splash-wind-streak {
+  position: absolute;
+  top: 0;
+  width: 2px;
+  height: 110px;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0));
+  animation: splashWind 1.45s linear infinite;
+}
+
+@keyframes ffClickRing {
+  0% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scale(0.22);
+  }
+  70% {
+    opacity: 0.55;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.65);
+  }
+}
+
+@keyframes ffClickDiamond {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) rotate(45deg) scale(0.35);
+  }
+  45% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) rotate(90deg) scale(1.05);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) rotate(135deg) scale(1.4);
+  }
+}
+
+@keyframes ffClickCore {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(0.5);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.8);
+  }
+}
+
+@keyframes ffClickSpark {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) rotate(var(--spark-angle)) translateY(0px) scaleY(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) rotate(var(--spark-angle)) translateY(-22px) scaleY(0.45);
+  }
+}
+
+.animate-ff-click-ring {
+  animation: ffClickRing 0.42s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-ff-click-diamond {
+  animation: ffClickDiamond 0.38s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-ff-click-core {
+  animation: ffClickCore 0.28s ease-out forwards;
+}
+
+.animate-ff-click-spark {
+  animation: ffClickSpark 0.38s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes floatReaction {
+  0% {
+    opacity: 1;
+    transform: translateY(0px) scale(0.6) rotate(-5deg);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(-28px) scale(1.15) rotate(4deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-95px) scale(0.95) rotate(-3deg);
+  }
+}
+
+.animate-float-reaction {
+  animation: floatReaction 1.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes stickerBounce {
+  0% {
+    opacity: 0;
+    transform: scale(0.3) translateY(12px);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1) translateY(-4px);
+  }
+  70% {
+    transform: scale(0.95) translateY(2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-sticker-bounce {
+  animation: stickerBounce 0.35s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+}

@@ -1,0 +1,79 @@
+name: Build Windows EXE (32-bit)
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: build-windows-exe-x32-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-exe-x32:
+    runs-on: windows-latest
+    steps:
+      - name: Baixar código do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Cache de downloads (npm e Electron 32-bit)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/AppData/Local/npm-cache
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: win-exe-x32-${{ hashFiles('package.json') }}
+          restore-keys: |
+            win-exe-x32-
+
+      - name: Instalar dependências do jogo
+        run: npm install --legacy-peer-deps --prefer-offline --no-audit --no-fund
+
+      - name: Instalar Electron 41 (compatível com 32-bit) e empacotador
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: npm install --legacy-peer-deps --no-save --prefer-offline --no-audit --no-fund electron@41 electron-builder
+
+      - name: Gerar build do jogo (Vite)
+        run: npm run build
+
+      - name: Gerar manifesto de atualização
+        run: node scripts/generate-manifest.cjs
+
+      - name: Preparar pasta leve do EXE (sem node_modules)
+        run: node scripts/prepare-desktop.cjs
+
+      - name: Gerar EXE portátil 32-bit (ia32)
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          $configPath = (Resolve-Path "desktop-dist/electron-builder.json").Path
+          npx electron-builder --projectDir desktop-dist --config "$configPath" --win portable --ia32 --publish never
+
+      - name: Conferir EXE 32-bit gerado
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem -Path "desktop-dist/release/Firestorm-Royale-*.exe", "release/Firestorm-Royale-*.exe" -ErrorAction SilentlyContinue)
+          if ($files.Count -eq 0) {
+            Write-Error "Nenhum EXE 32-bit encontrado."
+            exit 1
+          }
+          foreach ($f in $files) {
+            $mb = [math]::Round($f.Length / 1MB, 1)
+            Write-Host "EXE 32-bit pronto: $($f.FullName) ($mb MB)"
+          }
+
+      - name: Disponibilizar EXE 32-bit para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: Firestorm-Royale-Windows-EXE-32bit
+          path: |
+            desktop-dist/release/Firestorm-Royale-*.exe
+            release/Firestorm-Royale-*.exe
+          if-no-files-found: error
+          retention-days: 30

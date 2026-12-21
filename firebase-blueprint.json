@@ -1,0 +1,537 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Public player profile and ranked battle royale statistics (no PII).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the player."
+        },
+        "numericId": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[0-9]+$",
+          "description": "Public numeric player ID for friend search."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9 _\\-]+$",
+          "description": "Public display nickname."
+        },
+        "nameLower": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24,
+          "description": "Lowercase normalized nickname for prefix search."
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional avatar URL."
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["google", "account", "guest"],
+          "description": "Authentication provider tag."
+        },
+        "kills": {
+          "type": "integer",
+          "description": "Cumulative eliminations."
+        },
+        "booyahs": {
+          "type": "integer",
+          "description": "Cumulative victories."
+        },
+        "matches": {
+          "type": "integer",
+          "description": "Cumulative matches played."
+        },
+        "damage": {
+          "type": "integer",
+          "description": "Cumulative damage dealt."
+        },
+        "rankPoints": {
+          "type": "integer",
+          "description": "Ranked points (RP)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "numericId",
+        "name",
+        "nameLower",
+        "avatarUrl",
+        "provider",
+        "kills",
+        "booyahs",
+        "matches",
+        "damage",
+        "rankPoints",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Strictly private user PII isolated from public profiles.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Friend request between two authenticated players.",
+      "type": "object",
+      "properties": {
+        "fromUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "toUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "declined"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["fromUid", "fromName", "toUid", "status", "createdAt", "updatedAt"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Confirmed mutual friendship between two players.",
+      "type": "object",
+      "properties": {
+        "uidA": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uidB": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uids": {
+          "type": "array",
+          "description": "Strictly bounded 2-element array containing [uidA, uidB]."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uidA", "uidB", "uids", "createdAt"]
+    },
+    "GameRoom": {
+      "title": "GameRoom",
+      "description": "Firebase-backed online room lobby directory entry.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 10,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "hostUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["classic", "blitz", "gladiadores", "treinamento"]
+        },
+        "teamSize": {
+          "type": "string",
+          "enum": ["solo", "duo", "squad"]
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["novato", "veterano", "mestre"]
+        },
+        "mapId": {
+          "type": "string",
+          "enum": ["bermuda", "bermuda2", "laguna", "inubia"]
+        },
+        "noBots": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "playing", "finished"]
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "playerCount": {
+          "type": "integer"
+        },
+        "maxPlayers": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "hostUid",
+        "hostName",
+        "mode",
+        "teamSize",
+        "difficulty",
+        "mapId",
+        "noBots",
+        "status",
+        "isPublic",
+        "playerCount",
+        "maxPlayers",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomMember": {
+      "title": "RoomMember",
+      "description": "Player membership document inside a game room subcollection.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "characterId": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "weaponId": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "skinId": {
+          "type": "string",
+          "maxLength": 48,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "teamId": {
+          "type": "integer"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "avatarUrl",
+        "characterId",
+        "weaponId",
+        "skinId",
+        "ready",
+        "teamId",
+        "joinedAt",
+        "updatedAt"
+      ]
+    },
+    "RoomMessage": {
+      "title": "RoomMessage",
+      "description": "Chat message inside a game room.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "name", "text", "createdAt"]
+    },
+    "RtcSignal": {
+      "title": "RtcSignal",
+      "description": "WebRTC offer/answer/ICE signaling message between room members.",
+      "type": "object",
+      "properties": {
+        "fromUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "toUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["offer", "answer", "ice"]
+        },
+        "payload": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 16384
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["fromUid", "fromName", "toUid", "kind", "payload", "createdAt"]
+    },
+    "RoomInvite": {
+      "title": "RoomInvite",
+      "description": "Invitation sent to a friend to join an online room.",
+      "type": "object",
+      "properties": {
+        "fromUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "toUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "roomName": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["classic", "blitz", "gladiadores", "treinamento"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "declined"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "fromUid",
+        "fromName",
+        "toUid",
+        "roomId",
+        "roomCode",
+        "roomName",
+        "mode",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MatchReport": {
+      "title": "MatchReport",
+      "description": "Immutable match completion record linked to a player profile.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kills": {
+          "type": "integer"
+        },
+        "damageDealt": {
+          "type": "integer"
+        },
+        "booyah": {
+          "type": "boolean"
+        },
+        "placement": {
+          "type": "integer"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["classic", "blitz", "gladiadores", "treinamento"]
+        },
+        "rpDelta": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "kills",
+        "damageDealt",
+        "booyah",
+        "placement",
+        "mode",
+        "rpDelta",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/profiles/{uid}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Public player profiles and global leaderboard stats."
+    },
+    "/usersPrivate/{uid}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Isolated private PII documents accessible only by the owner."
+    },
+    "/friendRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/FriendRequest" },
+      "description": "Pending and resolved friend requests between players."
+    },
+    "/friendships/{friendshipId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Mutual friendships between pairs of players."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/GameRoom" },
+      "description": "Online room directory entries."
+    },
+    "/rooms/{roomId}/members/{uid}": {
+      "schema": { "$ref": "#/entities/RoomMember" },
+      "description": "Subcollection of players inside a room."
+    },
+    "/rooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/RoomMessage" },
+      "description": "Room chat messages gated by room membership."
+    },
+    "/rooms/{roomId}/signals/{signalId}": {
+      "schema": { "$ref": "#/entities/RtcSignal" },
+      "description": "WebRTC SDP/ICE signaling between room members."
+    },
+    "/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/RoomInvite" },
+      "description": "Room invites sent from one player to another."
+    },
+    "/matchReports/{reportId}": {
+      "schema": { "$ref": "#/entities/MatchReport" },
+      "description": "Immutable match completion history per player."
+    }
+  }
+}

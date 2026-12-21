@@ -1,0 +1,536 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true
+        || request.auth.token.firebase.sign_in_provider == 'password'
+      );
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isIntRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function isValidMode(mode) {
+      return mode in ['classic', 'blitz', 'gladiadores', 'treinamento'];
+    }
+
+    function isRoomMember(roomId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/rooms/$(roomId))
+        && exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid));
+    }
+
+    function isRoomHost(roomId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/rooms/$(roomId))
+        && get(/databases/$(database)/documents/rooms/$(roomId)).data.hostUid == request.auth.uid;
+    }
+
+    // --- Validation Blueprints (verbatim bounds from firebase-blueprint.json) ---
+    function isValidPlayerProfile(data) {
+      return data.uid is string
+        && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == request.auth.uid
+        && data.numericId is string
+        && data.numericId.size() <= 16
+        && data.numericId.matches('^[0-9]+$')
+        && isStr(data.name, 2, 24)
+        && data.name.matches('^[a-zA-Z0-9 _\\-]+$')
+        && isStr(data.nameLower, 2, 24)
+        && isStr(data.avatarUrl, 0, 512)
+        && data.provider in ['google', 'account', 'guest']
+        && isIntRange(data.kills, 0, 1000000)
+        && isIntRange(data.booyahs, 0, 100000)
+        && isIntRange(data.matches, 0, 500000)
+        && isIntRange(data.damage, 0, 500000000)
+        && isIntRange(data.rankPoints, 0, 100000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.uid is string
+        && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == request.auth.uid
+        && isStr(data.email, 0, 254)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFriendRequest(data) {
+      return isValidId(data.fromUid)
+        && isStr(data.fromName, 2, 24)
+        && isValidId(data.toUid)
+        && data.fromUid != data.toUid
+        && data.status in ['pending', 'accepted', 'declined']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFriendship(data) {
+      return isValidId(data.uidA)
+        && isValidId(data.uidB)
+        && data.uidA != data.uidB
+        && data.uids is list
+        && data.uids.size() == 2
+        && data.uids[0] is string
+        && data.uids[1] is string
+        && data.uids[0] == data.uidA
+        && data.uids[1] == data.uidB
+        && data.createdAt is timestamp;
+    }
+
+    function isValidGameRoom(data) {
+      return isStr(data.code, 4, 10)
+        && data.code.matches('^[A-Z0-9]+$')
+        && isStr(data.name, 2, 40)
+        && isValidId(data.hostUid)
+        && isStr(data.hostName, 2, 24)
+        && isValidMode(data.mode)
+        && data.teamSize in ['solo', 'duo', 'squad']
+        && data.difficulty in ['novato', 'veterano', 'mestre']
+        && data.mapId in ['bermuda', 'bermuda2', 'laguna', 'inubia']
+        && data.noBots is bool
+        && data.status in ['waiting', 'playing', 'finished']
+        && data.isPublic is bool
+        && isIntRange(data.playerCount, 0, 61)
+        && isIntRange(data.maxPlayers, 2, 61)
+        && data.playerCount <= data.maxPlayers
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomMember(data) {
+      return isValidId(data.uid)
+        && isStr(data.name, 2, 24)
+        && isStr(data.avatarUrl, 0, 512)
+        && isStr(data.characterId, 1, 32)
+        && data.characterId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isStr(data.weaponId, 1, 32)
+        && data.weaponId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isStr(data.skinId, 1, 48)
+        && data.skinId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ready is bool
+        && isIntRange(data.teamId, 0, 60)
+        && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomMessage(data) {
+      return isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isStr(data.name, 2, 24)
+        && isStr(data.text, 1, 240)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRtcSignal(data) {
+      return isValidId(data.fromUid)
+        && data.fromUid == request.auth.uid
+        && isStr(data.fromName, 2, 24)
+        && isValidId(data.toUid)
+        && data.fromUid != data.toUid
+        && data.kind in ['offer', 'answer', 'ice']
+        && isStr(data.payload, 2, 16384)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRoomInvite(data) {
+      return isValidId(data.fromUid)
+        && isStr(data.fromName, 2, 24)
+        && isValidId(data.toUid)
+        && data.fromUid != data.toUid
+        && isValidId(data.roomId)
+        && isStr(data.roomCode, 4, 10)
+        && isStr(data.roomName, 2, 40)
+        && isValidMode(data.mode)
+        && data.status in ['pending', 'accepted', 'declined']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMatchReport(data) {
+      return isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isIntRange(data.kills, 0, 60)
+        && isIntRange(data.damageDealt, 0, 30000)
+        && data.booyah is bool
+        && isIntRange(data.placement, 1, 61)
+        && isValidMode(data.mode)
+        && isIntRange(data.rpDelta, -100, 120)
+        && data.createdAt is timestamp;
+    }
+
+    // --- Health Probe (read-only) ---
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, write: if false;
+    }
+
+    // --- Public Player Profiles (No PII) ---
+    match /profiles/{uid} {
+      allow get: if isSignedIn() && isValidId(uid);
+      allow list: if isSignedIn() && existing().rankPoints is int && existing().name is string;
+      allow create: if isVerified()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && incoming().keys().hasAll([
+          'uid', 'numericId', 'name', 'nameLower', 'avatarUrl', 'provider',
+          'kills', 'booyahs', 'matches', 'damage', 'rankPoints', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'uid', 'numericId', 'name', 'nameLower', 'avatarUrl', 'provider',
+          'kills', 'booyahs', 'matches', 'damage', 'rankPoints', 'createdAt', 'updatedAt'
+        ])
+        && isValidPlayerProfile(incoming())
+        && incoming().kills == 0
+        && incoming().booyahs == 0
+        && incoming().matches == 0
+        && incoming().damage == 0
+        && incoming().rankPoints == 1000
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidPlayerProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().numericId == existing().numericId
+        && incoming().provider == existing().provider
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Rename or update avatar
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameLower', 'avatarUrl', 'updatedAt'])
+          ||
+          // Action 2: Record bounded match stats increment (<= 1 match per write)
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'kills', 'booyahs', 'matches', 'damage', 'rankPoints', 'updatedAt'
+            ])
+            && incoming().matches == existing().matches + 1
+            && incoming().kills >= existing().kills
+            && incoming().kills <= existing().kills + 60
+            && incoming().booyahs >= existing().booyahs
+            && incoming().booyahs <= existing().booyahs + 1
+            && incoming().damage >= existing().damage
+            && incoming().damage <= existing().damage + 30000
+            && incoming().rankPoints >= existing().rankPoints - 100
+            && incoming().rankPoints <= existing().rankPoints + 120
+          )
+        );
+      allow delete: if false;
+    }
+
+    // --- Strictly Isolated Private User PII ---
+    match /usersPrivate/{uid} {
+      allow get: if isValidId(uid) && isOwner(uid);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(uid)
+        && isOwner(uid)
+        && incoming().keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && isValidUserPrivate(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidUserPrivate(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // --- Friend Requests ---
+    match /friendRequests/{requestId} {
+      allow get: if isSignedIn()
+        && isValidId(requestId)
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+      allow list: if isSignedIn()
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+      allow create: if isVerified()
+        && isValidId(requestId)
+        && incoming().keys().hasAll(['fromUid', 'fromName', 'toUid', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['fromUid', 'fromName', 'toUid', 'status', 'createdAt', 'updatedAt'])
+        && isValidFriendRequest(incoming())
+        && incoming().fromUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/profiles/$(incoming().toUid));
+      allow update: if isVerified()
+        && isValidId(requestId)
+        && isValidFriendRequest(incoming())
+        && existing().status == 'pending'
+        && incoming().fromUid == existing().fromUid
+        && incoming().toUid == existing().toUid
+        && incoming().fromName == existing().fromName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && existing().toUid == request.auth.uid
+        && incoming().status in ['accepted', 'declined'];
+      allow delete: if isVerified()
+        && isValidId(requestId)
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    // --- Confirmed Friendships ---
+    match /friendships/{friendshipId} {
+      allow get: if isSignedIn()
+        && isValidId(friendshipId)
+        && (existing().uidA == request.auth.uid || existing().uidB == request.auth.uid);
+      allow list: if isSignedIn()
+        && (existing().uidA == request.auth.uid || existing().uidB == request.auth.uid);
+      allow create: if isVerified()
+        && isValidId(friendshipId)
+        && incoming().keys().hasAll(['uidA', 'uidB', 'uids', 'createdAt'])
+        && incoming().keys().hasOnly(['uidA', 'uidB', 'uids', 'createdAt'])
+        && isValidFriendship(incoming())
+        && (incoming().uidA == request.auth.uid || incoming().uidB == request.auth.uid)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/profiles/$(incoming().uidA))
+        && exists(/databases/$(database)/documents/profiles/$(incoming().uidB));
+      allow update: if false;
+      allow delete: if isVerified()
+        && isValidId(friendshipId)
+        && (existing().uidA == request.auth.uid || existing().uidB == request.auth.uid);
+    }
+
+    // --- Room Directory ---
+    match /rooms/{roomId} {
+      allow get: if isSignedIn() && isValidId(roomId);
+      allow list: if isSignedIn() && existing().isPublic == true;
+      allow create: if isVerified()
+        && isValidId(roomId)
+        && incoming().keys().hasAll([
+          'code', 'name', 'hostUid', 'hostName', 'mode', 'teamSize', 'difficulty',
+          'mapId', 'noBots', 'status', 'isPublic', 'playerCount', 'maxPlayers',
+          'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'code', 'name', 'hostUid', 'hostName', 'mode', 'teamSize', 'difficulty',
+          'mapId', 'noBots', 'status', 'isPublic', 'playerCount', 'maxPlayers',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidGameRoom(incoming())
+        && incoming().hostUid == request.auth.uid
+        && incoming().status == 'waiting'
+        && incoming().playerCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(roomId)
+        && isValidGameRoom(incoming())
+        && existing().status != 'finished'
+        && incoming().code == existing().code
+        && incoming().hostUid == existing().hostUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Host updates room settings or status
+          (
+            existing().hostUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'mode', 'teamSize', 'difficulty', 'mapId', 'noBots',
+              'status', 'isPublic', 'maxPlayers', 'playerCount', 'updatedAt'
+            ])
+          )
+          ||
+          // Tier 2: Authenticated player adjusts playerCount by +/- 1 when joining/leaving
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['playerCount', 'updatedAt'])
+            && incoming().playerCount >= existing().playerCount - 1
+            && incoming().playerCount <= existing().playerCount + 1
+          )
+        );
+      allow delete: if isVerified()
+        && isValidId(roomId)
+        && existing().hostUid == request.auth.uid;
+
+      // --- Room Members Subcollection (Master Gate source of truth) ---
+      match /members/{uid} {
+        allow get: if isSignedIn() && isValidId(roomId) && isValidId(uid);
+        allow list: if isSignedIn() && existing().uid is string;
+        allow create: if isVerified()
+          && isValidId(roomId)
+          && isValidId(uid)
+          && isOwner(uid)
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && incoming().keys().hasAll([
+            'uid', 'name', 'avatarUrl', 'characterId', 'weaponId', 'skinId',
+            'ready', 'teamId', 'joinedAt', 'updatedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'uid', 'name', 'avatarUrl', 'characterId', 'weaponId', 'skinId',
+            'ready', 'teamId', 'joinedAt', 'updatedAt'
+          ])
+          && isValidRoomMember(incoming())
+          && incoming().uid == request.auth.uid
+          && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidId(roomId)
+          && isValidId(uid)
+          && isValidRoomMember(incoming())
+          && incoming().uid == existing().uid
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && (
+            (
+              isOwner(uid)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'avatarUrl', 'characterId', 'weaponId', 'skinId', 'ready', 'teamId', 'updatedAt'
+              ])
+            )
+            ||
+            (
+              isRoomHost(roomId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['teamId', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerified()
+          && isValidId(roomId)
+          && isValidId(uid)
+          && (isOwner(uid) || isRoomHost(roomId));
+      }
+
+      // --- Room Chat Subcollection (Master Gate: must be room member) ---
+      match /messages/{messageId} {
+        allow get: if isValidId(roomId) && isValidId(messageId) && isRoomMember(roomId);
+        allow list: if isRoomMember(roomId) && existing().uid is string;
+        allow create: if isVerified()
+          && isValidId(roomId)
+          && isValidId(messageId)
+          && isRoomMember(roomId)
+          && incoming().keys().hasAll(['uid', 'name', 'text', 'createdAt'])
+          && incoming().keys().hasOnly(['uid', 'name', 'text', 'createdAt'])
+          && isValidRoomMessage(incoming())
+          && incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
+
+      // --- WebRTC Signaling Subcollection (Strict sender/recipient + Master Gate) ---
+      match /signals/{signalId} {
+        allow get: if isValidId(roomId)
+          && isValidId(signalId)
+          && isRoomMember(roomId)
+          && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+        allow list: if isRoomMember(roomId)
+          && (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid);
+        allow create: if isVerified()
+          && isValidId(roomId)
+          && isValidId(signalId)
+          && isRoomMember(roomId)
+          && incoming().keys().hasAll(['fromUid', 'fromName', 'toUid', 'kind', 'payload', 'createdAt'])
+          && incoming().keys().hasOnly(['fromUid', 'fromName', 'toUid', 'kind', 'payload', 'createdAt'])
+          && isValidRtcSignal(incoming())
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(incoming().toUid));
+        allow update: if false;
+        allow delete: if isVerified()
+          && isValidId(roomId)
+          && isValidId(signalId)
+          && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+      }
+    }
+
+    // --- Room Invites ---
+    match /invites/{inviteId} {
+      allow get: if isSignedIn()
+        && isValidId(inviteId)
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+      allow list: if isSignedIn()
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+      allow create: if isVerified()
+        && isValidId(inviteId)
+        && incoming().keys().hasAll([
+          'fromUid', 'fromName', 'toUid', 'roomId', 'roomCode', 'roomName',
+          'mode', 'status', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'fromUid', 'fromName', 'toUid', 'roomId', 'roomCode', 'roomName',
+          'mode', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidRoomInvite(incoming())
+        && incoming().fromUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/rooms/$(incoming().roomId))
+        && exists(/databases/$(database)/documents/profiles/$(incoming().toUid));
+      allow update: if isVerified()
+        && isValidId(inviteId)
+        && isValidRoomInvite(incoming())
+        && existing().status == 'pending'
+        && existing().toUid == request.auth.uid
+        && incoming().fromUid == existing().fromUid
+        && incoming().toUid == existing().toUid
+        && incoming().roomId == existing().roomId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && incoming().status in ['accepted', 'declined'];
+      allow delete: if isVerified()
+        && isValidId(inviteId)
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    // --- Immutable Match Reports ---
+    match /matchReports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && existing().uid == request.auth.uid;
+      allow list: if isSignedIn() && existing().uid == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(reportId)
+        && incoming().keys().hasAll([
+          'uid', 'kills', 'damageDealt', 'booyah', 'placement', 'mode', 'rpDelta', 'createdAt'
+        ])
+        && incoming().keys().hasOnly([
+          'uid', 'kills', 'damageDealt', 'booyah', 'placement', 'mode', 'rpDelta', 'createdAt'
+        ])
+        && isValidMatchReport(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}

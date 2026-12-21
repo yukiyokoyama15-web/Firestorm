@@ -1,0 +1,16 @@
+{
+  "users": {
+    "guest_e74da7717d23b354": {
+      "uid": "guest_e74da7717d23b354",
+      "provider": "guest",
+      "name": "Convidado_8F91",
+      "avatarUrl": "",
+      "kills": 0,
+      "booyahs": 0,
+      "matches": 0,
+      "damage": 0,
+      "rankPoints": 1000,
+      "createdAt": 1796683389244
+    }
+  }
+}

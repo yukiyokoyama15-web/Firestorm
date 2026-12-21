@@ -1,0 +1,6 @@
+{
+  "name": "Firestorm Royale",
+  "description": "Jogo Battle Royale 3D completo estilo Free Fire com salto de paraquedas, loots, paredes de gel, veiculos, zona segura e combate tatico.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
