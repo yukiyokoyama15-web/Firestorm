@@ -656,6 +656,11 @@ export default function App() {
     const desktop = getDesktopBridge();
     let unsubscribeProgress: (() => void) | null = null;
 
+    const parseBuildId = (id?: string) => {
+      const m = String(id || '').match(/^(\d{14})-([a-z0-9]+)$/i);
+      return m ? { stamp: m[1], sha: m[2].toLowerCase() } : { stamp: '', sha: '' };
+    };
+
     if (desktop?.onUpdateProgress) {
       unsubscribeProgress = desktop.onUpdateProgress((payload) => {
         if (cancelled || !globalUpdateRunningRef.current) return;
@@ -675,10 +680,30 @@ export default function App() {
       const info = await checkForGlobalUpdate();
       if (cancelled || !info.hasUpdate || !info.remoteBuildId) return;
       if (handledUpdateBuildIdRef.current === info.remoteBuildId) return;
+
+      const remoteMeta = parseBuildId(info.remoteBuildId);
+      const localMeta = parseBuildId(info.localBuildId);
+
+      // Never re-apply an older build or the exact same commit (prevents loops without re-downloading the EXE)
+      if (remoteMeta.sha && localMeta.sha && remoteMeta.sha === localMeta.sha) {
+        handledUpdateBuildIdRef.current = info.remoteBuildId;
+        return;
+      }
+      if (remoteMeta.stamp && localMeta.stamp && remoteMeta.stamp <= localMeta.stamp) {
+        handledUpdateBuildIdRef.current = info.remoteBuildId;
+        return;
+      }
+
       try {
         if (sessionStorage.getItem('fsr_applied_build') === info.remoteBuildId) return;
+        const savedId = localStorage.getItem('fsr_applied_build_id');
+        const savedStamp = localStorage.getItem('fsr_applied_build_stamp') || '';
+        const savedSha = localStorage.getItem('fsr_applied_build_sha') || '';
+        if (savedId === info.remoteBuildId) return;
+        if (remoteMeta.sha && savedSha && remoteMeta.sha === savedSha) return;
+        if (remoteMeta.stamp && savedStamp && remoteMeta.stamp <= savedStamp) return;
       } catch {
-        // ignore sessionStorage error
+        // ignore storage error
       }
 
       globalUpdateRunningRef.current = true;
@@ -697,16 +722,23 @@ export default function App() {
         buildLabel: info.remoteBuildId.slice(-8),
       });
 
+      const persistAppliedBuild = () => {
+        try {
+          sessionStorage.setItem('fsr_applied_build', info.remoteBuildId || '');
+          localStorage.setItem('fsr_applied_build_id', info.remoteBuildId || '');
+          if (remoteMeta.stamp) localStorage.setItem('fsr_applied_build_stamp', remoteMeta.stamp);
+          if (remoteMeta.sha) localStorage.setItem('fsr_applied_build_sha', remoteMeta.sha);
+        } catch {
+          // ignore storage error
+        }
+      };
+
       if (desktop?.applyLiveUpdate) {
         try {
           const res = await desktop.applyLiveUpdate();
           updateAppliedOkRef.current = Boolean(res?.ok);
           if (res?.ok) {
-            try {
-              sessionStorage.setItem('fsr_applied_build', info.remoteBuildId);
-            } catch {
-              // ignore
-            }
+            persistAppliedBuild();
           }
         } finally {
           if (!cancelled) {
@@ -755,11 +787,7 @@ export default function App() {
             statusText: `Baixando atualização (${done}/${total})...`,
           }));
         }
-        try {
-          sessionStorage.setItem('fsr_applied_build', info.remoteBuildId);
-        } catch {
-          // ignore
-        }
+        persistAppliedBuild();
       } finally {
         if (!cancelled) {
           setGlobalUpdate((prev) => ({
