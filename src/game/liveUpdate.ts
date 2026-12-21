@@ -16,6 +16,7 @@ export interface LiveUpdateManifestEntry {
 
 export interface LiveUpdateManifest {
   buildId: string;
+  commitSha?: string;
   version: string;
   createdAt: string;
   updateUrls?: string[];
@@ -121,9 +122,21 @@ export async function checkForGlobalUpdate(): Promise<{
     }
   }
 
+  if (import.meta.env.DEV) {
+    return { hasUpdate: false };
+  }
+
   const [local, remote] = await Promise.all([fetchLocalManifest(), fetchRemoteManifest()]);
   if (!local || !remote) return { hasUpdate: false };
   if (remote.buildId === local.buildId) return { hasUpdate: false };
+  if (local.commitSha && remote.commitSha && local.commitSha === remote.commitSha) {
+    return { hasUpdate: false };
+  }
+  const localMs = Date.parse(local.createdAt || '');
+  const remoteMs = Date.parse(remote.createdAt || '');
+  if (Number.isFinite(localMs) && Number.isFinite(remoteMs) && remoteMs <= localMs) {
+    return { hasUpdate: false };
+  }
 
   let changedCount = 0;
   for (const [relPath, entry] of Object.entries(remote.files)) {

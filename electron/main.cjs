@@ -223,18 +223,28 @@ async function setSplashStatus(win, text, percent) {
   }
 }
 
+function parseIsoMs(iso) {
+  if (typeof iso !== 'string' || !iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 function getActiveManifests() {
   const bundled = readJsonSafe(path.join(BUNDLED_DIST_DIR, 'manifest.json'));
   const live = readJsonSafe(path.join(liveDistDir, 'manifest.json'));
 
   // If the user downloaded a newer EXE whose bundled manifest is newer than cached live-dist, reset live-dist.
-  if (bundled && live && bundled.createdAt && live.createdAt && bundled.createdAt > live.createdAt) {
-    try {
-      fs.rmSync(liveDistDir, { recursive: true, force: true });
-    } catch {
-      // ignore cleanup failure
+  if (bundled && live) {
+    const bundledMs = parseIsoMs(bundled.createdAt);
+    const liveMs = parseIsoMs(live.createdAt);
+    if (bundledMs > 0 && liveMs > 0 && bundledMs > liveMs) {
+      try {
+        fs.rmSync(liveDistDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup failure
+      }
+      return { bundled, live: null };
     }
-    return { bundled, live: null };
   }
   return { bundled, live };
 }
@@ -291,10 +301,10 @@ function pruneObsoleteLiveFiles(validFilesSet) {
 
 async function inspectRemoteUpdate() {
   const manifests = getActiveManifests();
-  const currentBuildId =
-    (manifests.live && manifests.live.buildId) ||
-    (manifests.bundled && manifests.bundled.buildId) ||
-    '';
+  const activeManifest = manifests.live || manifests.bundled;
+  const currentBuildId = (activeManifest && activeManifest.buildId) || '';
+  const currentCommitSha = (activeManifest && activeManifest.commitSha) || '';
+  const currentCreatedMs = parseIsoMs(activeManifest && activeManifest.createdAt);
 
   const candidateBaseUrls = [];
   const pushUrls = (arr) => {
@@ -335,6 +345,15 @@ async function inspectRemoteUpdate() {
   }
 
   if (remoteManifest.buildId === currentBuildId) {
+    return { hasUpdate: false, currentBuildId, manifests, remoteManifest, changed: [], validFilesSet: new Set() };
+  }
+
+  // Never downgrade or re-apply an update from the exact same Git commit or an older build timestamp.
+  if (currentCommitSha && remoteManifest.commitSha && remoteManifest.commitSha === currentCommitSha) {
+    return { hasUpdate: false, currentBuildId, manifests, remoteManifest, changed: [], validFilesSet: new Set() };
+  }
+  const remoteCreatedMs = parseIsoMs(remoteManifest.createdAt);
+  if (currentCreatedMs > 0 && remoteCreatedMs > 0 && remoteCreatedMs <= currentCreatedMs) {
     return { hasUpdate: false, currentBuildId, manifests, remoteManifest, changed: [], validFilesSet: new Set() };
   }
 

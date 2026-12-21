@@ -648,6 +648,8 @@ export default function App() {
     engineRef.current?.setPaused(showShop || showBadApple || showPromo2015 || globalUpdate.active);
   }, [showShop, showBadApple, showPromo2015, globalUpdate.active]);
 
+  const updateAppliedOkRef = useRef(false);
+
   // Global live update checker (pauses active match seamlessly, shows 3D Kael cutscene with real progress, resumes with 3s countdown)
   useEffect(() => {
     let cancelled = false;
@@ -656,7 +658,7 @@ export default function App() {
 
     if (desktop?.onUpdateProgress) {
       unsubscribeProgress = desktop.onUpdateProgress((payload) => {
-        if (cancelled) return;
+        if (cancelled || !globalUpdateRunningRef.current) return;
         setGlobalUpdate((prev) => ({
           ...prev,
           active: true,
@@ -673,8 +675,14 @@ export default function App() {
       const info = await checkForGlobalUpdate();
       if (cancelled || !info.hasUpdate || !info.remoteBuildId) return;
       if (handledUpdateBuildIdRef.current === info.remoteBuildId) return;
+      try {
+        if (sessionStorage.getItem('fsr_applied_build') === info.remoteBuildId) return;
+      } catch {
+        // ignore sessionStorage error
+      }
 
       globalUpdateRunningRef.current = true;
+      updateAppliedOkRef.current = false;
       handledUpdateBuildIdRef.current = info.remoteBuildId;
 
       if (document.pointerLockElement) document.exitPointerLock?.();
@@ -691,13 +699,23 @@ export default function App() {
 
       if (desktop?.applyLiveUpdate) {
         try {
-          await desktop.applyLiveUpdate();
+          const res = await desktop.applyLiveUpdate();
+          updateAppliedOkRef.current = Boolean(res?.ok);
+          if (res?.ok) {
+            try {
+              sessionStorage.setItem('fsr_applied_build', info.remoteBuildId);
+            } catch {
+              // ignore
+            }
+          }
         } finally {
           if (!cancelled) {
             setGlobalUpdate((prev) => ({
               ...prev,
               progress: 100,
-              statusText: 'Atualização pronta! Voltando à partida...',
+              statusText: updateAppliedOkRef.current
+                ? 'Atualização pronta! Voltando à partida...'
+                : 'Continuando com a versão atual...',
               finished: true,
             }));
           }
@@ -737,6 +755,11 @@ export default function App() {
             statusText: `Baixando atualização (${done}/${total})...`,
           }));
         }
+        try {
+          sessionStorage.setItem('fsr_applied_build', info.remoteBuildId);
+        } catch {
+          // ignore
+        }
       } finally {
         if (!cancelled) {
           setGlobalUpdate((prev) => ({
@@ -751,10 +774,10 @@ export default function App() {
 
     const initialTimer = window.setTimeout(() => {
       void runCheck();
-    }, 12000);
+    }, 15000);
     const interval = window.setInterval(() => {
       void runCheck();
-    }, 45000);
+    }, 90000);
 
     return () => {
       cancelled = true;
@@ -767,7 +790,8 @@ export default function App() {
   const handleGlobalUpdateComplete = useCallback(() => {
     globalUpdateRunningRef.current = false;
     setGlobalUpdate((prev) => ({ ...prev, active: false, finished: false }));
-    if (getDesktopBridge() && screenRef.current !== 'playing') {
+    if (updateAppliedOkRef.current && getDesktopBridge() && screenRef.current !== 'playing') {
+      updateAppliedOkRef.current = false;
       window.location.reload();
     }
   }, []);

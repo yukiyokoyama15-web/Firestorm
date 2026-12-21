@@ -13,6 +13,7 @@ if (!fs.existsSync(path.join(distDir, 'index.html'))) {
 const pkg = fs.existsSync(pkgPath) ? JSON.parse(fs.readFileSync(pkgPath, 'utf8')) : {};
 const version = pkg.version && pkg.version !== '0.0.0' ? pkg.version : '1.0.0';
 const shortSha = (process.env.GITHUB_SHA || 'local').slice(0, 8);
+const commitSha = (process.env.GITHUB_SHA || '').trim();
 const createdAt = new Date().toISOString();
 const stamp = createdAt.replace(/[-:TZ.]/g, '').slice(0, 14);
 const buildId = `${stamp}-${shortSha}`;
@@ -56,6 +57,7 @@ if (/^[^/\s]+\/[^/\s]+$/.test(repoSlug)) {
 
 const manifest = {
   buildId,
+  commitSha,
   version,
   createdAt,
   ...(updateUrls.length > 0 ? { updateUrls } : {}),
