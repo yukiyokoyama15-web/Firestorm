@@ -7,6 +7,7 @@ import {
   BOT_NAMES,
   CHARACTERS,
   EMOTES,
+  GLADIATOR_ARENAS,
   ISLAND_RADIUS,
   LAGUNA_ISLAND_RADIUS,
   SAFE_ZONE_PHASES,
@@ -28,6 +29,7 @@ import {
   createBirthdayCakeModel,
   createCharacterModel,
   createGlooWallModel,
+  createMotorcycleModel,
   createNineTailsModel,
   createPlaneCabinModel,
   createPlaneModel,
@@ -53,6 +55,7 @@ import {
   EquippedWeapon,
   FloatingDamage,
   GameSettings,
+  GladiatorArenaId,
   GlooSkinId,
   HudSnapshot,
   HudSoundIndicator,
@@ -75,13 +78,16 @@ import {
   WeaponId,
   WeaponSkinId,
 } from './types';
+import { sampleWaterWaveHeight, updateWaterMeshUniforms } from './waterShader';
 import {
   buildGladiadoresWorld,
   buildIslandWorld,
   buildTreinamentoWorld,
+  gladiadoresGroundHeightAt,
   groundHeightAt,
   LootEntity,
   sampleRampAndDeckHeight,
+  treinamentoGroundHeightAt,
   VehicleEntity,
   VendingMachineEntity,
   WorldData,
@@ -295,6 +301,34 @@ function createNameplateSprite(label: string, isAlly = false): THREE.Sprite {
   return sprite;
 }
 
+function createInviteSlotSprite(label: string): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
+  ctx.beginPath();
+  ctx.roundRect(14, 10, 228, 44, 10);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
+  ctx.lineWidth = 2.5;
+  ctx.setLineDash([7, 5]);
+  ctx.stroke();
+
+  ctx.font = 'bold 21px sans-serif';
+  ctx.fillStyle = '#7dd3fc';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, 128, 32);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(1.65, 0.42, 1);
+  return sprite;
+}
+
 interface TracerFX {
   mesh: THREE.Mesh;
   life: number;
@@ -443,7 +477,9 @@ export class FirestormEngine {
   // Lobby showcase state
   private lobbyGroup = new THREE.Group();
   private lobbyActors: LobbyPartyActor[] = [];
+  private lobbySlotPads: THREE.Object3D[] = [];
   private lobbyPartyMembers: OnlineRoomPlayer[] = [];
+  private lobbyTeamSize: TeamSize = 'solo';
   private lobbyLocalUid: string | null = null;
   private lobbyHostUid: string | null = null;
   private lobbyEmbers: Array<{ mesh: THREE.Mesh; baseX: number; baseZ: number; speedY: number; phase: number }> = [];
@@ -495,9 +531,11 @@ export class FirestormEngine {
   private difficulty: BotDifficulty = 'veterano';
   private matchMode: MatchMode = 'classic';
   private teamSize: TeamSize = 'solo';
+  private gladiatorArenaId: GladiatorArenaId = 'coliseu';
   private totalCombatants = 61;
   private initialEnemyCount = 60;
   private isTouchSprinting = false;
+  private abandoned = false;
   private gladRound = 1;
   private gladMaxRounds = 5;
   private gladPlayerWins = 0;
@@ -506,6 +544,9 @@ export class FirestormEngine {
   private gladRoundBanner: string | null = null;
   private gladRoundBannerTimer = 0;
   private gladResetTimer = 0;
+  private trainingLastDamage = 0;
+  private trainingDamageWindow: Array<{ t: number; dmg: number }> = [];
+  private trainingTotalHits = 0;
   private playerRig: CharacterRig | null = null;
   private playerShadow: THREE.Mesh | null = null;
   private playerX = 0;
@@ -634,6 +675,7 @@ export class FirestormEngine {
   private finisherImpactDone = false;
   private finisherStageMask = 0;
   private finisherCamSnap = false;
+  private finisherInWater = false;
 
   // Jetpack, Swimming, Ramps, Kurama Cutscene, & Anime Cutscene Skills
   private jetpackEquippedFromShop = false;
@@ -644,6 +686,7 @@ export class FirestormEngine {
   private jetpackSfxTimer = 0;
   private isSwimming = false;
   private swimSplashTimer = 0;
+  private wheelieSmokeTimer = 0;
   private vehicleWasOnRamp = new WeakMap<VehicleEntity, boolean>();
   private kuramaRig: NineTailsRig | null = null;
   private kuramaPhase: 'none' | 'cutscene' | 'attack' | 'done' = 'none';
@@ -651,6 +694,7 @@ export class FirestormEngine {
   private planeSmoking = false;
   private planeSmokeTimer = 0;
   private smokeParticles: Array<{ mesh: THREE.Mesh; vx: number; vy: number; vz: number; life: number; maxLife: number }> = [];
+  private waterBubbles: Array<{ mesh: THREE.Mesh; vy: number; life: number; maxLife: number }> = [];
   private skillCutsceneTimer = 0;
   private skillCutsceneDuration = 0;
   private skillCutsceneChar: CharacterId | null = null;
@@ -1223,6 +1267,128 @@ export class FirestormEngine {
     this.publishHud();
   }
 
+  public spawnTrainingWave(armored = false) {
+    if (this.mode !== 'match' || this.matchMode !== 'treinamento') return;
+    for (const bot of this.bots) {
+      bot.alive = true;
+      bot.isDowned = false;
+      bot.isCrouching = false;
+      bot.maxHp = armored ? 360 : 200;
+      bot.hp = bot.maxHp;
+      bot.vestLv = armored ? 3 : 1;
+      bot.helmetLv = armored ? 3 : 1;
+      updateGearVisuals(bot.rig, bot.vestLv, bot.helmetLv, 1);
+      bot.x = bot.spawnX ?? 0;
+      bot.z = bot.spawnZ ?? 14;
+      bot.y = this.getTerrainHeight(bot.x, bot.z);
+      bot.rig.root.position.set(bot.x, bot.y, bot.z);
+      bot.rig.root.visible = true;
+      bot.rig.root.updateMatrixWorld(true);
+    }
+    gameAudio.playPickup();
+    this.publishHud();
+  }
+
+  public refillTrainingLoadout() {
+    if (this.mode !== 'match' || this.matchMode !== 'treinamento') return;
+    this.hp = this.maxHp;
+    this.ep = this.maxEp;
+    this.vestLv = 3;
+    this.vestDur = 200;
+    this.helmetLv = 3;
+    this.helmetDur = 160;
+    this.medkits = 6;
+    this.glooWallsCount = 8;
+    this.grenadesCount = 5;
+    if (this.weapons[0]) {
+      this.weapons[0].ammoInMag = WEAPONS[this.weapons[0].id].magSize;
+      this.weapons[0].reserveAmmo = 999;
+    }
+    if (this.weapons[1]) {
+      this.weapons[1].ammoInMag = WEAPONS[this.weapons[1].id].magSize;
+      this.weapons[1].reserveAmmo = 999;
+    }
+    if (this.playerRig) updateGearVisuals(this.playerRig, 3, 3, this.backpackLv);
+    gameAudio.playHeal();
+    this.publishHud();
+  }
+
+  public resetTrainingStats() {
+    if (this.mode !== 'match' || this.matchMode !== 'treinamento') return;
+    this.trainingLastDamage = 0;
+    this.trainingDamageWindow = [];
+    this.trainingTotalHits = 0;
+    this.damageDealt = 0;
+    this.kills = 0;
+    this.headshots = 0;
+    this.shotsFired = 0;
+    this.shotsHit = 0;
+    this.publishHud();
+  }
+
+  public spawnTrainingStuntMoto() {
+    if (this.mode !== 'match' || this.matchMode !== 'treinamento' || !this.world) return;
+    const vx = THREE.MathUtils.clamp(this.playerX + Math.sin(this.camYaw) * 3.5, -34, 34);
+    const vz = THREE.MathUtils.clamp(this.playerZ + Math.cos(this.camYaw) * 3.5, -34, 34);
+    const vy = Math.max(0, this.getTerrainHeight(vx, vz));
+    const existing = this.world.vehicles.find((vh) => vh.kind === 'motorcycle' && vh !== this.activeVehicle && vh.seats.every((s) => s === null));
+    if (existing) {
+      existing.x = vx;
+      existing.y = vy;
+      existing.z = vz;
+      existing.yaw = this.camYaw;
+      existing.speed = 0;
+      existing.wheeliePitch = 0;
+      existing.group.position.set(vx, vy, vz);
+      existing.group.rotation.order = 'YXZ';
+      existing.group.rotation.set(0, this.camYaw, 0);
+    } else {
+      const built = createMotorcycleModel(0x38bdf8, 0xfacc15);
+      built.group.position.set(vx, vy, vz);
+      built.group.rotation.order = 'YXZ';
+      built.group.rotation.y = this.camYaw;
+      this.world.group.add(built.group);
+      this.world.vehicles.push({
+        id: `train_moto_dyn_${Date.now()}`,
+        kind: 'motorcycle',
+        x: vx,
+        y: vy,
+        z: vz,
+        yaw: this.camYaw,
+        speed: 0,
+        wheeliePitch: 0,
+        hp: 450,
+        maxHp: 450,
+        driverId: null,
+        seats: [null, null, null, null],
+        group: built.group,
+        wheels: built.wheels,
+        wheeliePivot: built.wheeliePivot,
+        exhaustFlames: built.exhaustFlames,
+      });
+    }
+    this.showVehicleToast('Moto de Grau pronta! Aperte [F] para montar e [SHIFT] p/ empinar!');
+    gameAudio.playPickup();
+  }
+
+  public setGladiatorArena(arenaId: GladiatorArenaId) {
+    this.gladiatorArenaId = arenaId;
+  }
+
+  public setLobbyTeamSize(teamSize: TeamSize) {
+    if (this.lobbyTeamSize === teamSize) return;
+    this.lobbyTeamSize = teamSize;
+    if (this.mode === 'lobby') {
+      this.rebuildLobbyAvatar();
+    }
+  }
+
+  public quitMatchWithResult() {
+    if (this.mode !== 'match' || this.phase === 'ended') return;
+    this.abandoned = true;
+    this.finishMatch(false);
+  }
+
   public triggerReload() {
     if (this.mode !== 'match' || this.phase !== 'combat' || this.activeVehicle) return;
     const eq = this.getActiveWeapon();
@@ -1254,8 +1420,10 @@ export class FirestormEngine {
 
   private getTerrainHeight(x: number, z: number, currentY?: number, fastGridOnly = false): number {
     let baseY = 0;
-    if (this.matchMode === 'gladiadores' || this.matchMode === 'treinamento') {
-      baseY = 0;
+    if (this.matchMode === 'gladiadores') {
+      baseY = gladiadoresGroundHeightAt(x, z, this.gladiatorArenaId);
+    } else if (this.matchMode === 'treinamento') {
+      baseY = treinamentoGroundHeightAt(x, z);
     } else if (this.mapId === 'inubia') {
       baseY = inubiaGroundHeightAt(x, z);
     } else if (this.mapId === 'bermuda2') {
@@ -1313,16 +1481,18 @@ export class FirestormEngine {
       : Math.min(window.devicePixelRatio, 1.4);
 
     this.renderer.setPixelRatio(targetRatio);
+    this.renderer.toneMappingExposure = isUltra ? 1.18 : 1.08;
     const enableShadows = !this.isSoftwareGl && !isSuave;
     this.renderer.shadowMap.enabled = enableShadows;
     if (this.sunLight) {
       this.sunLight.castShadow = enableShadows;
+      this.sunLight.intensity = isUltra ? 2.15 : 1.85;
     }
     if (this.matchHemiLight) {
-      this.matchHemiLight.intensity = isSuave ? 1.15 : isUltra ? 0.78 : 0.9;
+      this.matchHemiLight.intensity = isSuave ? 1.15 : isUltra ? 0.92 : 0.9;
     }
     this.scene.environment = isSuave ? null : this.envTexture;
-    this.camera.far = isSuave ? 2600 : isUltra ? 6500 : 3600;
+    this.camera.far = isSuave ? 2600 : isUltra ? 6800 : 3600;
     if (this.mode === 'match' && this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.density = isSuave
         ? this.mapId === 'inubia'
@@ -1330,8 +1500,8 @@ export class FirestormEngine {
           : 0.00105
         : isUltra
         ? this.mapId === 'inubia'
-          ? 0.0028
-          : 0.00042
+          ? 0.0022
+          : 0.00034
         : this.mapId === 'inubia'
         ? 0.0032
         : 0.00062;
@@ -1841,6 +2011,17 @@ export class FirestormEngine {
       actor.haloMat.dispose();
     }
     this.lobbyActors = [];
+    for (const obj of this.lobbySlotPads) {
+      this.lobbyGroup.remove(obj);
+      if (obj instanceof THREE.Sprite) {
+        obj.material.map?.dispose();
+        obj.material.dispose();
+      } else if (obj instanceof THREE.Mesh) {
+        obj.geometry.dispose();
+        (obj.material as THREE.Material).dispose();
+      }
+    }
+    this.lobbySlotPads = [];
   }
 
   private buildLobbyScene() {
@@ -2077,8 +2258,12 @@ export class FirestormEngine {
       };
     };
 
+    const totalSlots =
+      this.lobbyTeamSize === 'squad' ? 4 : this.lobbyTeamSize === 'duo' ? 2 : 1;
+    const slotCount = Math.max(entries.length, totalSlots);
+
     entries.forEach((entry, idx) => {
-      const slot = getSlotTransform(idx, entries.length);
+      const slot = getSlotTransform(idx, slotCount);
       const rig = createCharacterModel(entry.characterId);
       rig.root.position.set(slot.x, 0.28, slot.z);
       rig.root.rotation.y = slot.rotY;
@@ -2124,6 +2309,42 @@ export class FirestormEngine {
         emoteElapsed: 0,
       });
     });
+
+    // Empty Duo / Squad Neon Pedestal Pads & "+ CONVIDAR" Indicators
+    for (let idx = entries.length; idx < totalSlots; idx++) {
+      const slot = getSlotTransform(idx, slotCount);
+      const padBase = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.56, 0.62, 0.05, 28),
+        new THREE.MeshStandardMaterial({
+          color: 0x0f172a,
+          roughness: 0.4,
+          metalness: 0.75,
+          transparent: true,
+          opacity: 0.85,
+        })
+      );
+      padBase.position.set(slot.x, 0.29, slot.z);
+
+      const padRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.48, 0.57, 32),
+        new THREE.MeshBasicMaterial({
+          color: 0x38bdf8,
+          transparent: true,
+          opacity: 0.62,
+          side: THREE.DoubleSide,
+        })
+      );
+      padRing.rotation.x = -Math.PI / 2;
+      padRing.position.set(slot.x, 0.32, slot.z);
+
+      const inviteSprite = createInviteSlotSprite(
+        this.lobbyTeamSize === 'duo' ? '+ CONVIDAR DUO' : `+ VAGA SQUAD ${idx + 1}`
+      );
+      inviteSprite.position.set(slot.x, 1.32, slot.z);
+
+      this.lobbyGroup.add(padBase, padRing, inviteSprite);
+      this.lobbySlotPads.push(padBase, padRing, inviteSprite);
+    }
   }
 
   // --- MATCH INITIALIZATION ---
@@ -2216,26 +2437,43 @@ export class FirestormEngine {
     this.initialEnemyCount = botCount + remoteEnemiesCount;
 
     // Outdoor sky & horizon fog
-    const isMobile = this.settings.showTouchControls;
-    this.scene.background = new THREE.Color(matchMode === 'gladiadores' ? 0x1e293b : 0x93c5fd);
+    const quality = this.settings.graphicsQuality ?? (this.settings.showTouchControls ? 'suave' : 'padrao');
+    const isMobile = this.settings.showTouchControls || quality === 'suave';
+    const isUltra = quality === 'ultra';
+    const gladSky =
+      this.gladiatorArenaId === 'deserto'
+        ? 0xf59e0b
+        : this.gladiatorArenaId === 'templo'
+        ? 0x0f172a
+        : this.gladiatorArenaId === 'fabrica'
+        ? 0x334155
+        : 0x1e293b;
+    this.scene.background = new THREE.Color(matchMode === 'gladiadores' ? gladSky : 0x93c5fd);
     this.scene.fog = new THREE.FogExp2(
-      matchMode === 'gladiadores' ? 0x1e293b : 0x93c5fd,
+      matchMode === 'gladiadores' ? gladSky : 0x93c5fd,
       matchMode === 'gladiadores' || matchMode === 'treinamento'
-        ? 0.0022
+        ? isUltra
+          ? 0.0014
+          : 0.0022
         : isMobile
         ? activeMapId === 'inubia'
           ? 0.0038
           : 0.00082
+        : isUltra
+        ? activeMapId === 'inubia'
+          ? 0.0022
+          : 0.00034
         : activeMapId === 'inubia'
         ? 0.003
         : 0.00045
     );
     this.scene.environment = isMobile ? null : this.envTexture;
+    this.renderer.toneMappingExposure = isUltra ? 1.18 : 1.08;
 
     // Daylight 3-point rig
-    const hemi = new THREE.HemisphereLight(0xbae6fd, 0x4d7c0f, isMobile ? 1.15 : 0.78);
+    const hemi = new THREE.HemisphereLight(0xbae6fd, 0x4d7c0f, isMobile ? 1.15 : isUltra ? 0.92 : 0.78);
     this.matchHemiLight = hemi;
-    const sun = new THREE.DirectionalLight(0xfffbeb, 1.85);
+    const sun = new THREE.DirectionalLight(0xfffbeb, isUltra ? 2.15 : 1.85);
     sun.position.set(70, 120, 55);
     if (!this.isSoftwareGl && !isMobile) {
       sun.castShadow = true;
@@ -2256,7 +2494,7 @@ export class FirestormEngine {
     // Build 3D World (Arena Gladiadores, Ilha de Treinamento, or Selected Battle Royale Map)
     this.world =
       matchMode === 'gladiadores'
-        ? buildGladiadoresWorld(this.maxAnisotropy)
+        ? buildGladiadoresWorld(this.maxAnisotropy, this.gladiatorArenaId)
         : matchMode === 'treinamento'
         ? buildTreinamentoWorld(this.maxAnisotropy)
         : this.mapId === 'inubia'
@@ -2353,6 +2591,8 @@ export class FirestormEngine {
     this.finisherImpactDone = false;
     this.finisherStageMask = 0;
     this.finisherCamSnap = false;
+    this.finisherInWater = false;
+    this.abandoned = false;
     this.hasJetpack = this.jetpackEquippedFromShop && matchMode !== 'gladiadores';
     this.jetpackFuel = 100;
     this.jetpackActive = false;
@@ -2360,6 +2600,7 @@ export class FirestormEngine {
     this.jetpackSfxTimer = 0;
     this.isSwimming = false;
     this.swimSplashTimer = 0;
+    this.wheelieSmokeTimer = 0;
     this.kuramaPhase = 'none';
     this.kuramaTimer = 0;
     this.planeSmoking = false;
@@ -2377,6 +2618,9 @@ export class FirestormEngine {
     this.gladRoundBanner = null;
     this.gladRoundBannerTimer = 0;
     this.gladResetTimer = 0;
+    this.trainingLastDamage = 0;
+    this.trainingDamageWindow = [];
+    this.trainingTotalHits = 0;
 
     // Safe Zone Init
     this.zonePhaseIdx = 0;
@@ -2407,6 +2651,7 @@ export class FirestormEngine {
 
     // Player 3D Rig
     this.playerRig = createCharacterModel(characterId);
+    this.playerRig.root.rotation.order = 'YXZ';
     this.playerRig.root.visible = true;
     this.matchGroup.add(this.playerRig.root);
 
@@ -2617,6 +2862,7 @@ export class FirestormEngine {
     this.tracers = [];
     this.explosions = [];
     this.smokeParticles = [];
+    this.waterBubbles = [];
     this.skillVfxMeshes = [];
     this.kuramaRig = null;
     this.playerRig = null;
@@ -2661,6 +2907,7 @@ export class FirestormEngine {
       skinId || this.onlineBridge?.initialPlayers.find((p) => p.uid === uid)?.skinId || 'default';
     const isAlly = this.isRemoteUidAlly(uid);
     const rig = createCharacterModel(validChar);
+    rig.root.rotation.order = 'YXZ';
     rig.weaponMount.add(createWeaponModel(validWeapon, initialSkin));
     updateGearVisuals(rig, 0, 0, 0);
 
@@ -3053,6 +3300,7 @@ export class FirestormEngine {
         v.speed = sv.speed;
         v.wheeliePitch = sv.wheeliePitch ?? 0;
         v.group.position.set(v.x, v.y, v.z);
+        v.group.rotation.order = 'YXZ';
         v.group.rotation.y = v.yaw;
         if (v.wheeliePivot) {
           v.wheeliePivot.rotation.x = -(v.wheeliePitch ?? 0);
@@ -3312,6 +3560,7 @@ export class FirestormEngine {
       const planeSeatZ = -12.0 + rowIdx * 2.6;
       const planeSeatYaw = side < 0 ? Math.PI / 2 : -Math.PI / 2;
 
+      rig.root.rotation.order = 'YXZ';
       rig.root.position.set(bx, by, bz);
       rig.root.visible = instantGround || showInCabin;
       this.matchGroup.add(rig.root);
@@ -3440,8 +3689,8 @@ export class FirestormEngine {
       }
     }
     this.playerX = spawnOffsetX;
-    this.playerY = 0;
     this.playerZ = spawnSideB ? -20 : 20;
+    this.playerY = this.getTerrainHeight(this.playerX, this.playerZ);
     this.playerVy = 0;
     this.isGrounded = true;
     this.camYaw = spawnSideB ? 0 : Math.PI;
@@ -3450,7 +3699,7 @@ export class FirestormEngine {
 
     if (this.playerRig) {
       this.playerRig.root.visible = true;
-      this.playerRig.root.position.set(this.playerX, 0, this.playerZ);
+      this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
       this.playerRig.root.rotation.y = this.playerYaw;
       updateGearVisuals(this.playerRig, 3, 3, 2);
       this.equipWeaponMeshOnPlayer();
@@ -3478,15 +3727,15 @@ export class FirestormEngine {
         const ox = (allyIdx % 2 === 0 ? -1 : 1) * Math.ceil(allyIdx / 2) * 4.5;
         allyIdx++;
         bot.x = ox;
-        bot.y = 0;
         bot.z = 20;
+        bot.y = this.getTerrainHeight(bot.x, bot.z);
         bot.yaw = Math.PI;
       } else {
         const ox = (enemyIdx - (this.teamSize === 'solo' ? 0 : this.teamSize === 'duo' ? 0.5 : 1.5)) * 4.5;
         enemyIdx++;
         bot.x = ox;
-        bot.y = 0;
         bot.z = -20;
+        bot.y = this.getTerrainHeight(bot.x, bot.z);
         bot.yaw = 0;
       }
       bot.rig.root.visible = true;
@@ -4727,6 +4976,29 @@ export class FirestormEngine {
     this.damageFlash = Math.max(0, this.damageFlash - dt * 2.2);
     this.recoilAmount = Math.max(0, this.recoilAmount - dt * 6);
     this.updateRain(dt);
+    updateWaterMeshUniforms(
+      this.world?.oceanMesh,
+      elapsed,
+      this.settings.graphicsQuality === 'ultra'
+    );
+    if (this.trainingDamageWindow.length > 0) {
+      const cutoff = this.matchDuration - 3.0;
+      this.trainingDamageWindow = this.trainingDamageWindow.filter((e) => e.t >= cutoff);
+    }
+    for (let i = this.waterBubbles.length - 1; i >= 0; i--) {
+      const wb = this.waterBubbles[i];
+      wb.life += dt;
+      if (wb.life >= wb.maxLife) {
+        this.matchGroup.remove(wb.mesh);
+        wb.mesh.geometry.dispose();
+        (wb.mesh.material as THREE.Material).dispose();
+        this.waterBubbles.splice(i, 1);
+      } else {
+        wb.mesh.position.y += wb.vy * dt;
+        wb.mesh.position.x += Math.sin(elapsed * 8 + i) * 0.28 * dt;
+        (wb.mesh.material as THREE.MeshBasicMaterial).opacity = 0.72 * (1 - wb.life / wb.maxLife);
+      }
+    }
 
     // Centro Cultural ambient drum sound trigger
     if (this.mapId === 'inubia' && Math.hypot(this.playerX - 85, this.playerZ - 65) < 14) {
@@ -5347,12 +5619,15 @@ export class FirestormEngine {
           rp.z = pos.z;
           rp.yaw = rp.seatIndex === 0 ? veh.yaw : rp.targetYaw;
           rp.rig.root.visible = true;
+          rp.rig.root.rotation.order = 'YXZ';
           rp.rig.root.position.set(rp.x, rp.y, rp.z);
           rp.rig.root.rotation.y = rp.yaw;
-          rp.rig.root.rotation.x = veh.kind === 'motorcycle' ? -(veh.wheeliePitch ?? 0) * 0.55 : 0;
+          rp.rig.root.rotation.x = veh.kind === 'motorcycle' ? -(veh.wheeliePitch ?? 0) * 0.85 : 0;
           animateCharacterRig(rp.rig, elapsed, 0, {
             seated: true,
             isDriver: rp.seatIndex === 0,
+            isMotorcycle: veh.kind === 'motorcycle',
+            wheeliePitch: veh.wheeliePitch ?? 0,
             aiming: rp.aiming,
             recoil: rp.recoil,
           });
@@ -5415,12 +5690,17 @@ export class FirestormEngine {
         rp.hitboxMesh.scale.set(1, 1, 1);
         rp.hitboxMesh.position.y = 0.92;
       }
+      const rpGy = this.getTerrainHeight(rp.x, rp.z, rp.y, true);
+      const rpWater = this.getWaterLevel();
+      const rpInWater = rpWater > -500 && rpGy < rpWater - 0.55 && rp.y <= rpWater - 0.7;
       animateCharacterRig(rp.rig, elapsed, rp.speed, {
         skydiving: rp.phase === 'skydiving',
         parachuting: rp.phase === 'parachute',
-        crouching: rp.crouching,
-        prone: rp.prone,
+        crouching: rp.crouching && !rpInWater,
+        prone: rp.prone && !rpInWater,
         downed: rp.downed,
+        swimming: rpInWater,
+        inWater: rpInWater,
         aiming: rp.aiming,
         recoil: rp.recoil,
         emoteId: rp.emoteId,
@@ -5577,7 +5857,20 @@ export class FirestormEngine {
         const bz = this.playerZ + Math.cos(faceYaw) * holdDist;
         targetBot.x = bx;
         targetBot.z = bz;
-        targetBot.y = this.getTerrainHeight(bx, bz, targetBot.y);
+        if (this.finisherInWater) {
+          const wLvl = this.getWaterLevel();
+          this.playerY = wLvl - 1.48;
+          targetBot.y = wLvl - 1.52;
+          if (Math.random() < 0.45) {
+            this.spawnWaterBubble(
+              (this.playerX + targetBot.x) * 0.5 + (Math.random() - 0.5) * 0.7,
+              targetBot.y + 0.4,
+              (this.playerZ + targetBot.z) * 0.5 + (Math.random() - 0.5) * 0.7
+            );
+          }
+        } else {
+          targetBot.y = this.getTerrainHeight(bx, bz, targetBot.y);
+        }
         targetBot.yaw = faceYaw;
       }
 
@@ -5715,6 +6008,7 @@ export class FirestormEngine {
         animateCharacterRig(this.playerRig, elapsed, 0, {
           finisherWeaponId: wId,
           finisherProgress: prog,
+          inWater: this.finisherInWater,
           windDirX: combatWind.dirX,
           windDirZ: combatWind.dirZ,
           windSpeed: combatWind.speed,
@@ -5722,11 +6016,16 @@ export class FirestormEngine {
       }
 
       if (this.finisherTimer <= 0) {
+        if (this.finisherInWater) {
+          this.playerY = this.getWaterLevel() - 1.02;
+          gameAudio.playWaterSplash(false);
+        }
         this.finisherTargetBotId = null;
         this.finisherWeaponId = null;
         this.finisherTargetName = null;
         this.finisherStageMask = 0;
         this.finisherCamSnap = false;
+        this.finisherInWater = false;
       }
       return;
     }
@@ -6093,8 +6392,9 @@ export class FirestormEngine {
     this.playerVy -= 22 * dt;
     this.playerY += this.playerVy * dt;
 
-    const swimSurfaceY = waterLvl - 1.02 + Math.sin(elapsed * 3.0) * 0.04;
-    if (inDeepWater && this.playerY <= swimSurfaceY) {
+    const waveH = inDeepWater ? sampleWaterWaveHeight(this.playerX, this.playerZ, elapsed) : 0;
+    const swimSurfaceY = waterLvl - (this.isDowned ? 1.12 : 1.02) + waveH;
+    if (inDeepWater && this.playerY <= swimSurfaceY + 0.08) {
       if (!this.isSwimming && prevVy < -3.2) {
         gameAudio.playWaterSplash(false);
       }
@@ -6122,6 +6422,13 @@ export class FirestormEngine {
 
     if (this.isSwimming) {
       this.playerSpeed *= 0.78;
+      if (this.isDowned && Math.random() < 0.28) {
+        this.spawnWaterBubble(
+          this.playerX + (Math.random() - 0.5) * 0.5,
+          this.playerY + 0.65,
+          this.playerZ + (Math.random() - 0.5) * 0.5
+        );
+      }
       if (this.playerSpeed > 1.0) {
         this.swimSplashTimer -= dt;
         if (this.swimSplashTimer <= 0) {
@@ -6147,12 +6454,15 @@ export class FirestormEngine {
     // Character orientation faces camera yaw when aiming/shooting or moving
     const targetYaw = this.camYaw;
     this.playerYaw = targetYaw;
+    const isWaterOrLandAim = !this.isDowned && (this.isAiming || this.mouseDownLeft || this.recoilAmount > 0.05);
 
     if (this.playerRig) {
+      this.playerRig.root.rotation.order = 'YXZ';
       this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
       this.playerRig.root.rotation.y = this.playerYaw;
+      this.playerRig.root.rotation.x = 0;
       this.playerRig.torso.rotation.x =
-        this.isDowned || this.isProne || this.isSwimming
+        this.isDowned || this.isProne || (this.isSwimming && !isWaterOrLandAim)
           ? 0
           : THREE.MathUtils.clamp(-this.camPitch * 0.45, -0.4, 0.4);
       if (
@@ -6170,7 +6480,7 @@ export class FirestormEngine {
       animateCharacterRig(this.playerRig, elapsed, this.playerSpeed, {
         crouching: this.isCrouching,
         prone: this.isProne,
-        aiming: !this.isDowned && !this.isSwimming && (this.isAiming || this.mouseDownLeft),
+        aiming: isWaterOrLandAim,
         aimPitch: this.camPitch,
         recoil: this.recoilAmount,
         emoteId: this.activeEmoteId,
@@ -6179,6 +6489,7 @@ export class FirestormEngine {
         verticalVel: this.playerVy,
         downed: this.isDowned,
         swimming: this.isSwimming,
+        inWater: this.isSwimming,
         hasJetpack: this.hasJetpack,
         jetpackThrusting: this.jetpackActive,
         windDirX: combatWind.dirX,
@@ -6292,10 +6603,39 @@ export class FirestormEngine {
           f.scale.set(0.9 + speedFactor * 0.3, Math.max(0.45, flick + speedFactor * 0.65), 0.9 + speedFactor * 0.3);
         }
       });
+      if (wheeliePitch > 0.24 && isGroundedEnough) {
+        this.wheelieSmokeTimer -= dt;
+        if (this.wheelieSmokeTimer <= 0) {
+          this.wheelieSmokeTimer = 0.055;
+          const puff = new THREE.Mesh(
+            new THREE.DodecahedronGeometry(0.18 + Math.random() * 0.14, 0),
+            new THREE.MeshBasicMaterial({
+              color: 0xe5e7eb,
+              transparent: true,
+              opacity: 0.6,
+            })
+          );
+          puff.position.set(
+            v.x - Math.sin(v.yaw) * 0.95 + (Math.random() - 0.5) * 0.18,
+            v.y + 0.16,
+            v.z - Math.cos(v.yaw) * 0.95 + (Math.random() - 0.5) * 0.18
+          );
+          this.matchGroup.add(puff);
+          this.smokeParticles.push({
+            mesh: puff,
+            vx: -Math.sin(v.yaw) * 1.5,
+            vy: 0.9 + Math.random() * 0.6,
+            vz: -Math.cos(v.yaw) * 1.5,
+            life: 0,
+            maxLife: 0.52,
+          });
+        }
+      }
     } else if (v.wheeliePivot) {
       v.wheeliePivot.rotation.x = 0;
     }
 
+    v.group.rotation.order = 'YXZ';
     v.group.position.set(v.x, v.y, v.z);
     v.group.rotation.y = v.yaw;
     v.group.rotation.x = rampInfo.onRamp
@@ -6330,15 +6670,18 @@ export class FirestormEngine {
     this.playerYaw = v.yaw;
     this.playerSpeed = 0;
     if (this.playerRig) {
+      this.playerRig.root.rotation.order = 'YXZ';
       this.playerRig.root.visible = true;
       this.playerRig.root.position.set(seatPos.x, seatPos.y, seatPos.z);
       this.playerRig.root.rotation.y = v.yaw;
-      this.playerRig.root.rotation.x = kind === 'motorcycle' ? -wheeliePitch * 0.55 : 0;
+      this.playerRig.root.rotation.x = kind === 'motorcycle' ? -wheeliePitch * 0.85 : 0;
       const vehWind = this.getWorldWind(elapsed);
       animateCharacterRig(this.playerRig, elapsed, kind === 'surfboard' ? Math.abs(v.speed) : 0, {
         seated: kind !== 'surfboard',
         surfing: kind === 'surfboard',
         isDriver: true,
+        isMotorcycle: kind === 'motorcycle',
+        wheeliePitch,
         hasJetpack: this.hasJetpack,
         windDirX: vehWind.dirX,
         windDirZ: vehWind.dirZ,
@@ -6378,14 +6721,17 @@ export class FirestormEngine {
     this.playerSpeed = 0;
     if (this.playerRig) {
       const spec = this.getActiveWeaponSpec();
+      this.playerRig.root.rotation.order = 'YXZ';
       this.playerRig.root.visible = !(this.isAiming && spec.id === 'awm');
       this.playerRig.root.position.set(seatPos.x, seatPos.y, seatPos.z);
       this.playerRig.root.rotation.y = this.playerYaw;
-      this.playerRig.root.rotation.x = v.kind === 'motorcycle' ? -(v.wheeliePitch ?? 0) * 0.55 : 0;
+      this.playerRig.root.rotation.x = v.kind === 'motorcycle' ? -(v.wheeliePitch ?? 0) * 0.85 : 0;
       const passWind = this.getWorldWind(elapsed);
       animateCharacterRig(this.playerRig, elapsed, 0, {
         seated: true,
         isDriver: false,
+        isMotorcycle: v.kind === 'motorcycle',
+        wheeliePitch: v.wheeliePitch ?? 0,
         aiming: this.isAiming || this.mouseDownLeft,
         aimPitch: this.camPitch,
         recoil: this.recoilAmount,
@@ -6435,6 +6781,7 @@ export class FirestormEngine {
       }
 
       v.group.position.set(v.x, v.y, v.z);
+      v.group.rotation.order = 'YXZ';
       v.group.rotation.y = v.yaw;
       v.wheels.forEach((w) => {
         if (w.children[0]) w.children[0].rotation.x += v.speed * dt * 1.4;
@@ -6462,12 +6809,14 @@ export class FirestormEngine {
         : null;
       const midX = targetBot ? (this.playerX + targetBot.x) * 0.5 : this.playerX + Math.sin(this.playerYaw) * 0.48;
       const midZ = targetBot ? (this.playerZ + targetBot.z) * 0.5 : this.playerZ + Math.cos(this.playerYaw) * 0.48;
-      const midY = this.playerY + 0.85;
+      const midY = this.playerY + (this.finisherInWater ? 0.45 : 0.85);
       const orbitYaw = this.playerYaw + 0.96 - p * 0.42;
-      const camDist = 2.75;
+      const camDist = this.finisherInWater ? 2.45 : 2.75;
       const desiredX = midX + Math.sin(orbitYaw) * camDist;
       const desiredZ = midZ + Math.cos(orbitYaw) * camDist;
-      const desiredY = Math.max(this.getTerrainHeight(desiredX, desiredZ) + 0.55, this.playerY + 1.44 - p * 0.14);
+      const desiredY = this.finisherInWater
+        ? this.getWaterLevel() - 0.55 - p * 0.12
+        : Math.max(this.getTerrainHeight(desiredX, desiredZ) + 0.55, this.playerY + 1.44 - p * 0.14);
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 54, 1 - Math.exp(-12 * dt));
       this.camera.updateProjectionMatrix();
       if (this.finisherCamSnap) {
@@ -6823,6 +7172,11 @@ export class FirestormEngine {
 
     if (fromPlayer) {
       this.damageDealt += dmg;
+      if (this.matchMode === 'treinamento') {
+        this.trainingLastDamage = dmg;
+        this.trainingTotalHits += 1;
+        this.trainingDamageWindow.push({ t: this.matchDuration, dmg });
+      }
       const killedOptimistic = bot.isDowned
         ? (bot.downedHp ?? 80) - dmg <= 0
         : !canKnockDown && bot.hp - dmg <= 0;
@@ -7327,7 +7681,7 @@ export class FirestormEngine {
       const gyRaw = this.getTerrainHeight(bot.x, bot.z, bot.y, farBot);
       const botWaterLvl = this.getWaterLevel();
       const botSwimming = gyRaw < botWaterLvl - 0.55;
-      const gy = botSwimming ? botWaterLvl - 1.02 : gyRaw;
+      const gy = botSwimming ? botWaterLvl - (bot.isDowned ? 1.12 : 1.02) : gyRaw;
 
       bot.jumpTimer = Math.max(0, bot.jumpTimer - bdt);
       if (bot.vy !== 0 || bot.y > gy) {
@@ -7444,12 +7798,21 @@ export class FirestormEngine {
           }
         }
         bot.netIsAiming = false;
+        if (botSwimming && !isBeingExecuted && dPlayerSq < 1600 && Math.random() < 0.14) {
+          this.spawnWaterBubble(
+            bot.x + (Math.random() - 0.5) * 0.45,
+            bot.y + 0.65,
+            bot.z + (Math.random() - 0.5) * 0.45
+          );
+        }
         bot.rig.root.visible = !isMobile || dPlayerSq <= 14400;
         bot.rig.root.position.set(bot.x, bot.y, bot.z);
         bot.rig.root.rotation.y = bot.yaw;
         if (!isMobile || dPlayerSq <= 2304) {
           animateCharacterRig(bot.rig, elapsed, actualCrawlSpeed, {
             downed: true,
+            swimming: botSwimming,
+            inWater: botSwimming,
             aiming: false,
             crouching: false,
           });
@@ -7869,9 +8232,10 @@ export class FirestormEngine {
       bot.rig.root.rotation.y = bot.yaw;
       if (!isMobile || dPlayerSq <= 2304) {
         animateCharacterRig(bot.rig, elapsed, moveSpeed, {
-          aiming: isAiming && !botSwimming,
+          aiming: isAiming,
           crouching: bot.isCrouching && !botSwimming,
           swimming: botSwimming,
+          inWater: botSwimming,
           recoil: bot.recoil,
         });
       }
@@ -8647,11 +9011,47 @@ export class FirestormEngine {
     );
     bot.x = bxRes.x;
     bot.z = bxRes.z;
-    bot.y = this.getTerrainHeight(bot.x, bot.z, bot.y);
+    const wLvl = this.getWaterLevel();
+    const finGy = this.getTerrainHeight(bot.x, bot.z, bot.y);
+    this.finisherInWater = wLvl > -500 && finGy < wLvl - 0.5;
+    if (this.finisherInWater) {
+      this.playerY = wLvl - 1.48;
+      bot.y = wLvl - 1.52;
+      gameAudio.playWaterSplash(false);
+      for (let b = 0; b < 6; b++) {
+        this.spawnWaterBubble(
+          bot.x + (Math.random() - 0.5) * 0.9,
+          bot.y + 0.35 + Math.random() * 0.3,
+          bot.z + (Math.random() - 0.5) * 0.9
+        );
+      }
+    } else {
+      bot.y = finGy;
+    }
     bot.yaw = faceYaw;
 
     gameAudio.playFinisherStart();
     this.publishHud();
+  }
+
+  private spawnWaterBubble(x: number, y: number, z: number) {
+    if (this.waterBubbles.length > 40) return;
+    const mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.065 + Math.random() * 0.055, 6, 6),
+      new THREE.MeshBasicMaterial({
+        color: 0xe0f2fe,
+        transparent: true,
+        opacity: 0.72,
+      })
+    );
+    mesh.position.set(x, y, z);
+    this.matchGroup.add(mesh);
+    this.waterBubbles.push({
+      mesh,
+      vy: 1.15 + Math.random() * 0.85,
+      life: 0,
+      maxLife: 0.55 + Math.random() * 0.45,
+    });
   }
 
   private findNearbyPrompt(): LootPromptInfo | null {
@@ -8801,7 +9201,9 @@ export class FirestormEngine {
       mapId: this.mapId,
       matchMode: this.matchMode,
       teamSize: this.teamSize,
+      gladiatorArenaId: this.gladiatorArenaId,
       goldEarned,
+      abandoned: this.abandoned,
     });
   }
 
@@ -8983,6 +9385,7 @@ export class FirestormEngine {
       mapId: this.mapId,
       matchMode: this.matchMode,
       teamSize: this.teamSize,
+      gladiatorArenaId: this.gladiatorArenaId,
       squadMembers,
       gladiatorsRound:
         this.matchMode === 'gladiadores'
@@ -8993,6 +9396,26 @@ export class FirestormEngine {
               enemyWins: this.gladEnemyWins,
               roundCountdown: Math.ceil(this.gladRoundCountdown),
               roundBanner: this.gladRoundBanner,
+              arenaId: this.gladiatorArenaId,
+              arenaName: GLADIATOR_ARENAS.find((a) => a.id === this.gladiatorArenaId)?.name || 'Coliseu Tático',
+            }
+          : undefined,
+      trainingStats:
+        this.matchMode === 'treinamento'
+          ? {
+              lastDamage: this.trainingLastDamage,
+              dps: Math.round(
+                this.trainingDamageWindow.reduce((sum, e) => sum + e.dmg, 0) / 3.0
+              ),
+              totalHits: this.trainingTotalHits,
+              rangeZone:
+                this.playerX < -15 && Math.abs(this.playerZ) < 14
+                  ? 'Piscina Tática'
+                  : this.playerZ < -12
+                  ? 'Estande de Tiro'
+                  : this.playerX > 18
+                  ? 'Pista de Grau'
+                  : 'Zona de Combate',
             }
           : undefined,
       isStreetView: this.isStreetView,
@@ -9031,6 +9454,7 @@ export class FirestormEngine {
       isExecutingFinisher: this.finisherTimer > 0,
       finisherWeaponId: this.finisherWeaponId,
       finisherTargetName: this.finisherTargetName,
+      finisherInWater: this.finisherInWater,
       hasJetpack: this.hasJetpack,
       jetpackFuel: Math.round(this.jetpackFuel),
       jetpackActive: this.jetpackActive,

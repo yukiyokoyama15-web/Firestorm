@@ -11,6 +11,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Search,
   Shield,
   ShoppingBag,
   Smile,
@@ -18,6 +19,7 @@ import {
   UserCheck,
   Volume2,
   VolumeX,
+  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -141,6 +143,8 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [toastType, setToastType] = useState<'success' | 'warn'>('success');
   const [emoteProgress, setEmoteProgress] = useState(0);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [rarityFilter, setRarityFilter] = useState<'all' | 'raro' | 'epico' | 'lendario'>('all');
 
   // Keep refs updated for the 3D render loop
   const autoRotateRef = useRef(autoRotate);
@@ -542,6 +546,82 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
     []
   );
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredExclusiveEmotes = useMemo(
+    () =>
+      exclusiveEmotesList.filter((e) => {
+        if (rarityFilter !== 'all' && (e.rarity || 'epico') !== rarityFilter) return false;
+        if (!normalizedQuery) return true;
+        return (
+          e.name.toLowerCase().includes(normalizedQuery) ||
+          e.description.toLowerCase().includes(normalizedQuery)
+        );
+      }),
+    [exclusiveEmotesList, rarityFilter, normalizedQuery]
+  );
+  const filteredStandardEmotes = useMemo(
+    () =>
+      standardEmotesList.filter((e) => {
+        if (rarityFilter !== 'all' && (e.rarity || 'raro') !== rarityFilter) return false;
+        if (!normalizedQuery) return true;
+        return (
+          e.name.toLowerCase().includes(normalizedQuery) ||
+          e.description.toLowerCase().includes(normalizedQuery)
+        );
+      }),
+    [standardEmotesList, rarityFilter, normalizedQuery]
+  );
+  const filteredChars = useMemo(
+    () =>
+      (Object.keys(CHARACTERS) as CharacterId[]).filter((cid) => {
+        if (!normalizedQuery) return true;
+        const c = CHARACTERS[cid];
+        return (
+          c.name.toLowerCase().includes(normalizedQuery) ||
+          c.skillName.toLowerCase().includes(normalizedQuery) ||
+          c.title.toLowerCase().includes(normalizedQuery)
+        );
+      }),
+    [normalizedQuery]
+  );
+  const filteredWeapons = useMemo(
+    () =>
+      (Object.keys(WEAPONS) as WeaponId[]).filter((wid) => {
+        if (!normalizedQuery) return true;
+        const w = WEAPONS[wid];
+        return (
+          w.name.toLowerCase().includes(normalizedQuery) ||
+          w.category.toLowerCase().includes(normalizedQuery)
+        );
+      }),
+    [normalizedQuery]
+  );
+  const filteredSkins = useMemo(
+    () =>
+      (Object.keys(WEAPON_SKINS) as WeaponSkinId[]).filter((sid) => {
+        if (!normalizedQuery) return true;
+        const sk = WEAPON_SKINS[sid];
+        return (
+          sk.name.toLowerCase().includes(normalizedQuery) ||
+          sk.tagline.toLowerCase().includes(normalizedQuery)
+        );
+      }),
+    [normalizedQuery]
+  );
+  const filteredGlooSkins = useMemo(
+    () =>
+      (Object.keys(GLOO_SKINS) as GlooSkinId[]).filter((gid) => {
+        if (!normalizedQuery) return true;
+        const gs = GLOO_SKINS[gid];
+        return gs.name.toLowerCase().includes(normalizedQuery);
+      }),
+    [normalizedQuery]
+  );
+  const unlockedExclusiveCount = useMemo(
+    () => exclusiveEmotesList.filter((e) => Boolean(claimedMap[`emote:${e.id}`])).length,
+    [exclusiveEmotesList, claimedMap]
+  );
+
   const currentClaimKey =
     activeTab === 'characters'
       ? `char:${previewChar}`
@@ -721,7 +801,7 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
           {/* 3D Emote Interactive Testing Controls Overlay (for Emote Tabs) */}
           {isEmoteTab && (
             <div className="absolute top-4 right-4 z-20 flex flex-col items-end gap-2">
-              <div className="flex items-center gap-1.5 rounded-xl border border-amber-500/50 bg-zinc-950/90 p-1.5 shadow-xl backdrop-blur-sm">
+              <div className="flex items-center gap-1.5 rounded-xl border border-amber-500/50 bg-zinc-950/92 p-1.5 shadow-xl">
                 <button
                   onClick={() => handleTestEmote3D()}
                   className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-amber-400 to-orange-500 px-3 py-1.5 text-xs font-black text-zinc-950 hover:brightness-110 active:scale-95 cursor-pointer shadow-md"
@@ -914,14 +994,14 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
           <div className="grid grid-cols-6 gap-1 border-b border-zinc-800 bg-zinc-900 p-1.5">
             {(
               [
-                ['exclusive_emotes', 'VIP Ouros', Sparkles, true],
-                ['emotes', 'Emotes', Smile, false],
-                ['characters', 'Heróis', UserCheck, false],
-                ['weapons', 'Armas', Crosshair, false],
-                ['skins', 'Skins', Palette, false],
-                ['gloo', 'Gel', Shield, false],
+                ['exclusive_emotes', 'VIP Ouros', Sparkles, true, `${unlockedExclusiveCount}/${exclusiveEmotesList.length}`],
+                ['emotes', 'Emotes', Smile, false, `${standardEmotesList.length}`],
+                ['characters', 'Heróis', UserCheck, false, `${Object.keys(CHARACTERS).length}`],
+                ['weapons', 'Armas', Crosshair, false, `${Object.keys(WEAPONS).length}`],
+                ['skins', 'Skins', Palette, false, `${Object.keys(WEAPON_SKINS).length}`],
+                ['gloo', 'Gel', Shield, false, `${Object.keys(GLOO_SKINS).length}`],
               ] as const
-            ).map(([tabKey, label, Icon, isNew]) => (
+            ).map(([tabKey, label, Icon, isNew, countLabel]) => (
               <button
                 key={tabKey}
                 onClick={() => {
@@ -934,7 +1014,7 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
                     handleTestEmote3D('booyah_dance');
                   }
                 }}
-                className={`relative flex flex-col items-center justify-center gap-1 rounded-lg py-2 px-1 text-[11px] font-bold transition-all cursor-pointer ${
+                className={`relative flex flex-col items-center justify-center gap-0.5 rounded-lg py-2 px-1 text-[11px] font-bold transition-all cursor-pointer ${
                   activeTab === tabKey
                     ? 'bg-amber-500 text-zinc-950 shadow-md'
                     : 'text-zinc-300 hover:bg-zinc-800'
@@ -946,9 +1026,61 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
                   </span>
                 )}
                 <Icon className="h-4 w-4" />
-                <span className="truncate max-w-[62px]">{label}</span>
+                <span className="truncate max-w-[62px] leading-tight">{label}</span>
+                <span className={`text-[9px] font-mono-num leading-none ${activeTab === tabKey ? 'text-zinc-900' : 'text-zinc-500'}`}>
+                  {countLabel}
+                </span>
               </button>
             ))}
+          </div>
+
+          {/* Search & Rarity Filter Toolbar */}
+          <div className="border-b border-zinc-800/90 bg-zinc-900/60 px-3.5 py-2.5 space-y-2">
+            <div className="relative flex items-center">
+              <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-zinc-500" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Buscar item na loja..."
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-1.5 pl-8 pr-7 text-xs text-white placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2 text-zinc-500 hover:text-white cursor-pointer"
+                  aria-label="Limpar busca"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+            {isEmoteTab && (
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    ['all', 'Todos'],
+                    ['lendario', 'Lendário'],
+                    ['epico', 'Épico'],
+                    ['raro', 'Raro'],
+                  ] as const
+                ).map(([rarKey, rarLabel]) => (
+                  <button
+                    key={rarKey}
+                    type="button"
+                    onClick={() => setRarityFilter(rarKey)}
+                    className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition-colors cursor-pointer ${
+                      rarityFilter === rarKey
+                        ? 'bg-amber-500 text-zinc-950'
+                        : 'bg-zinc-900 text-zinc-400 hover:text-white border border-zinc-800'
+                    }`}
+                  >
+                    {rarLabel}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Catalog Item Cards */}
@@ -957,16 +1089,26 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
             {activeTab === 'exclusive_emotes' && (
               <div className="space-y-2">
                 <div className="rounded-xl border border-amber-500/40 bg-gradient-to-r from-amber-500/10 to-orange-500/10 p-2.5">
-                  <div className="flex items-center gap-1.5 text-xs font-black text-amber-300">
-                    <Sparkles className="h-4 w-4 text-amber-400" />
-                    <span>EMOTES EXCLUSIVOS DE OURO</span>
+                  <div className="flex items-center justify-between text-xs font-black text-amber-300">
+                    <span className="flex items-center gap-1.5">
+                      <Sparkles className="h-4 w-4 text-amber-400" />
+                      EMOTES EXCLUSIVOS DE OURO
+                    </span>
+                    <span className="font-mono-num text-[10px] text-amber-200">
+                      {unlockedExclusiveCount}/{exclusiveEmotesList.length}
+                    </span>
                   </div>
                   <p className="text-[11px] text-zinc-300 mt-0.5 leading-snug">
                     Teste animações 3D exclusivas ao vivo no seu boneco antes de adquirir com os ouros das partidas!
                   </p>
                 </div>
 
-                {exclusiveEmotesList.map((em) => {
+                {filteredExclusiveEmotes.length === 0 ? (
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 text-center text-xs text-zinc-400">
+                    Nenhum emote encontrado para esse filtro.
+                  </div>
+                ) : (
+                  filteredExclusiveEmotes.map((em) => {
                   const isPreview = previewEmote === em.id;
                   const itemClaimKey = `emote:${em.id}`;
                   const isItemClaimed = Boolean(claimedMap[itemClaimKey]);
@@ -982,6 +1124,8 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
                       className={`w-full flex items-center justify-between gap-3 rounded-xl border p-3 text-left transition-all cursor-pointer ${
                         isPreview
                           ? 'border-amber-400 bg-amber-500/15 shadow-lg shadow-amber-500/10'
+                          : em.rarity === 'lendario'
+                          ? 'border-amber-500/35 bg-zinc-900/90 hover:border-amber-400'
                           : 'border-zinc-800 bg-zinc-900/80 hover:border-amber-500/50'
                       }`}
                     >
@@ -994,7 +1138,13 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
                             <span className="font-display text-sm font-black text-white truncate">
                               {em.name}
                             </span>
-                            <span className="rounded bg-amber-500/20 text-amber-300 px-1.5 py-0.2 text-[9px] font-bold uppercase">
+                            <span
+                              className={`rounded px-1.5 py-0.2 text-[9px] font-bold uppercase ${
+                                em.rarity === 'lendario'
+                                  ? 'bg-amber-500/25 text-amber-300'
+                                  : 'bg-purple-500/25 text-purple-300'
+                              }`}
+                            >
                               {em.rarity}
                             </span>
                           </div>
@@ -1027,14 +1177,15 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
                       </div>
                     </button>
                   );
-                })}
+                })
+                )}
               </div>
             )}
 
             {/* Standard Emotes Tab */}
             {activeTab === 'emotes' && (
               <div className="space-y-2">
-                {standardEmotesList.map((em) => {
+                {filteredStandardEmotes.map((em) => {
                   const isPreview = previewEmote === em.id;
                   return (
                     <button
@@ -1072,7 +1223,7 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
 
             {/* Characters Tab */}
             {activeTab === 'characters' &&
-              (Object.keys(CHARACTERS) as CharacterId[]).map((cid) => {
+              filteredChars.map((cid) => {
                 const c = CHARACTERS[cid];
                 const isPreview = previewChar === cid;
                 const isEq = selectedChar === cid;
@@ -1112,7 +1263,7 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
 
             {/* Weapons Tab */}
             {activeTab === 'weapons' &&
-              (Object.keys(WEAPONS) as WeaponId[]).map((wid) => {
+              filteredWeapons.map((wid) => {
                 const w = WEAPONS[wid];
                 const isPreview = previewWeapon === wid;
                 const isEq = selectedWeapon === wid;
@@ -1146,7 +1297,7 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
 
             {/* Skins Tab */}
             {activeTab === 'skins' &&
-              (Object.keys(WEAPON_SKINS) as WeaponSkinId[]).map((sid) => {
+              filteredSkins.map((sid) => {
                 const sk = WEAPON_SKINS[sid];
                 const isPreview = previewSkin === sid;
                 const isEq = selectedSkin === sid;
@@ -1184,7 +1335,7 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
 
             {/* Gloo Walls Tab */}
             {activeTab === 'gloo' &&
-              (Object.keys(GLOO_SKINS) as GlooSkinId[]).map((gid) => {
+              filteredGlooSkins.map((gid) => {
                 const gs = GLOO_SKINS[gid];
                 const isPreview = previewGloo === gid;
                 const isEq = selectedGlooSkin === gid;

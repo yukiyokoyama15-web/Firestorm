@@ -892,6 +892,7 @@ export function createMotorcycleModel(
   exhaustFlames: THREE.Mesh[];
 } {
   const group = new THREE.Group();
+  group.rotation.order = 'YXZ';
   const wheels: THREE.Group[] = [];
   const exhaustFlames: THREE.Mesh[] = [];
 
@@ -2422,7 +2423,10 @@ export interface CharacterPoseOptions {
   finisherWeaponId?: WeaponId | null;
   finisherProgress?: number;
   swimming?: boolean;
+  inWater?: boolean;
   surfing?: boolean;
+  wheeliePitch?: number;
+  isMotorcycle?: boolean;
   hasJetpack?: boolean;
   jetpackThrusting?: boolean;
   cutsceneSkillId?: CharacterId | null;
@@ -2813,7 +2817,10 @@ function applyCharacterRigPose(
     finisherWeaponId = null,
     finisherProgress = 0,
     swimming = false,
+    inWater = false,
     surfing = false,
+    wheeliePitch = 0,
+    isMotorcycle = false,
     hasJetpack = false,
     jetpackThrusting = false,
     cutsceneSkillId = null,
@@ -2939,7 +2946,92 @@ function applyCharacterRigPose(
     return;
   }
 
+  if (finisherWeaponId && inWater) {
+    // Dedicated Underwater Execution Animation: plunge beneath surface, pin & eliminate drowning foe!
+    const p = THREE.MathUtils.clamp(finisherProgress, 0, 1);
+    const lerp = THREE.MathUtils.lerp;
+    const smooth01 = (a: number, b: number) => {
+      const t = THREE.MathUtils.clamp((p - a) / (b - a), 0, 1);
+      return t * t * (3 - 2 * t);
+    };
+    const submerge = smooth01(0, 0.25) * (1 - smooth01(0.84, 1));
+    const impact = p >= 0.56 && p < 0.78 ? Math.sin(THREE.MathUtils.clamp((p - 0.56) / 0.22, 0, 1) * Math.PI) : 0;
+    const thrash = Math.sin(time * 18) * 0.08 * submerge;
+    rig.weaponMount.visible = true;
+    rig.torso.position.y = 0.92;
+    rig.bodyPivot.position.y = lerp(0.18, -0.44, submerge) + Math.sin(p * Math.PI * 3) * 0.04;
+    rig.bodyPivot.rotation.set(0.68 * submerge - 0.28 * impact, lerp(0, -0.35, smooth01(0.15, 0.5)), thrash);
+    rig.torso.rotation.set(0.24 * submerge - 0.2 * impact, 0.16 * submerge, 0);
+    rig.head.rotation.set(0.32 * submerge, -0.1, 0);
+    if (finisherWeaponId === 'katana') {
+      const slash = smooth01(0.26, 0.72);
+      rig.rightArm.rotation.set(lerp(-2.35, -0.42, slash), -0.3, lerp(0.45, -0.5, slash));
+      rig.rightElbow.rotation.set(-0.55, 0, 0);
+      rig.leftArm.rotation.set(-1.35 * submerge, 0.48, -0.25);
+      rig.leftElbow.rotation.set(-0.62, 0, 0);
+    } else {
+      rig.rightArm.rotation.set(-1.05 - impact * 0.65, -0.14, 0.16);
+      rig.rightElbow.rotation.set(-0.35 - impact * 0.45, 0, 0);
+      rig.leftArm.rotation.set(-1.12 - impact * 0.35, 0.44, -0.18);
+      rig.leftElbow.rotation.set(-0.48, 0, 0);
+    }
+    // Underwater stabilizing frog-kick legs
+    const kick = Math.sin(time * 10);
+    rig.leftLeg.rotation.set(-0.45 + kick * 0.38, 0, -0.18);
+    rig.rightLeg.rotation.set(-0.45 - kick * 0.38, 0, 0.18);
+    rig.leftKnee.rotation.set(0.68 + Math.max(0, -kick) * 0.4, 0, 0);
+    rig.rightKnee.rotation.set(0.68 + Math.max(0, kick) * 0.4, 0, 0);
+    return;
+  }
+
+  if (downed && (inWater || swimming)) {
+    // Floating / Drowning knockdown struggle at the water surface ("boiar se afogando")
+    rig.weaponMount.visible = false;
+    const flail = time * 6.8;
+    const gasp = Math.sin(time * 4.4);
+    const bob = Math.sin(time * 3.6);
+    rig.bodyPivot.position.y = 0.28 + bob * 0.085;
+    // Semi-reclined bobbing posture struggling to keep face above waves
+    rig.bodyPivot.rotation.set(-0.78 + gasp * 0.16, Math.sin(time * 2.1) * 0.22, Math.sin(flail * 0.65) * 0.22);
+    rig.torso.position.y = 0.92;
+    rig.torso.rotation.set(-0.14 + gasp * 0.1, Math.sin(flail * 0.5) * 0.18, Math.cos(flail * 0.5) * 0.12);
+    // Head tilted upward gasping for air
+    rig.head.rotation.set(0.68 + gasp * 0.18, Math.sin(time * 3.1) * 0.34, Math.sin(flail * 0.7) * 0.1);
+    // Desperate splashing / flailing arms trying to float
+    rig.leftArm.rotation.set(-1.75 + Math.sin(flail) * 0.85, 0.22, -0.75 - Math.cos(flail) * 0.45);
+    rig.rightArm.rotation.set(-1.75 - Math.sin(flail + 0.9) * 0.85, -0.22, 0.75 + Math.cos(flail + 0.9) * 0.45);
+    rig.leftElbow.rotation.set(-0.55 - Math.max(0, Math.sin(flail)) * 0.65, 0, 0);
+    rig.rightElbow.rotation.set(-0.55 - Math.max(0, -Math.sin(flail + 0.9)) * 0.65, 0, 0);
+    // Treading/kicking legs underwater
+    rig.leftLeg.rotation.set(-0.32 + Math.sin(flail * 1.15) * 0.48, 0, -0.16);
+    rig.rightLeg.rotation.set(-0.32 - Math.sin(flail * 1.15) * 0.48, 0, 0.16);
+    rig.leftKnee.rotation.set(0.55 + Math.max(0, -Math.sin(flail * 1.15)) * 0.5, 0, 0);
+    rig.rightKnee.rotation.set(0.55 + Math.max(0, Math.sin(flail * 1.15)) * 0.5, 0, 0);
+    return;
+  }
+
   if (swimming) {
+    if (aiming && hasWeapon) {
+      // Player tries to aim/shoot from water: braces upright treading water so weapon clears the surface!
+      const tread = time * 5.8;
+      const clampedPitch = THREE.MathUtils.clamp(aimPitch, -0.85, 0.85);
+      rig.weaponMount.visible = true;
+      rig.bodyPivot.position.y = 0.28 + Math.sin(time * 3.2) * 0.04;
+      rig.bodyPivot.rotation.set(0.08, 0, Math.sin(tread * 0.5) * 0.04);
+      rig.torso.position.y = 0.92;
+      rig.torso.rotation.set(THREE.MathUtils.clamp(-clampedPitch * 0.25, -0.25, 0.25), 0.12, 0);
+      rig.head.rotation.set(THREE.MathUtils.clamp(-clampedPitch * 0.45, -0.35, 0.35), headLookYaw * 0.5, 0);
+      rig.leftArm.rotation.set(-1.35 - clampedPitch * 0.65 - recoil * 0.18, 0.48, -0.12);
+      rig.leftElbow.rotation.set(-0.42, 0, 0);
+      rig.rightArm.rotation.set(-1.38 - clampedPitch * 0.72 - recoil * 0.36, -0.12, 0.08);
+      rig.rightElbow.rotation.set(-0.22 - recoil * 0.18, 0, 0);
+      rig.leftLeg.rotation.set(-0.25 + Math.sin(tread) * 0.42, 0, -0.15);
+      rig.rightLeg.rotation.set(-0.25 - Math.sin(tread) * 0.42, 0, 0.15);
+      rig.leftKnee.rotation.set(0.58 + Math.max(0, -Math.sin(tread)) * 0.4, 0, 0);
+      rig.rightKnee.rotation.set(0.58 + Math.max(0, Math.sin(tread)) * 0.4, 0, 0);
+      return;
+    }
+
     // Freestyle/breaststroke swimming animation at water surface
     const strokeSpeed = speed > 0.8 ? 7.2 : 2.6;
     const sp = time * strokeSpeed;
@@ -3241,6 +3333,44 @@ function applyCharacterRigPose(
   }
 
   if (seated) {
+    if (isMotorcycle) {
+      const wPitch = Math.max(0, wheeliePitch);
+      const isWheelie = wPitch > 0.08;
+      // Lowered saddle straddle pose so rider stays firmly seated on moto saddle even in deep wheelie
+      rig.bodyPivot.position.y = -0.34;
+      rig.bodyPivot.rotation.x = isDriver ? 0.18 - wPitch * 0.12 : 0.12 - wPitch * 0.1;
+      rig.torso.position.y = 0.9;
+      // Rider leans back slightly & counter-balances chest/head forward during "grau"
+      rig.torso.rotation.x = isWheelie ? wPitch * 0.22 : 0.08;
+      rig.head.rotation.set(isWheelie ? wPitch * 0.32 : -0.08, 0, 0);
+      rig.leftLeg.rotation.set(-1.14, 0.14, -0.22);
+      rig.rightLeg.rotation.set(-1.14, -0.14, 0.22);
+      rig.leftKnee.rotation.set(1.38, 0, 0);
+      rig.rightKnee.rotation.set(1.38, 0, 0);
+      if (isDriver) {
+        rig.weaponMount.visible = false;
+        const steerWave = Math.sin(time * 1.4) * 0.035;
+        const armReach = -1.26 - (isWheelie ? wPitch * 0.24 : 0);
+        rig.leftArm.rotation.set(armReach, 0.18, -0.14 + steerWave);
+        rig.rightArm.rotation.set(armReach, -0.18, 0.14 + steerWave);
+        rig.leftElbow.rotation.set(-0.34 + (isWheelie ? 0.16 : 0), 0, 0);
+        rig.rightElbow.rotation.set(-0.34 + (isWheelie ? 0.16 : 0), 0, 0);
+      } else if (aiming) {
+        rig.weaponMount.visible = hasWeapon;
+        rig.leftArm.rotation.set(-1.16, 0.48, -0.14);
+        rig.leftElbow.rotation.set(-0.4, 0, 0);
+        rig.rightArm.rotation.set(-1.26 - recoil * 0.34, -0.14, 0.08);
+        rig.rightElbow.rotation.set(-0.24 - recoil * 0.18, 0, 0);
+      } else {
+        rig.weaponMount.visible = hasWeapon;
+        rig.leftArm.rotation.set(-0.95, 0.14, -0.18);
+        rig.leftElbow.rotation.set(-0.58, 0, 0);
+        rig.rightArm.rotation.set(-0.95, -0.14, 0.18);
+        rig.rightElbow.rotation.set(-0.58, 0, 0);
+      }
+      return;
+    }
+
     rig.bodyPivot.position.y = -0.22;
     rig.bodyPivot.rotation.x = isDriver ? 0.08 : 0.04;
     rig.torso.position.y = 0.9;

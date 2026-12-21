@@ -1,7 +1,8 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { ArrowUpRight, Check, ChevronRight, Crown, Download, RotateCcw, Share2, Skull, TrendingDown } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronRight, Crown, Download, RotateCcw, Share2, Skull, TrendingDown, TrendingUp } from 'lucide-react';
 import capturaBooyahImg from '../../Captura de tela 2026-12-07 182520.png';
 import imagesBooyahImg from '../../images.png';
+import { GLADIATOR_ARENAS } from '../game/constants';
 import { getRankInfo } from '../game/ranks';
 import { GameSettings, MapId, MatchResult } from '../game/types';
 import { RankEmblem } from './RankBadge';
@@ -79,16 +80,14 @@ export const MatchResultModal: React.FC<MatchResultModalProps> = ({
   const mins = Math.floor(result.survivalTime / 60);
   const secs = Math.floor(result.survivalTime % 60);
 
-  const currentRank = useMemo(
-    () => (currentRp !== null && currentRp !== undefined ? getRankInfo(currentRp) : null),
-    [currentRp]
-  );
+  const effectiveRp = currentRp ?? 1000;
+  const currentRank = useMemo(() => getRankInfo(effectiveRp), [effectiveRp]);
   const prevRank = useMemo(
     () => (previousRp !== null && previousRp !== undefined ? getRankInfo(previousRp) : null),
     [previousRp]
   );
-  const promoted = Boolean(currentRank && prevRank && currentRank.tierIndex > prevRank.tierIndex);
-  const demoted = Boolean(currentRank && prevRank && currentRank.tierIndex < prevRank.tierIndex);
+  const promoted = Boolean(prevRank && currentRank.tierIndex > prevRank.tierIndex);
+  const demoted = Boolean(prevRank && currentRank.tierIndex < prevRank.tierIndex);
 
   // High kills (>= 4) -> AK-47 chicken mascot (images.png); fewer kills -> roast chicken platter (Captura de tela)
   const highKillVictory = result.kills >= 4;
@@ -105,12 +104,21 @@ export const MatchResultModal: React.FC<MatchResultModalProps> = ({
       : result.matchMode === 'blitz'
       ? 'Modo Blitz'
       : 'Modo Clássico') + teamSuffix;
+  const gladiatorArenaLabel =
+    GLADIATOR_ARENAS.find((a) => a.id === result.gladiatorArenaId)?.name || 'Arena MD5';
   const mapLabel =
     result.matchMode === 'gladiadores'
-      ? 'Arena MD5'
+      ? gladiatorArenaLabel
       : result.matchMode === 'treinamento'
       ? 'Ilha Treino'
       : MAP_LABELS[result.mapId] || 'Bermuda';
+  const headlineText = result.booyah
+    ? 'BOOYAH!'
+    : result.abandoned
+    ? 'PARTIDA ENCERRADA'
+    : 'ELIMINADO';
+  const hasRpDelta = rpDelta !== undefined && rpDelta !== null;
+  const rpDeltaNum = hasRpDelta ? rpDelta : 0;
   const whatsappHref = useMemo(() => {
     const headline = result.booyah ? 'BOOYAH! #1' : `Top #${result.placement}`;
     const msg = `${headline} no FIRESTORM BR (${modeLabel} - ${mapLabel})! ${result.kills} abates · ${result.damageDealt} de dano · ${result.headshots} capas!`;
@@ -170,7 +178,7 @@ export const MatchResultModal: React.FC<MatchResultModalProps> = ({
 
       ctx.fillStyle = result.booyah ? '#facc15' : '#f87171';
       ctx.font = '900 44px sans-serif';
-      ctx.fillText(result.booyah ? 'BOOYAH!' : 'ELIMINADO', 54, 62);
+      ctx.fillText(headlineText, 54, 62);
 
       // 3. Top-right #1/total
       ctx.textAlign = 'right';
@@ -360,9 +368,34 @@ export const MatchResultModal: React.FC<MatchResultModalProps> = ({
             </div>
           </div>
 
+          <div className="mt-4 flex items-center gap-3 rounded-2xl border border-white/15 bg-zinc-950/90 px-4 py-2.5 shadow-xl">
+            <RankEmblem tierId={currentRank.id} size="md" />
+            <div className="text-left">
+              <div className="flex items-center gap-2">
+                <span className={`font-display text-sm font-black uppercase ${currentRank.textColor}`}>
+                  {currentRank.label}
+                </span>
+                {hasRpDelta && (
+                  <span
+                    className={`rounded-md px-2 py-0.5 font-mono-num text-xs font-black ${
+                      rpDeltaNum > 0
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/50'
+                        : rpDeltaNum < 0
+                        ? 'bg-red-500/20 text-red-300 border border-red-400/50'
+                        : 'bg-zinc-800 text-zinc-300'
+                    }`}
+                  >
+                    {rpDeltaNum >= 0 ? `+${rpDeltaNum}` : rpDeltaNum} RP
+                  </span>
+                )}
+              </div>
+              <div className="font-mono-num text-xs text-zinc-300">{currentRank.rp} RP</div>
+            </div>
+          </div>
+
           <button
             onClick={() => setBooyahStage('summary')}
-            className="animate-booyah-continue mt-8 flex items-center gap-2 rounded-2xl border-2 border-amber-300 bg-gradient-to-r from-amber-400 to-orange-500 px-8 py-3.5 font-display text-base sm:text-lg font-black tracking-wider text-zinc-950 shadow-[0_0_30px_rgba(245,158,11,0.5)] hover:brightness-110 active:scale-95 transition-transform cursor-pointer"
+            className="animate-booyah-continue mt-6 flex items-center gap-2 rounded-2xl border-2 border-amber-300 bg-gradient-to-r from-amber-400 to-orange-500 px-8 py-3.5 font-display text-base sm:text-lg font-black tracking-wider text-zinc-950 shadow-[0_0_30px_rgba(245,158,11,0.5)] hover:brightness-110 active:scale-95 transition-transform cursor-pointer"
           >
             CONTINUAR
             <ChevronRight className="h-5 w-5 stroke-[2.8]" />
@@ -397,12 +430,17 @@ export const MatchResultModal: React.FC<MatchResultModalProps> = ({
           </div>
           <h1
             className={`font-display text-2xl sm:text-4xl md:text-5xl font-black tracking-wide drop-shadow-[0_3px_10px_rgba(0,0,0,0.9)] ${
-              result.booyah ? 'text-yellow-400' : 'text-red-400'
+              result.booyah ? 'text-yellow-400' : result.abandoned ? 'text-amber-300' : 'text-red-400'
             }`}
           >
-            {result.booyah ? 'BOOYAH!' : 'ELIMINADO'}
+            {headlineText}
           </h1>
-          {!result.booyah && result.killerName && (
+          {!result.booyah && result.abandoned && (
+            <p className="text-[11px] sm:text-xs text-amber-200/90 drop-shadow">
+              Você encerrou a partida antes do fim · Pontuação de patente aplicada
+            </p>
+          )}
+          {!result.booyah && !result.abandoned && result.killerName && (
             <p className="text-[11px] sm:text-xs text-zinc-300 drop-shadow">
               Eliminado por <strong className="text-white">{result.killerName}</strong>
             </p>
@@ -529,26 +567,97 @@ export const MatchResultModal: React.FC<MatchResultModalProps> = ({
           )}
         </div>
 
-        {/* Right Side: Cute Roast Chicken / AK-47 Chicken Sticker ("frango do lado") */}
-        {result.booyah ? (
-          <div className="self-end sm:self-center flex flex-col items-center mr-1 sm:mr-4">
-            <img
-              src={booyahBannerImg}
-              alt={highKillVictory ? 'Frango com AK-47 Booyah' : 'Frango Assado Booyah'}
-              className="h-28 sm:h-40 md:h-44 w-auto object-contain drop-shadow-[0_10px_22px_rgba(0,0,0,0.85)]"
-            />
-            <span className="mt-1 font-display text-xs sm:text-sm font-black tracking-widest text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
-              BOOYAH!
-            </span>
+        {/* Right Side: LARGE Patente & RP Card + Booyah Chicken */}
+        <div className="self-center sm:self-center flex flex-col sm:flex-row items-center gap-3 sm:gap-4 mr-0 sm:mr-2">
+          {result.booyah && (
+            <div className="hidden md:flex flex-col items-center">
+              <img
+                src={booyahBannerImg}
+                alt={highKillVictory ? 'Frango com AK-47 Booyah' : 'Frango Assado Booyah'}
+                className="h-32 md:h-40 w-auto object-contain drop-shadow-[0_10px_22px_rgba(0,0,0,0.85)]"
+              />
+              <span className="mt-1 font-display text-xs font-black tracking-widest text-yellow-300 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
+                BOOYAH!
+              </span>
+            </div>
+          )}
+
+          {/* Large Prominent Rank & RP Showcase Panel */}
+          <div
+            className={`w-64 sm:w-72 rounded-2xl border-2 bg-zinc-950/92 p-4 text-center shadow-2xl flex flex-col items-center gap-2 ${currentRank.borderClass}`}
+            style={{ boxShadow: `0 0 42px ${currentRank.glowColor}` }}
+          >
+            <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-[0.2em] text-zinc-400">
+              <span>SUA PATENTE</span>
+              {result.abandoned && !result.booyah && (
+                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] text-amber-300">
+                  SAÍDA
+                </span>
+              )}
+            </div>
+
+            <RankEmblem tierId={currentRank.id} size="xl" />
+
+            <div>
+              <div className={`font-display text-2xl sm:text-3xl font-black tracking-wide uppercase leading-none ${currentRank.textColor}`}>
+                {currentRank.label}
+              </div>
+              <div className="mt-1 font-mono-num text-sm font-black text-white">
+                {currentRank.rp.toLocaleString('pt-BR')} RP
+              </div>
+            </div>
+
+            {/* +RP / -RP Delta Pill */}
+            <div
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-1.5 font-mono-num text-base font-black ${
+                !hasRpDelta
+                  ? 'border-zinc-700 bg-zinc-900 text-zinc-300'
+                  : rpDeltaNum > 0
+                  ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-300 shadow-[0_0_18px_rgba(16,185,129,0.28)]'
+                  : rpDeltaNum < 0
+                  ? 'border-red-400/70 bg-red-500/20 text-red-300 shadow-[0_0_18px_rgba(239,68,68,0.28)]'
+                  : 'border-zinc-700 bg-zinc-900 text-zinc-300'
+              }`}
+            >
+              {hasRpDelta && rpDeltaNum > 0 && <TrendingUp className="h-4 w-4" />}
+              {hasRpDelta && rpDeltaNum < 0 && <TrendingDown className="h-4 w-4" />}
+              <span>
+                {result.matchMode === 'treinamento'
+                  ? 'MODO TREINO (0 RP)'
+                  : hasRpDelta
+                  ? `${rpDeltaNum > 0 ? `+${rpDeltaNum}` : rpDeltaNum} RP`
+                  : '0 RP'}
+              </span>
+            </div>
+
+            {promoted && prevRank && (
+              <div className="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 border border-amber-400/60 px-2.5 py-1 text-[11px] font-black text-amber-300 animate-pulse">
+                <ArrowUpRight className="h-3.5 w-3.5" />
+                SUBIU DE PATENTE! {prevRank.label} → {currentRank.label}
+              </div>
+            )}
+            {demoted && prevRank && (
+              <div className="inline-flex items-center gap-1 rounded-lg bg-red-500/20 border border-red-400/60 px-2.5 py-1 text-[11px] font-black text-red-300">
+                <TrendingDown className="h-3.5 w-3.5" />
+                CAIU PARA {currentRank.label.toUpperCase()}
+              </div>
+            )}
+
+            <div className="w-full space-y-1 pt-1">
+              <div className="h-2.5 w-full overflow-hidden rounded-full bg-zinc-900 border border-zinc-700/80">
+                <div
+                  className={`h-full rounded-full bg-gradient-to-r ${currentRank.barClass} transition-all duration-500`}
+                  style={{ width: `${Math.max(6, currentRank.progressPct)}%` }}
+                />
+              </div>
+              <div className="font-mono-num text-[10px] text-zinc-400">
+                {currentRank.nextTier
+                  ? `Faltam ${currentRank.rpToNext} RP p/ ${currentRank.nextTier.label}`
+                  : 'Patente Máxima Alcançada!'}
+              </div>
+            </div>
           </div>
-        ) : (
-          <div className="self-end sm:self-center flex flex-col items-center mr-2 sm:mr-6 rounded-xl border border-red-500/40 bg-black/78 px-4 py-3 text-center">
-            <Skull className="h-10 w-10 text-red-400 mb-1" />
-            <span className="font-display text-xs font-bold tracking-wider text-red-200 uppercase">
-              FIM DE COMBATE
-            </span>
-          </div>
-        )}
+        </div>
       </div>
 
       {/* BOTTOM BAR: Mode/Map + Logo (left) and COMPARTILHAR + VOLTAR (right) */}

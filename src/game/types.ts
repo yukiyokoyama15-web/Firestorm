@@ -111,6 +111,8 @@ export type TeamSize = 'solo' | 'duo' | 'squad';
 
 export type MapId = 'bermuda2' | 'bermuda' | 'inubia' | 'laguna';
 
+export type GladiatorArenaId = 'coliseu' | 'fabrica' | 'deserto' | 'templo';
+
 export interface CharacterConfig {
   id: CharacterId;
   name: string;
@@ -344,6 +346,7 @@ export interface HudSnapshot {
   mapId: MapId;
   matchMode: MatchMode;
   teamSize: TeamSize;
+  gladiatorArenaId?: GladiatorArenaId;
   squadMembers: SquadMemberHud[];
   gladiatorsRound?: {
     round: number;
@@ -352,6 +355,14 @@ export interface HudSnapshot {
     enemyWins: number;
     roundCountdown: number;
     roundBanner: string | null;
+    arenaId?: GladiatorArenaId;
+    arenaName?: string;
+  };
+  trainingStats?: {
+    lastDamage: number;
+    dps: number;
+    totalHits: number;
+    rangeZone: string;
   };
   isStreetView: boolean;
   gold: number;
@@ -378,6 +389,7 @@ export interface HudSnapshot {
   isExecutingFinisher: boolean;
   finisherWeaponId?: WeaponId | null;
   finisherTargetName?: string | null;
+  finisherInWater?: boolean;
   hasJetpack: boolean;
   jetpackFuel: number;
   jetpackActive: boolean;
@@ -416,7 +428,9 @@ export interface MatchResult {
   mapId: MapId;
   matchMode: MatchMode;
   teamSize?: TeamSize;
+  gladiatorArenaId?: GladiatorArenaId;
   goldEarned: number;
+  abandoned?: boolean;
 }
 
 export interface ServerUser {
@@ -554,6 +568,7 @@ export interface RemotePlayerState {
   crouching: boolean;
   prone?: boolean;
   downed?: boolean;
+  swimming?: boolean;
   aiming: boolean;
   speed: number;
   alive: boolean;
@@ -583,6 +598,7 @@ export interface SyncedBotState {
   ip: boolean;
   a: boolean;
   d?: boolean;
+  s?: boolean;
   w?: WeaponId;
 }
 

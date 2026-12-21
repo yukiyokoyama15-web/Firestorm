@@ -33,6 +33,7 @@ import {
 } from './game/liveUpdate';
 import { FirestormEngine } from './game/engine';
 import {
+  calcRpDelta,
   createFirebaseRoom,
   ensureDefaultFirebaseRooms,
   ensureFirebaseProfile,
@@ -67,6 +68,7 @@ import {
   FloatingDamage,
   GameScreen,
   GameSettings,
+  GladiatorArenaId,
   GlooSkinId,
   HudSnapshot,
   KillBannerEvent,
@@ -87,6 +89,29 @@ import {
 } from './game/types';
 
 const delay = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+const GUEST_RP_STORAGE_KEY = 'fsr_guest_rp_v1';
+
+function loadGuestRp(): number {
+  try {
+    const raw = localStorage.getItem(GUEST_RP_STORAGE_KEY);
+    if (raw) {
+      const n = Number(raw);
+      if (Number.isFinite(n) && n >= 0) return Math.round(n);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 1000;
+}
+
+function saveGuestRp(rp: number) {
+  try {
+    localStorage.setItem(GUEST_RP_STORAGE_KEY, String(Math.max(0, Math.round(rp))));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const detectMobileDevice = (): boolean => {
   if (typeof window === 'undefined') return false;
@@ -116,6 +141,7 @@ export default function App() {
   const [matchMode, setMatchMode] = useState<MatchMode>('classic');
   const [teamSize, setTeamSize] = useState<TeamSize>('solo');
   const [selectedMap, setSelectedMap] = useState<MapId>('bermuda2');
+  const [selectedGladiatorArena, setSelectedGladiatorArena] = useState<GladiatorArenaId>('coliseu');
   const [showWorldMap, setShowWorldMap] = useState(false);
   const [showFriends, setShowFriends] = useState(false);
   const [showShop, setShowShop] = useState(false);
@@ -204,6 +230,7 @@ export default function App() {
   const selectedCharRef = useRef<CharacterId>(selectedChar);
   const selectedWeaponRef = useRef<WeaponId>(selectedWeapon);
   const selectedSkinRef = useRef<WeaponSkinId>(selectedSkin);
+  const selectedGladiatorArenaRef = useRef<GladiatorArenaId>(selectedGladiatorArena);
   const wsConnectedRef = useRef<boolean>(wsConnected);
   const serverHealthRef = useRef<ServerHealthInfo | null>(serverHealth);
   const roomsRef = useRef<OnlineRoomSummary[]>(rooms);
@@ -213,6 +240,7 @@ export default function App() {
   selectedCharRef.current = selectedChar;
   selectedWeaponRef.current = selectedWeapon;
   selectedSkinRef.current = selectedSkin;
+  selectedGladiatorArenaRef.current = selectedGladiatorArena;
   wsConnectedRef.current = wsConnected;
   serverHealthRef.current = serverHealth;
   roomsRef.current = rooms;
@@ -342,6 +370,7 @@ export default function App() {
       voiceRef.current?.stopSession();
       setVoiceState(null);
     }
+    engineRef.current?.setGladiatorArena(selectedGladiatorArenaRef.current);
     engineRef.current?.startMatch(
       selectedCharRef.current,
       selectedSkinRef.current,
@@ -524,12 +553,43 @@ export default function App() {
           setMatchResult(result);
           setScreen('ended');
           setMissionsState(recordMatchMissions(result.kills, result.damageDealt, result.booyah));
+
+          const prevRpFallback = userRef.current?.rankPoints ?? loadGuestRp();
+          const fallbackDelta = calcRpDelta(
+            result.kills,
+            result.booyah,
+            result.placement,
+            result.totalCombatants,
+            result.matchMode,
+            Boolean(result.abandoned)
+          );
+          const fallbackNextRp = Math.max(0, Math.min(100000, prevRpFallback + fallbackDelta));
+          const applyLocalFallbackRp = () => {
+            saveGuestRp(fallbackNextRp);
+            setLastPrevRp(prevRpFallback);
+            setLastRpDelta(fallbackDelta);
+            setUser((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    kills: prev.kills + result.kills,
+                    booyahs: prev.booyahs + (result.booyah ? 1 : 0),
+                    matches: prev.matches + 1,
+                    damage: prev.damage + result.damageDealt,
+                    rankPoints: fallbackNextRp,
+                  }
+                : prev
+            );
+          };
+
           const reportPayload = {
             kills: result.kills,
             damageDealt: result.damageDealt,
             booyah: result.booyah,
             placement: result.placement,
             mode: result.matchMode,
+            totalCombatants: result.totalCombatants,
+            abandoned: Boolean(result.abandoned),
           };
           const reporter = auth.currentUser
             ? recordFirebaseMatchResult(reportPayload)
@@ -537,12 +597,17 @@ export default function App() {
           reporter
             .then((res) => {
               if (res) {
+                saveGuestRp(res.user.rankPoints);
                 setUser(res.user);
                 setLastRpDelta(res.rpDelta);
-                setLastPrevRp(typeof res.previousRp === 'number' ? res.previousRp : null);
+                setLastPrevRp(typeof res.previousRp === 'number' ? res.previousRp : prevRpFallback);
+              } else {
+                applyLocalFallbackRp();
               }
             })
-            .catch(() => {});
+            .catch(() => {
+              applyLocalFallbackRp();
+            });
         },
         onCutsceneUpdate: (st) => {
           setCutsceneState(st);
@@ -634,6 +699,14 @@ export default function App() {
       activeRoom?.hostUid || null
     );
   }, [activeRoom, user?.uid, screen]);
+
+  useEffect(() => {
+    engineRef.current?.setLobbyTeamSize(teamSize);
+  }, [teamSize, screen]);
+
+  useEffect(() => {
+    engineRef.current?.setGladiatorArena(selectedGladiatorArena);
+  }, [selectedGladiatorArena]);
 
   useEffect(() => {
     engineRef.current?.setGlooSkin(selectedGlooSkin);
@@ -1670,6 +1743,9 @@ export default function App() {
           onSelectMode={handleSelectMode}
           onSelectTeamSize={handleSelectTeamSize}
           onSelectMap={handleSelectMap}
+          selectedGladiatorArena={selectedGladiatorArena}
+          onSelectGladiatorArena={setSelectedGladiatorArena}
+          onQuickEmote={handleTriggerEmote}
           onOpenWorldMap={() => setShowWorldMap(true)}
           onOpenFriends={() => setShowFriends(true)}
           onOpenShop={() => setShowShop(true)}
@@ -1864,13 +1940,17 @@ export default function App() {
           onGiveUpDowned={() => engineRef.current?.giveUpDowned()}
           onCloseVending={() => engineRef.current?.closeVendingShop()}
           onBuyVendingItem={(itemId) => engineRef.current?.buyVendingItem(itemId)}
-          onQuitToLobby={handleQuitToLobby}
+          onQuitToLobby={() => engineRef.current?.quitMatchWithResult()}
           onOpenBadApple={handleOpenBadApple}
           onOpenPromo2015={handleOpenPromo2015}
           voiceState={voiceState}
           onToggleVoiceMic={() => void voiceRef.current?.toggleMic()}
           onToggleVoiceSpeaker={() => voiceRef.current?.toggleSpeaker()}
           onTouchWheelie={(active) => engineRef.current?.setTouchWheelie(active)}
+          onSpawnTrainingWave={(armored) => engineRef.current?.spawnTrainingWave(armored)}
+          onRefillTrainingLoadout={() => engineRef.current?.refillTrainingLoadout()}
+          onResetTrainingStats={() => engineRef.current?.resetTrainingStats()}
+          onSpawnTrainingStuntMoto={() => engineRef.current?.spawnTrainingStuntMoto()}
         />
       )}
 
@@ -1878,7 +1958,7 @@ export default function App() {
         <MatchResultModal
           result={matchResult}
           rpDelta={lastRpDelta}
-          currentRp={user?.rankPoints ?? null}
+          currentRp={user?.rankPoints ?? loadGuestRp()}
           previousRp={lastPrevRp}
           playerId={user?.numericId || user?.uid}
           settings={settings}

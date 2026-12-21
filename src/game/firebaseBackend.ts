@@ -83,12 +83,38 @@ function friendshipDocId(uidA: string, uidB: string): string {
   return `${sorted[0]}_${sorted[1]}`.slice(0, 128);
 }
 
-function calcRpDelta(kills: number, booyah: boolean, placement: number): number {
+export function calcRpDelta(
+  kills: number,
+  booyah: boolean,
+  placement: number,
+  totalCombatants = 61,
+  matchMode: 'classic' | 'blitz' | 'gladiadores' | 'treinamento' = 'classic',
+  abandoned = false
+): number {
+  if (matchMode === 'treinamento') return 0;
+  if (matchMode === 'gladiadores') {
+    if (abandoned && !booyah) return Math.max(-40, -28 + kills * 2);
+    const delta = booyah ? 24 + kills * 4 : -18 + kills * 3;
+    return Math.max(-45, Math.min(80, Math.round(delta)));
+  }
+
   let delta = kills * 6;
-  if (booyah || placement === 1) delta += 35;
-  else if (placement <= 5) delta += 18;
-  else if (placement <= 12) delta += 8;
-  else delta -= 12;
+  const pctRank = totalCombatants > 1 ? placement / totalCombatants : 1;
+  if (booyah || placement === 1) {
+    delta += 42;
+  } else if (placement <= 5 || pctRank <= 0.1) {
+    delta += 22;
+  } else if (placement <= 12 || pctRank <= 0.25) {
+    delta += 10;
+  } else if (placement <= Math.ceil(totalCombatants * 0.5)) {
+    delta -= 6;
+  } else {
+    delta -= 24;
+  }
+
+  if (abandoned && !booyah) {
+    delta = Math.min(delta - 12, -16);
+  }
   return Math.max(-100, Math.min(120, Math.round(delta)));
 }
 
@@ -328,6 +354,8 @@ export async function recordFirebaseMatchResult(payload: {
   booyah: boolean;
   placement: number;
   mode: MatchMode;
+  totalCombatants?: number;
+  abandoned?: boolean;
 }): Promise<{ user: ServerUser; rpDelta: number; previousRp: number } | null> {
   const fbUser = auth.currentUser;
   if (!fbUser) return null;
@@ -342,7 +370,14 @@ export async function recordFirebaseMatchResult(payload: {
     const damageDealt = Math.max(0, Math.min(30000, Math.floor(payload.damageDealt)));
     const placement = Math.max(1, Math.min(61, Math.floor(payload.placement)));
     const booyah = Boolean(payload.booyah);
-    const rpDelta = calcRpDelta(kills, booyah, placement);
+    const rpDelta = calcRpDelta(
+      kills,
+      booyah,
+      placement,
+      payload.totalCombatants ?? 61,
+      payload.mode,
+      Boolean(payload.abandoned)
+    );
     const nextRp = Math.max(0, Math.min(100000, cur.rankPoints + rpDelta));
 
     const reportRef = doc(collection(db, 'matchReports'));
@@ -355,6 +390,7 @@ export async function recordFirebaseMatchResult(payload: {
       placement,
       mode: payload.mode,
       rpDelta,
+      abandoned: Boolean(payload.abandoned),
       createdAt: serverTimestamp(),
     });
     batch.update(profileRef, {

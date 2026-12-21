@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createAnimatedWaterMaterial } from './waterShader';
 import { USDLoader } from 'three/addons/loaders/USDLoader.js';
 import bermuda2UsdzUrl from '../assets/Free_Fire_Old_Bermuda_Three_3D_Places.usdz?url';
 import { BERMUDA2_ISLAND_RADIUS, BERMUDA2_POIS, WEAPONS } from './constants';
@@ -382,13 +383,18 @@ export function buildBermuda2World(maxAnisotropy: number, seed = 12345): WorldDa
   const vehicles: VehicleEntity[] = [];
   const shootableMeshes: THREE.Object3D[] = [];
 
-  // Ocean surrounding Bermuda #2
-  const oceanGeo = new THREE.PlaneGeometry(9200, 9200);
+  // Animated Ocean surrounding Bermuda #2
+  const oceanGeo = new THREE.PlaneGeometry(9200, 9200, 72, 72);
   oceanGeo.rotateX(-Math.PI / 2);
-  const oceanMat = new THREE.MeshStandardMaterial({
+  const oceanMat = createAnimatedWaterMaterial({
     color: 0x0284c7,
-    roughness: 0.22,
-    metalness: 0.35,
+    deepColor: 0x0c4a6e,
+    foamColor: 0xe0f2fe,
+    opacity: 0.9,
+    roughness: 0.16,
+    metalness: 0.38,
+    waveScale: 0.085,
+    waveSpeed: 1.0,
   });
   const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
   oceanMesh.position.y = OCEAN_LEVEL;

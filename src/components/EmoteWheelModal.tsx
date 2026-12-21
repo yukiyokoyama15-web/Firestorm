@@ -66,7 +66,7 @@ export const EmoteWheelModal: React.FC<EmoteWheelModalProps> = ({
 
   return (
     <div
-      className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4 select-none"
+      className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 select-none"
       onClick={onClose}
     >
       <div

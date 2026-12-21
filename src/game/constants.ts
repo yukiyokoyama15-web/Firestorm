@@ -2,6 +2,7 @@ import {
   CharacterConfig,
   CharacterId,
   EmoteSpec,
+  GladiatorArenaId,
   GlooSkinId,
   GlooSkinSpec,
   POIInfo,
@@ -776,6 +777,50 @@ export const MAP_LABELS: Record<'bermuda2' | 'bermuda' | 'inubia' | 'laguna', st
   inubia: 'Inúbia Paulista 3D',
   laguna: 'Lagoa Paraíso (Pranchas)',
 };
+
+export interface GladiatorArenaSpec {
+  id: GladiatorArenaId;
+  name: string;
+  subtitle: string;
+  skyHex: number;
+  fogHex: number;
+  accentHex: string;
+}
+
+export const GLADIATOR_ARENAS: GladiatorArenaSpec[] = [
+  {
+    id: 'coliseu',
+    name: 'Coliseu de Ferro',
+    subtitle: 'Contêineres simétricos e rush frontal rápido',
+    skyHex: 0x0f172a,
+    fogHex: 0x1e293b,
+    accentHex: '#f59e0b',
+  },
+  {
+    id: 'fabrica',
+    name: 'Fábrica & Galpão',
+    subtitle: 'Passarelas elevadas, rampas e combate vertical',
+    skyHex: 0x18181b,
+    fogHex: 0x27272a,
+    accentHex: '#38bdf8',
+  },
+  {
+    id: 'deserto',
+    name: 'Deserto da Ponte',
+    subtitle: 'Ruínas arenosas, dunas e duelo à média distância',
+    skyHex: 0x7c2d12,
+    fogHex: 0xb45309,
+    accentHex: '#fb923c',
+  },
+  {
+    id: 'templo',
+    name: 'Templo da Água',
+    subtitle: 'Santuário noturno neon com espelho d’água central',
+    skyHex: 0x020617,
+    fogHex: 0x0f172a,
+    accentHex: '#22d3ee',
+  },
+];
 
 export interface WorldCityPoint {
   id: string;

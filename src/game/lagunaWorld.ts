@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createAnimatedWaterMaterial } from './waterShader';
 import { LAGUNA_ISLAND_RADIUS, LAGUNA_POIS, WEAPONS } from './constants';
 import {
   createBarrelModel,
@@ -155,16 +156,19 @@ export function buildLagunaWorld(maxAnisotropy: number, seed = 67890): WorldData
   group.add(terrainMesh);
   shootableMeshes.push(terrainMesh);
 
-  // 2. Crystal Turquoise Water Plane (covers both Central Swimmable Lake & Outer Ocean at y = 0.0)
+  // 2. Crystal Turquoise Animated Water Plane (covers both Central Swimmable Lake & Outer Ocean at y = 0.0)
   const waterLevel = 0.0;
-  const oceanGeo = new THREE.PlaneGeometry(7600, 7600, 1, 1);
+  const oceanGeo = new THREE.PlaneGeometry(7600, 7600, 72, 72);
   oceanGeo.rotateX(-Math.PI / 2);
-  const oceanMat = new THREE.MeshStandardMaterial({
+  const oceanMat = createAnimatedWaterMaterial({
     color: 0x06b6d4,
-    roughness: 0.14,
-    metalness: 0.38,
-    transparent: true,
-    opacity: 0.84,
+    deepColor: 0x0e7490,
+    foamColor: 0xecfeff,
+    opacity: 0.85,
+    roughness: 0.12,
+    metalness: 0.4,
+    waveScale: 0.075,
+    waveSpeed: 1.05,
   });
   const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
   oceanMesh.position.y = waterLevel;

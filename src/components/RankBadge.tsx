@@ -5,7 +5,7 @@ import { ServerUser } from '../game/types';
 
 interface RankEmblemProps {
   tierId: RankTierId;
-  size?: 'xs' | 'sm' | 'md' | 'lg';
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl';
   className?: string;
 }
 
@@ -14,6 +14,8 @@ const SIZE_MAP = {
   sm: 'h-6 w-6',
   md: 'h-10 w-10',
   lg: 'h-16 w-16',
+  xl: 'h-24 w-24 sm:h-28 sm:w-28',
+  '2xl': 'h-28 w-28 sm:h-32 sm:w-32',
 };
 
 export const RankEmblem: React.FC<RankEmblemProps> = ({ tierId, size = 'sm', className = '' }) => {

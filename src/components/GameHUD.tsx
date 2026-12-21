@@ -99,6 +99,10 @@ interface GameHUDProps {
   onToggleVoiceMic?: () => void;
   onToggleVoiceSpeaker?: () => void;
   onTouchWheelie?: (active: boolean) => void;
+  onSpawnTrainingWave?: (armored: boolean) => void;
+  onRefillTrainingLoadout?: () => void;
+  onResetTrainingStats?: () => void;
+  onSpawnTrainingStuntMoto?: () => void;
 }
 
 const TRAINING_WEAPONS: WeaponId[] = [
@@ -159,6 +163,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onToggleVoiceMic,
   onToggleVoiceSpeaker,
   onTouchWheelie,
+  onSpawnTrainingWave,
+  onRefillTrainingLoadout,
+  onResetTrainingStats,
+  onSpawnTrainingStuntMoto,
 }) => {
   const [showFullMap, setShowFullMap] = useState(false);
   const [showPause, setShowPause] = useState(false);
@@ -360,6 +368,49 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             {/* Subtle optical glass glint arc */}
             <div className="absolute inset-3 rounded-full border border-white/10" />
           </div>
+
+          {/* Dedicated AWM Scope ATIRAR & Sair da Mira Action Buttons */}
+          {hud.phase === 'combat' && !hud.isDowned && (
+            <div
+              className={`pointer-events-auto fixed z-40 flex items-center gap-2.5 ${
+                isMobile ? 'left-4 bottom-36' : 'right-8 bottom-36'
+              }`}
+            >
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  onFire(true);
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  onFire(false);
+                }}
+                onPointerCancel={() => onFire(false)}
+                onPointerLeave={() => onFire(false)}
+                className="flex h-20 w-20 flex-col items-center justify-center rounded-full border-2 border-red-300 bg-gradient-to-br from-red-600 via-orange-500 to-amber-500 text-white shadow-[0_0_28px_rgba(239,68,68,0.8)] hover:brightness-110 active:scale-95 transition-transform cursor-pointer touch-none"
+                title="Atirar com a AWM na mira"
+              >
+                <Target className="h-7 w-7 stroke-[2.5]" />
+                <span className="mt-0.5 font-display text-[11px] font-black tracking-wider">
+                  ATIRAR
+                </span>
+              </button>
+
+              {!isMobile && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleAim();
+                  }}
+                  className="rounded-xl border border-zinc-600 bg-zinc-950/90 px-3 py-2 text-[11px] font-bold text-zinc-200 hover:border-amber-400 cursor-pointer"
+                >
+                  Fechar Mira
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1202,6 +1253,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       >
         {hud.matchMode === 'gladiadores' && hud.gladiatorsRound && (
           <div className="flex flex-col items-center gap-1">
+            {hud.gladiatorsRound.arenaName && (
+              <div className="rounded-full border border-amber-400/50 bg-zinc-950/90 px-2.5 py-0.5 text-[10px] font-bold tracking-wide text-amber-300 uppercase">
+                Arena: {hud.gladiatorsRound.arenaName}
+              </div>
+            )}
             <div className="flex items-center gap-2 rounded-xl border border-amber-500/70 bg-zinc-950/92 px-3 py-1 shadow-xl">
               <Swords className="h-4 w-4 text-amber-400" />
               <span className="font-display text-xs sm:text-sm font-black text-emerald-400">
@@ -1230,32 +1286,95 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         )}
 
         {hud.matchMode === 'treinamento' && (
-          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1 rounded-xl border border-sky-500/50 bg-zinc-950/92 px-2.5 py-1 shadow-xl">
-            <span className="font-display text-[10px] font-black text-sky-300 mr-1">TREINO:</span>
-            {TRAINING_WEAPONS.map((wid) => {
-              const active = activeEq.id === wid;
-              return (
+          <div className="pointer-events-auto flex flex-col items-center gap-1 max-w-[95vw]">
+            {/* Row 1: Weapons + Exit */}
+            <div className="flex flex-wrap items-center justify-center gap-1 rounded-xl border border-sky-500/50 bg-zinc-950/92 px-2.5 py-1 shadow-xl">
+              <span className="font-display text-[10px] font-black text-sky-300 mr-1">TREINO:</span>
+              {TRAINING_WEAPONS.map((wid) => {
+                const active = activeEq.id === wid;
+                return (
+                  <button
+                    key={wid}
+                    {...tapBind(() => onSelectTrainingWeapon?.(wid))}
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-amber-500 text-zinc-950'
+                        : 'bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
+                    }`}
+                  >
+                    {WEAPONS[wid].name.split(' ')[0]}
+                  </button>
+                );
+              })}
+              <button
+                {...tapBind(onQuitToLobby)}
+                className="ml-1 inline-flex items-center gap-1 rounded bg-red-600/85 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-red-500 cursor-pointer"
+                title="Encerrar Treino"
+              >
+                <LogOut className="h-2.5 w-2.5" />
+                Sair
+              </button>
+            </div>
+
+            {/* Row 2: Park Actions + Live DPS Telemetry */}
+            <div className="flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950/90 px-2.5 py-1 text-[10px] shadow-lg">
+              {onSpawnTrainingWave && (
+                <>
+                  <button
+                    {...tapBind(() => onSpawnTrainingWave(false))}
+                    className="rounded bg-sky-500/20 border border-sky-400/40 px-2 py-0.5 font-bold text-sky-200 hover:bg-sky-500/35 cursor-pointer"
+                  >
+                    + Bots
+                  </button>
+                  <button
+                    {...tapBind(() => onSpawnTrainingWave(true))}
+                    className="rounded bg-purple-500/20 border border-purple-400/40 px-2 py-0.5 font-bold text-purple-200 hover:bg-purple-500/35 cursor-pointer"
+                  >
+                    + Bots Blindados
+                  </button>
+                </>
+              )}
+              {onRefillTrainingLoadout && (
                 <button
-                  key={wid}
-                  {...tapBind(() => onSelectTrainingWeapon?.(wid))}
-                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-amber-500 text-zinc-950'
-                      : 'bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
-                  }`}
+                  {...tapBind(onRefillTrainingLoadout)}
+                  className="rounded bg-emerald-500/20 border border-emerald-400/40 px-2 py-0.5 font-bold text-emerald-200 hover:bg-emerald-500/35 cursor-pointer"
                 >
-                  {WEAPONS[wid].name.split(' ')[0]}
+                  Kit / Gel / Nv.3
                 </button>
-              );
-            })}
-            <button
-              {...tapBind(onQuitToLobby)}
-              className="ml-1 inline-flex items-center gap-1 rounded bg-red-600/80 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-red-500 cursor-pointer"
-              title="Sair do Treino"
-            >
-              <LogOut className="h-2.5 w-2.5" />
-              Sair
-            </button>
+              )}
+              {onSpawnTrainingStuntMoto && (
+                <button
+                  {...tapBind(onSpawnTrainingStuntMoto)}
+                  className="rounded bg-amber-500/20 border border-amber-400/40 px-2 py-0.5 font-bold text-amber-200 hover:bg-amber-500/35 cursor-pointer"
+                >
+                  Moto Grau
+                </button>
+              )}
+              {onResetTrainingStats && (
+                <button
+                  {...tapBind(onResetTrainingStats)}
+                  className="rounded bg-zinc-800 border border-zinc-700 px-2 py-0.5 font-bold text-zinc-300 hover:text-white cursor-pointer"
+                >
+                  Zerar Stats
+                </button>
+              )}
+
+              {hud.trainingStats && (
+                <div className="flex items-center gap-2 border-l border-zinc-800 pl-2 font-mono-num text-[10px]">
+                  <span className="text-sky-300 font-bold">{hud.trainingStats.rangeZone}</span>
+                  <span className="text-zinc-500">·</span>
+                  <span className="text-zinc-300">
+                    DMG <strong className="text-white">{hud.trainingStats.lastDamage}</strong>
+                  </span>
+                  <span className="text-zinc-300">
+                    DPS <strong className="text-amber-300">{hud.trainingStats.dps}</strong>
+                  </span>
+                  <span className="text-zinc-300">
+                    Acertos <strong className="text-emerald-300">{hud.trainingStats.totalHits}</strong>
+                  </span>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -1594,9 +1713,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         )}
 
         {hud.isExecutingFinisher && (
-          <div className="pointer-events-none flex items-center gap-2 rounded-xl border border-red-400/90 bg-zinc-950/90 px-4 py-2 text-xs font-black tracking-wider text-white shadow-[0_0_25px_rgba(239,68,68,0.55)]">
-            <Swords className="h-4 w-4 text-red-400 animate-pulse" />
-            <span className="text-red-300">FINALIZANDO</span>
+          <div
+            className={`pointer-events-none flex items-center gap-2 rounded-xl border bg-zinc-950/90 px-4 py-2 text-xs font-black tracking-wider text-white ${
+              hud.finisherInWater
+                ? 'border-cyan-400/90 shadow-[0_0_25px_rgba(34,211,238,0.55)]'
+                : 'border-red-400/90 shadow-[0_0_25px_rgba(239,68,68,0.55)]'
+            }`}
+          >
+            <Swords className={`h-4 w-4 animate-pulse ${hud.finisherInWater ? 'text-cyan-400' : 'text-red-400'}`} />
+            <span className={hud.finisherInWater ? 'text-cyan-300' : 'text-red-300'}>
+              {hud.finisherInWater ? 'FINALIZANDO DEBAIXO D’ÁGUA' : 'FINALIZANDO'}
+            </span>
             {hud.finisherWeaponId && (
               <span className="text-amber-300">· {WEAPONS[hud.finisherWeaponId]?.name ?? ''}</span>
             )}
@@ -2662,9 +2789,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <div className="flex items-center justify-between">
               <h2 className="font-display text-lg font-bold text-white">
                 {hud.matchMode === 'gladiadores'
-                  ? 'ARENA GLADIADORES — MD5'
+                  ? `ARENA GLADIADORES — ${hud.gladiatorsRound?.arenaName || 'MD5'}`
                   : hud.matchMode === 'treinamento'
-                  ? 'ILHA DE TREINAMENTO — TIRO & COMBATE'
+                  ? 'PARQUE DE TREINAMENTO — TIRO, ÁGUA & GRAU'
                   : hud.mapId === 'inubia'
                   ? 'MAPA REAL — INÚBIA PAULISTA (SP)'
                   : hud.mapId === 'laguna'

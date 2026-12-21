@@ -18,8 +18,9 @@ import {
   createMetalCorrugatedTexture,
   createRoadTexture,
 } from './textures';
-import { LootCategory, WeaponId } from './types';
+import { LootCategory, GladiatorArenaId, WeaponId } from './types';
 import { createSeededRandom } from './rng';
+import { createAnimatedWaterMaterial } from './waterShader';
 
 export interface ColliderBox {
   minX: number;
@@ -291,15 +292,18 @@ export function buildIslandWorld(maxAnisotropy: number, seed = 12345): WorldData
   group.add(terrainMesh);
   shootableMeshes.push(terrainMesh);
 
-  // 2. Surrounding Ocean (9200x9200)
-  const oceanGeo = new THREE.PlaneGeometry(9200, 9200, 1, 1);
+  // 2. Surrounding Animated Ocean (9200x9200)
+  const oceanGeo = new THREE.PlaneGeometry(9200, 9200, 72, 72);
   oceanGeo.rotateX(-Math.PI / 2);
-  const oceanMat = new THREE.MeshStandardMaterial({
+  const oceanMat = createAnimatedWaterMaterial({
     color: 0x0284c7,
-    roughness: 0.22,
-    metalness: 0.35,
-    transparent: true,
+    deepColor: 0x0c4a6e,
+    foamColor: 0xe0f2fe,
     opacity: 0.9,
+    roughness: 0.18,
+    metalness: 0.38,
+    waveScale: 0.085,
+    waveSpeed: 1.0,
   });
   const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
   oceanMesh.position.y = -0.35;
@@ -1206,9 +1210,35 @@ export function buildIslandWorld(maxAnisotropy: number, seed = 12345): WorldData
   };
 }
 
-export function buildGladiadoresWorld(maxAnisotropy: number): WorldData {
+export function gladiadoresGroundHeightAt(
+  x: number,
+  z: number,
+  arenaId: GladiatorArenaId = 'coliseu'
+): number {
+  if (arenaId === 'templo') {
+    const inWestPool = x >= -21 && x <= -11 && z >= -10 && z <= 10;
+    const inEastPool = x >= 11 && x <= 21 && z >= -10 && z <= 10;
+    if (inWestPool || inEastPool) return -1.6;
+  }
+  return 0;
+}
+
+export function treinamentoGroundHeightAt(x: number, z: number): number {
+  // Tactical water combat test pool on the West flank
+  if (x >= -35.5 && x <= -16.5 && z >= -10.5 && z <= 12.5) {
+    return -1.65;
+  }
+  return 0;
+}
+
+export function buildGladiadoresWorld(
+  maxAnisotropy: number,
+  arenaId: GladiatorArenaId = 'coliseu'
+): WorldData {
   const group = new THREE.Group();
   const colliders: ColliderBox[] = [];
+  const ramps: RampBox[] = [];
+  const walkableDecks: WalkableDeck[] = [];
   const treeObstacles: TreeObstacle[] = [];
   const loots: LootEntity[] = [];
   const barrels: BarrelEntity[] = [];
@@ -1216,40 +1246,103 @@ export function buildGladiadoresWorld(maxAnisotropy: number): WorldData {
   const vendingMachines: VendingMachineEntity[] = [];
   const shootableMeshes: THREE.Object3D[] = [];
 
-  const concreteTex = createConcreteTexture(maxAnisotropy, '#52525b');
-  const darkConcreteTex = createConcreteTexture(maxAnisotropy, '#27272a');
-  const metalTex = createMetalCorrugatedTexture(maxAnisotropy, '#1d4ed8');
-  const redMetalTex = createMetalCorrugatedTexture(maxAnisotropy, '#b91c1c');
+  const concreteTex = createConcreteTexture(
+    maxAnisotropy,
+    arenaId === 'deserto' ? '#c29b61' : arenaId === 'templo' ? '#1e293b' : '#52525b'
+  );
+  const darkConcreteTex = createConcreteTexture(
+    maxAnisotropy,
+    arenaId === 'deserto' ? '#78350f' : arenaId === 'templo' ? '#0f172a' : '#27272a'
+  );
+  const metalTex = createMetalCorrugatedTexture(
+    maxAnisotropy,
+    arenaId === 'fabrica' ? '#0369a1' : arenaId === 'templo' ? '#0f766e' : '#1d4ed8'
+  );
+  const redMetalTex = createMetalCorrugatedTexture(
+    maxAnisotropy,
+    arenaId === 'deserto' ? '#b45309' : arenaId === 'templo' ? '#be123c' : '#b91c1c'
+  );
   const woodTex = createCrateWoodTexture(maxAnisotropy);
 
-  // Arena Floor (56m x 56m)
   const floorMat = new THREE.MeshStandardMaterial({
     map: concreteTex,
-    roughness: 0.85,
-    metalness: 0.08,
+    roughness: arenaId === 'templo' ? 0.45 : 0.85,
+    metalness: arenaId === 'templo' ? 0.25 : 0.08,
   });
-  const floor = new THREE.Mesh(new THREE.BoxGeometry(58, 0.5, 58), floorMat);
-  floor.position.set(0, -0.25, 0);
-  floor.receiveShadow = true;
-  group.add(floor);
-  shootableMeshes.push(floor);
+
+  const addFloorTile = (cx: number, cy: number, cz: number, w: number, h: number, d: number, mat = floorMat) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(cx, cy, cz);
+    m.receiveShadow = true;
+    group.add(m);
+    shootableMeshes.push(m);
+    return m;
+  };
+
+  let waterLevel = -999;
+
+  if (arenaId === 'templo') {
+    // Templo da Água: carved floor strips leaving 2 deep swimmable sanctuary water channels
+    addFloorTile(0, -0.25, 0, 22, 0.5, 58); // Central courtyard (-11..11)
+    addFloorTile(-25, -0.25, 0, 8, 0.5, 58); // West walkway (-29..-21)
+    addFloorTile(25, -0.25, 0, 8, 0.5, 58); // East walkway (21..29)
+    addFloorTile(-16, -0.25, -19.5, 10, 0.5, 19); // North-west bridge deck
+    addFloorTile(-16, -0.25, 19.5, 10, 0.5, 19); // South-west bridge deck
+    addFloorTile(16, -0.25, -19.5, 10, 0.5, 19); // North-east bridge deck
+    addFloorTile(16, -0.25, 19.5, 10, 0.5, 19); // South-east bridge deck
+
+    // Basin tile bottoms at y = -1.6
+    const poolFloorMat = new THREE.MeshStandardMaterial({ color: 0x0e7490, roughness: 0.7 });
+    addFloorTile(-16, -1.85, 0, 10.5, 0.5, 20.5, poolFloorMat);
+    addFloorTile(16, -1.85, 0, 10.5, 0.5, 20.5, poolFloorMat);
+    waterLevel = -0.15;
+  } else {
+    addFloorTile(0, -0.25, 0, 58, 0.5, 58);
+  }
 
   // Tactical Center Ring Marking
+  const ringColor =
+    arenaId === 'fabrica'
+      ? 0x38bdf8
+      : arenaId === 'deserto'
+      ? 0xfb923c
+      : arenaId === 'templo'
+      ? 0x22d3ee
+      : 0xf59e0b;
   const ringMesh = new THREE.Mesh(
     new THREE.RingGeometry(7.5, 8.2, 48),
-    new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide })
+    new THREE.MeshBasicMaterial({ color: ringColor, side: THREE.DoubleSide })
   );
   ringMesh.rotation.x = -Math.PI / 2;
-  ringMesh.position.y = 0.02;
+  ringMesh.position.y = 0.025;
   group.add(ringMesh);
 
-  // Surrounding Ocean/Sky Base so horizon looks clean
+  // Surrounding Animated Water / Horizon Plane
   const oceanMesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(800, 800),
-    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.85 })
+    new THREE.PlaneGeometry(800, 800, 48, 48),
+    arenaId === 'templo'
+      ? createAnimatedWaterMaterial({
+          color: 0x06b6d4,
+          deepColor: 0x083344,
+          foamColor: 0xa5f3fc,
+          opacity: 0.84,
+          roughness: 0.14,
+          metalness: 0.42,
+          waveScale: 0.06,
+          waveSpeed: 1.15,
+        })
+      : createAnimatedWaterMaterial({
+          color: arenaId === 'deserto' ? 0x9a3412 : 0x0f172a,
+          deepColor: arenaId === 'deserto' ? 0x431407 : 0x020617,
+          foamColor: arenaId === 'deserto' ? 0xfdba74 : 0x38bdf8,
+          opacity: 0.94,
+          roughness: 0.35,
+          metalness: 0.3,
+          waveScale: 0.05,
+        })
   );
   oceanMesh.rotation.x = -Math.PI / 2;
-  oceanMesh.position.y = -2.0;
+  oceanMesh.position.y = arenaId === 'templo' ? -0.15 : -2.0;
   group.add(oceanMesh);
 
   const wallMat = new THREE.MeshStandardMaterial({ map: darkConcreteTex, roughness: 0.72, metalness: 0.25 });
@@ -1273,33 +1366,128 @@ export function buildGladiadoresWorld(maxAnisotropy: number): WorldData {
     });
   };
 
-  // Perimeter Iron Cage Walls (52x52 playable)
+  const registerWalkablePlatform = (
+    cx: number,
+    topY: number,
+    cz: number,
+    w: number,
+    d: number,
+    mat: THREE.Material
+  ) => {
+    const thickness = 0.36;
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(w, thickness, d), mat);
+    deck.position.set(cx, topY - thickness / 2, cz);
+    deck.castShadow = true;
+    deck.receiveShadow = true;
+    group.add(deck);
+    shootableMeshes.push(deck);
+    walkableDecks.push({
+      minX: cx - w / 2,
+      maxX: cx + w / 2,
+      minZ: cz - d / 2,
+      maxZ: cz + d / 2,
+      topY,
+    });
+  };
+
+  const registerRamp = (
+    cx: number,
+    cz: number,
+    baseY: number,
+    yaw: number,
+    width: number,
+    length: number,
+    height: number
+  ) => {
+    const rampVisual = createRampModel(width, length, height);
+    rampVisual.position.set(cx, baseY, cz);
+    rampVisual.rotation.y = yaw;
+    group.add(rampVisual);
+    ramps.push({ x: cx, z: cz, baseY, yaw, width, length, height });
+  };
+
+  // Perimeter Walls (52x52 playable)
   registerBox(wallMat, 0, 2.5, -26.5, 54, 5, 1.2);
   registerBox(wallMat, 0, 2.5, 26.5, 54, 5, 1.2);
   registerBox(wallMat, -26.5, 2.5, 0, 1.2, 5, 54);
   registerBox(wallMat, 26.5, 2.5, 0, 1.2, 5, 54);
 
-  // Symmetric Containers (North Red vs South Blue lanes)
-  registerBox(redMat, -10.5, 1.35, -10, 5.4, 2.7, 2.4);
-  registerBox(redMat, 10.5, 1.35, -10, 5.4, 2.7, 2.4);
-  registerBox(blueMat, -10.5, 1.35, 10, 5.4, 2.7, 2.4);
-  registerBox(blueMat, 10.5, 1.35, 10, 5.4, 2.7, 2.4);
+  if (arenaId === 'fabrica') {
+    // Fábrica & Galpão: Two elevated side steel catwalks + industrial pipes & crates
+    registerWalkablePlatform(-16, 2.6, 0, 5.5, 18, blueMat);
+    registerRamp(-16, 12.2, 0, Math.PI, 4.2, 6.4, 2.6);
+    registerRamp(-16, -12.2, 0, 0, 4.2, 6.4, 2.6);
 
-  // Central Cross-Cover Crates & Side Pillars
-  registerBox(crateMat, 0, 1.0, 0, 3.2, 2.0, 3.2);
-  registerBox(crateMat, -6.5, 0.9, 0, 2.2, 1.8, 2.8);
-  registerBox(crateMat, 6.5, 0.9, 0, 2.2, 1.8, 2.8);
-  registerBox(wallMat, 0, 1.15, -7.5, 4.2, 2.3, 0.8);
-  registerBox(wallMat, 0, 1.15, 7.5, 4.2, 2.3, 0.8);
-  registerBox(crateMat, -17.5, 1.1, 0, 2.6, 2.2, 4.6);
-  registerBox(crateMat, 17.5, 1.1, 0, 2.6, 2.2, 4.6);
+    registerWalkablePlatform(16, 2.6, 0, 5.5, 18, redMat);
+    registerRamp(16, 12.2, 0, Math.PI, 4.2, 6.4, 2.6);
+    registerRamp(16, -12.2, 0, 0, 4.2, 6.4, 2.6);
+
+    // Central factory machinery + peek barriers
+    registerBox(wallMat, 0, 1.35, 0, 4.4, 2.7, 2.4);
+    registerBox(crateMat, -7.5, 0.9, -6.5, 2.8, 1.8, 2.4);
+    registerBox(crateMat, 7.5, 0.9, -6.5, 2.8, 1.8, 2.4);
+    registerBox(crateMat, -7.5, 0.9, 6.5, 2.8, 1.8, 2.4);
+    registerBox(crateMat, 7.5, 0.9, 6.5, 2.8, 1.8, 2.4);
+    registerBox(blueMat, 0, 1.2, -13.5, 6.5, 2.4, 1.2);
+    registerBox(redMat, 0, 1.2, 13.5, 6.5, 2.4, 1.2);
+  } else if (arenaId === 'deserto') {
+    // Deserto da Ponte: Central elevated overpass bridge + sandstone ruins & flanking pillars
+    registerWalkablePlatform(0, 2.4, 0, 6.4, 14, crateMat);
+    registerRamp(0, 10.5, 0, Math.PI, 4.8, 7.0, 2.4);
+    registerRamp(0, -10.5, 0, 0, 4.8, 7.0, 2.4);
+
+    registerBox(wallMat, -10, 1.6, -4, 2.6, 3.2, 2.6);
+    registerBox(wallMat, 10, 1.6, -4, 2.6, 3.2, 2.6);
+    registerBox(wallMat, -10, 1.6, 4, 2.6, 3.2, 2.6);
+    registerBox(wallMat, 10, 1.6, 4, 2.6, 3.2, 2.6);
+    registerBox(redMat, -17, 1.15, -12, 4.2, 2.3, 2.2);
+    registerBox(redMat, 17, 1.15, -12, 4.2, 2.3, 2.2);
+    registerBox(crateMat, -17, 1.15, 12, 4.2, 2.3, 2.2);
+    registerBox(crateMat, 17, 1.15, 12, 4.2, 2.3, 2.2);
+  } else if (arenaId === 'templo') {
+    // Templo da Água: Jade/gold pillars, central temple altar & neon shrine covers around pools
+    const jadeMat = new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.35, metalness: 0.45 });
+    const neonMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
+    registerBox(jadeMat, 0, 1.2, 0, 3.0, 2.4, 3.0);
+    registerBox(jadeMat, -5.8, 1.1, -6.5, 2.6, 2.2, 1.2);
+    registerBox(jadeMat, 5.8, 1.1, -6.5, 2.6, 2.2, 1.2);
+    registerBox(jadeMat, -5.8, 1.1, 6.5, 2.6, 2.2, 1.2);
+    registerBox(jadeMat, 5.8, 1.1, 6.5, 2.6, 2.2, 1.2);
+    registerBox(wallMat, 0, 1.2, -13.5, 5.2, 2.4, 1.0);
+    registerBox(wallMat, 0, 1.2, 13.5, 5.2, 2.4, 1.0);
+    // Glowing neon shrine pillars
+    [
+      [-7.5, -12],
+      [7.5, -12],
+      [-7.5, 12],
+      [7.5, 12],
+    ].forEach(([lx, lz]) => {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.35, 3.2, 0.35), neonMat);
+      strip.position.set(lx, 1.6, lz);
+      group.add(strip);
+    });
+  } else {
+    // Coliseu de Ferro (Classic)
+    registerBox(redMat, -10.5, 1.35, -10, 5.4, 2.7, 2.4);
+    registerBox(redMat, 10.5, 1.35, -10, 5.4, 2.7, 2.4);
+    registerBox(blueMat, -10.5, 1.35, 10, 5.4, 2.7, 2.4);
+    registerBox(blueMat, 10.5, 1.35, 10, 5.4, 2.7, 2.4);
+
+    registerBox(crateMat, 0, 1.0, 0, 3.2, 2.0, 3.2);
+    registerBox(crateMat, -6.5, 0.9, 0, 2.2, 1.8, 2.8);
+    registerBox(crateMat, 6.5, 0.9, 0, 2.2, 1.8, 2.8);
+    registerBox(wallMat, 0, 1.15, -7.5, 4.2, 2.3, 0.8);
+    registerBox(wallMat, 0, 1.15, 7.5, 4.2, 2.3, 0.8);
+    registerBox(crateMat, -17.5, 1.1, 0, 2.6, 2.2, 4.6);
+    registerBox(crateMat, 17.5, 1.1, 0, 2.6, 2.2, 4.6);
+  }
 
   return {
     group,
     colliders,
-    ramps: [],
-    walkableDecks: [],
-    waterLevel: -999,
+    ramps,
+    walkableDecks,
+    waterLevel,
     treeObstacles,
     loots,
     barrels,
@@ -1313,6 +1501,8 @@ export function buildGladiadoresWorld(maxAnisotropy: number): WorldData {
 export function buildTreinamentoWorld(maxAnisotropy: number): WorldData {
   const group = new THREE.Group();
   const colliders: ColliderBox[] = [];
+  const ramps: RampBox[] = [];
+  const walkableDecks: WalkableDeck[] = [];
   const treeObstacles: TreeObstacle[] = [];
   const loots: LootEntity[] = [];
   const barrels: BarrelEntity[] = [];
@@ -1327,32 +1517,61 @@ export function buildTreinamentoWorld(maxAnisotropy: number): WorldData {
   const redMetalTex = createMetalCorrugatedTexture(maxAnisotropy, '#dc2626');
   const woodTex = createCrateWoodTexture(maxAnisotropy);
 
-  // Training Ground (86m x 86m)
-  const floor = new THREE.Mesh(
-    new THREE.BoxGeometry(86, 0.5, 86),
-    new THREE.MeshStandardMaterial({ map: concreteTex, roughness: 0.88, metalness: 0.05 })
-  );
-  floor.position.set(0, -0.25, 0);
-  floor.receiveShadow = true;
-  group.add(floor);
-  shootableMeshes.push(floor);
+  const floorMat = new THREE.MeshStandardMaterial({ map: concreteTex, roughness: 0.88, metalness: 0.05 });
+  const addFloorTile = (cx: number, cy: number, cz: number, w: number, h: number, d: number, mat = floorMat) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(cx, cy, cz);
+    m.receiveShadow = true;
+    group.add(m);
+    shootableMeshes.push(m);
+  };
 
-  // Shooting Range Turf Pad (North side z = -34 to -14)
+  // Floor tiles surrounding the West Tactical Water Pool (x in [-35.5, -16.5], z in [-10.5, 12.5])
+  addFloorTile(13.25, -0.25, 0, 59.5, 0.5, 86); // East & center main ground (x = -16.5 .. +43)
+  addFloorTile(-29.75, -0.25, -26.75, 26.5, 0.5, 32.5); // North-west ground (z = -43 .. -10.5)
+  addFloorTile(-29.75, -0.25, 27.75, 26.5, 0.5, 30.5); // South-west ground (z = +12.5 .. +43)
+  addFloorTile(-39.25, -0.25, 1.0, 7.5, 0.5, 23.0); // Far-west rim (x = -43 .. -35.5)
+
+  // Pool tiled floor at y = -1.65 so player can dive, swim, shoot upright in water, drown & execute!
+  const poolMat = new THREE.MeshStandardMaterial({ color: 0x0e7490, roughness: 0.55, metalness: 0.12 });
+  addFloorTile(-26, -1.9, 1, 20, 0.5, 24, poolMat);
+
+  // Shooting Range Turf Pad (North side z = -37 to -14)
   const rangePad = new THREE.Mesh(
-    new THREE.PlaneGeometry(52, 22),
+    new THREE.PlaneGeometry(54, 24),
     new THREE.MeshStandardMaterial({ map: grassTex, roughness: 0.92 })
   );
   rangePad.rotation.x = -Math.PI / 2;
-  rangePad.position.set(0, 0.02, -25);
+  rangePad.position.set(4, 0.02, -26);
   rangePad.receiveShadow = true;
   group.add(rangePad);
 
+  // Distance line markers in Shooting Range (15m, 30m, 50m, 75m markers)
+  const lineMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide });
+  [-21, -26, -31, -36].forEach((lz) => {
+    const line = new THREE.Mesh(new THREE.PlaneGeometry(44, 0.18), lineMat);
+    line.rotation.x = -Math.PI / 2;
+    line.position.set(4, 0.035, lz);
+    group.add(line);
+  });
+
+  // Animated Water Plane covering both surrounding sea & the West Tactical Combat Pool
+  const waterLevel = -0.15;
   const oceanMesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(900, 900),
-    new THREE.MeshStandardMaterial({ color: 0x0369a1, roughness: 0.3, metalness: 0.2 })
+    new THREE.PlaneGeometry(900, 900, 64, 64),
+    createAnimatedWaterMaterial({
+      color: 0x06b6d4,
+      deepColor: 0x0369a1,
+      foamColor: 0xe0f2fe,
+      opacity: 0.84,
+      roughness: 0.14,
+      metalness: 0.38,
+      waveScale: 0.055,
+      waveSpeed: 1.05,
+    })
   );
   oceanMesh.rotation.x = -Math.PI / 2;
-  oceanMesh.position.y = -1.5;
+  oceanMesh.position.y = waterLevel;
   group.add(oceanMesh);
 
   const wallMat = new THREE.MeshStandardMaterial({ map: darkConcreteTex, roughness: 0.78 });
@@ -1382,26 +1601,145 @@ export function buildTreinamentoWorld(maxAnisotropy: number): WorldData {
   registerBox(wallMat, -39.5, 2.2, 0, 1.2, 4.4, 80);
   registerBox(wallMat, 39.5, 2.2, 0, 1.2, 4.4, 80);
 
-  // Shooting Range Low Counters (z = -17)
-  registerBox(crateMat, -12, 0.55, -17, 8, 1.1, 1.0);
-  registerBox(crateMat, 0, 0.55, -17, 8, 1.1, 1.0);
-  registerBox(crateMat, 12, 0.55, -17, 8, 1.1, 1.0);
+  // Shooting Range Low Counters (z = -16)
+  registerBox(crateMat, -8, 0.55, -16, 8, 1.1, 1.0);
+  registerBox(crateMat, 4, 0.55, -16, 8, 1.1, 1.0);
+  registerBox(crateMat, 16, 0.55, -16, 8, 1.1, 1.0);
 
-  // Combat Training Zone Cover (South z = 0 to +32)
-  registerBox(blueMat, -15, 1.35, 8, 6, 2.7, 2.5);
-  registerBox(redMat, 15, 1.35, 8, 6, 2.7, 2.5);
-  registerBox(crateMat, 0, 1.0, 12, 3.6, 2.0, 3.6);
-  registerBox(redMat, -10, 1.35, 24, 5.5, 2.7, 2.5);
-  registerBox(blueMat, 10, 1.35, 24, 5.5, 2.7, 2.5);
-  registerBox(crateMat, -25, 1.1, 16, 2.8, 2.2, 4.5);
-  registerBox(crateMat, 25, 1.1, 16, 2.8, 2.2, 4.5);
+  // Elevated Sniper Observation Deck (Right of shooting range)
+  const towerDeck = new THREE.Mesh(new THREE.BoxGeometry(6, 0.35, 6), blueMat);
+  towerDeck.position.set(30, 3.0 - 0.175, -16);
+  towerDeck.castShadow = true;
+  towerDeck.receiveShadow = true;
+  group.add(towerDeck);
+  shootableMeshes.push(towerDeck);
+  walkableDecks.push({ minX: 27, maxX: 33, minZ: -19, maxZ: -13, topY: 3.0 });
+  const towerRamp = createRampModel(3.4, 7.2, 3.0);
+  towerRamp.position.set(30, 0, -9.4);
+  towerRamp.rotation.y = Math.PI;
+  group.add(towerRamp);
+  ramps.push({ x: 30, z: -9.4, baseY: 0, yaw: Math.PI, width: 3.4, length: 7.2, height: 3.0 });
+
+  // Water Pool Entry Ramp + Safety Rim markers
+  const poolRamp = createRampModel(4.4, 4.2, 1.65);
+  poolRamp.position.set(-18.8, -1.65, 1.0);
+  poolRamp.rotation.y = Math.PI / 2;
+  group.add(poolRamp);
+  ramps.push({ x: -18.8, z: 1.0, baseY: -1.65, yaw: Math.PI / 2, width: 4.4, length: 4.2, height: 1.65 });
+
+  // Combat Training Zone Cover (Center z = 0 to +32)
+  registerBox(blueMat, -8, 1.35, 8, 5.2, 2.7, 2.2);
+  registerBox(redMat, 8, 1.35, 8, 5.2, 2.7, 2.2);
+  registerBox(crateMat, 0, 1.0, 15, 3.4, 2.0, 3.4);
+  registerBox(redMat, -8, 1.35, 25, 5.0, 2.7, 2.2);
+  registerBox(blueMat, 8, 1.35, 25, 5.0, 2.7, 2.2);
+
+  // Motorcycle Stunt & Grau Park (South-East x = +20..+35, z = +2..+35)
+  const stuntRamp1 = createRampModel(5.2, 7.5, 2.2);
+  stuntRamp1.position.set(24, 0, 12);
+  stuntRamp1.rotation.y = 0;
+  group.add(stuntRamp1);
+  ramps.push({ x: 24, z: 12, baseY: 0, yaw: 0, width: 5.2, length: 7.5, height: 2.2 });
+
+  const stuntRamp2 = createRampModel(5.2, 7.5, 2.6);
+  stuntRamp2.position.set(32, 0, 26);
+  stuntRamp2.rotation.y = Math.PI;
+  group.add(stuntRamp2);
+  ramps.push({ x: 32, z: 26, baseY: 0, yaw: Math.PI, width: 5.2, length: 7.5, height: 2.6 });
+
+  // Spawn 2 Stunt Motorcycles + 1 Supercar + 1 Surfboard in Training Park
+  const spawnTrainingVehicle = (
+    id: string,
+    kind: 'motorcycle' | 'supercar' | 'surfboard',
+    vx: number,
+    vz: number,
+    yaw: number,
+    col = 0xf97316
+  ) => {
+    const vy = Math.max(treinamentoGroundHeightAt(vx, vz), kind === 'surfboard' ? waterLevel : 0);
+    let groupObj: THREE.Group;
+    let wheels: THREE.Group[];
+    let wheeliePivot: THREE.Group | undefined;
+    let exhaustFlames: THREE.Mesh[] | undefined;
+    if (kind === 'motorcycle') {
+      const m = createMotorcycleModel(col, 0xfacc15);
+      groupObj = m.group;
+      wheels = m.wheels;
+      wheeliePivot = m.wheeliePivot;
+      exhaustFlames = m.exhaustFlames;
+    } else if (kind === 'supercar') {
+      const c = createSupercarModel(0xef4444);
+      groupObj = c.group;
+      wheels = c.wheels;
+    } else {
+      const s = createSurfboardModel(0x06b6d4);
+      groupObj = s.group;
+      wheels = s.wheels;
+    }
+    groupObj.position.set(vx, vy, vz);
+    groupObj.rotation.order = 'YXZ';
+    groupObj.rotation.y = yaw;
+    group.add(groupObj);
+    vehicles.push({
+      id,
+      kind,
+      x: vx,
+      y: vy,
+      z: vz,
+      yaw,
+      speed: 0,
+      wheeliePitch: 0,
+      hp: kind === 'motorcycle' ? 450 : 750,
+      maxHp: kind === 'motorcycle' ? 450 : 750,
+      driverId: null,
+      seats: [null, null, null, null],
+      group: groupObj,
+      wheels,
+      wheeliePivot,
+      exhaustFlames,
+    });
+  };
+  spawnTrainingVehicle('train_moto_1', 'motorcycle', 20, 2, 0.25, 0xf97316);
+  spawnTrainingVehicle('train_moto_2', 'motorcycle', 25, 2, 0.0, 0x22c55e);
+  spawnTrainingVehicle('train_car_1', 'supercar', 32, 4, -0.35);
+  spawnTrainingVehicle('train_surf_1', 'surfboard', -24, 2, 0.8);
+
+  // Lojinha inside Training Arena
+  const vm = createVendingMachineModel();
+  vm.position.set(-22, 0, -14);
+  vm.rotation.y = 0.2;
+  group.add(vm);
+  colliders.push({ minX: -22.85, maxX: -21.15, minZ: -14.65, maxZ: -13.35, maxY: 2.8 });
+  vendingMachines.push({
+    id: 'vending_treino_0',
+    name: 'Lojinha do Treinamento',
+    x: -22,
+    y: 0,
+    z: -14,
+    yaw: 0.2,
+    mesh: vm,
+  });
+
+  // Explosive Barrels for Testing
+  const barrelSpots: Array<[number, number]> = [
+    [-12, 18],
+    [12, 18],
+    [0, 28],
+  ];
+  barrelSpots.forEach(([bx, bz], i) => {
+    const bMesh = createBarrelModel();
+    bMesh.position.set(bx, 0, bz);
+    group.add(bMesh);
+    shootableMeshes.push(bMesh);
+    barrels.push({ id: `train_barrel_${i}`, x: bx, y: 0, z: bz, hp: 90, exploded: false, mesh: bMesh });
+  });
 
   return {
     group,
     colliders,
-    ramps: [],
-    walkableDecks: [],
-    waterLevel: -999,
+    ramps,
+    walkableDecks,
+    waterLevel,
     treeObstacles,
     loots,
     barrels,

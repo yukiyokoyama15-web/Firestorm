@@ -29,12 +29,14 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { CHARACTERS, WEAPON_SKINS, WEAPONS } from '../game/constants';
+import { CHARACTERS, EMOTES, GLADIATOR_ARENAS, WEAPON_SKINS, WEAPONS } from '../game/constants';
 import { getRankInfo } from '../game/ranks';
 import {
   BotDifficulty,
   CharacterId,
+  EmoteSpec,
   GameSettings,
+  GladiatorArenaId,
   MapId,
   MatchMode,
   OnlineRoomDetail,
@@ -77,6 +79,9 @@ interface LobbyUIProps {
   onSelectMode: (m: MatchMode) => void;
   onSelectTeamSize: (ts: TeamSize) => void;
   onSelectMap: (mapId: MapId) => void;
+  selectedGladiatorArena: GladiatorArenaId;
+  onSelectGladiatorArena: (arenaId: GladiatorArenaId) => void;
+  onQuickEmote?: (emote: EmoteSpec) => void;
   onOpenWorldMap: () => void;
   onOpenFriends: () => void;
   onOpenShop: () => void;
@@ -154,6 +159,9 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
   onSelectMode,
   onSelectTeamSize,
   onSelectMap,
+  selectedGladiatorArena,
+  onSelectGladiatorArena,
+  onQuickEmote,
   onOpenWorldMap,
   onOpenFriends,
   onOpenShop,
@@ -1229,6 +1237,105 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
           )}
           </div>
         </aside>
+      </div>
+
+      {/* Duo / Squad Lobby Slots + Quick Lobby Emotes + Gladiadores Arena Selector */}
+      <div className="pointer-events-none flex flex-col items-center gap-1.5 mb-1.5">
+        {matchMode === 'gladiadores' && (
+          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1 rounded-xl border border-amber-500/40 bg-zinc-950/90 px-2.5 py-1.5 shadow-xl">
+            <span className="text-[10px] font-black uppercase tracking-wider text-amber-400 mr-1">
+              ARENA GLADIADORES:
+            </span>
+            {GLADIATOR_ARENAS.map((arena) => {
+              const active = selectedGladiatorArena === arena.id;
+              return (
+                <button
+                  key={arena.id}
+                  type="button"
+                  onClick={() => onSelectGladiatorArena(arena.id)}
+                  title={arena.subtitle}
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-all cursor-pointer ${
+                    active
+                      ? 'border-amber-400 bg-amber-500 text-zinc-950 shadow-md'
+                      : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-amber-500/50 hover:text-white'
+                  }`}
+                >
+                  {arena.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2">
+          {/* Duo / Squad Pedestal Slots Bar */}
+          {teamSize !== 'solo' && (
+            <div className="flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-zinc-950/88 px-2.5 py-1 shadow-lg">
+              <span className="text-[10px] font-black uppercase tracking-wider text-emerald-300 mr-0.5">
+                {teamSize === 'duo' ? 'DUO' : 'SQUAD'}
+              </span>
+              {Array.from({ length: teamSize === 'duo' ? 2 : 4 }).map((_, slotIdx) => {
+                const partyPlayers = activeRoom?.players || [];
+                const myEntry = user ? partyPlayers.find((p) => p.uid === user.uid) : null;
+                const others = partyPlayers.filter((p) => p.uid !== user?.uid);
+                const occupant =
+                  slotIdx === 0
+                    ? myEntry || (user ? { uid: user.uid, name: user.name } : null)
+                    : others[slotIdx - 1] || null;
+                return occupant ? (
+                  <div
+                    key={slotIdx}
+                    className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-bold ${
+                      slotIdx === 0
+                        ? 'border-amber-400/60 bg-amber-500/15 text-amber-200'
+                        : 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
+                    }`}
+                  >
+                    <span className={`h-1.5 w-1.5 rounded-full ${slotIdx === 0 ? 'bg-amber-400' : 'bg-emerald-400'}`} />
+                    <span className="max-w-[76px] truncate">{occupant.name}</span>
+                  </div>
+                ) : (
+                  <button
+                    key={slotIdx}
+                    type="button"
+                    onClick={onOpenFriends}
+                    className="flex items-center gap-1 rounded-lg border border-dashed border-cyan-400/50 bg-zinc-900/90 px-2 py-1 text-[10px] font-bold text-cyan-300 hover:border-cyan-300 hover:bg-cyan-500/15 cursor-pointer"
+                    title="Convidar amigo para o pedestal"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>CONVIDAR</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Quick Lobby Emotes Strip */}
+          <div className="flex items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-950/88 px-2 py-1 shadow-lg">
+            <span className="hidden sm:inline text-[10px] font-bold uppercase tracking-wider text-zinc-400 mr-0.5">
+              Emotes:
+            </span>
+            {EMOTES.slice(0, 6).map((em) => (
+              <button
+                key={em.id}
+                type="button"
+                onClick={() => (onQuickEmote ? onQuickEmote(em) : onOpenEmotes())}
+                title={`${em.name} (Lançar no Lobby)`}
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-sm hover:border-amber-400 hover:bg-amber-500/20 active:scale-90 transition-all cursor-pointer"
+              >
+                {em.icon}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={onOpenEmotes}
+              className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-[10px] font-black text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+              title="Abrir Roda Completa de Emotes [T]"
+            >
+              + [T]
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Bottom Launch Bar */}
