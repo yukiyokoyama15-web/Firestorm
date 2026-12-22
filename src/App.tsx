@@ -8,6 +8,7 @@ import { BadAppleOverlay } from './components/BadAppleOverlay';
 import { ClickBurstOverlay } from './components/ClickBurstOverlay';
 import { Cutscene3DOverlay } from './components/Cutscene3DOverlay';
 import { DailyMissionsModal } from './components/DailyMissionsModal';
+import { ElGatoModal } from './components/ElGatoModal';
 import { EmoteWheelModal } from './components/EmoteWheelModal';
 import { FriendsModal } from './components/FriendsModal';
 import { GameHUD } from './components/GameHUD';
@@ -18,6 +19,7 @@ import { MatchResultModal } from './components/MatchResultModal';
 import { Promo2015Modal } from './components/Promo2015Modal';
 import { isEmoteUnlocked, Shop3DScreen, ShopTab } from './components/Shop3DScreen';
 import { SplashScreen } from './components/SplashScreen';
+import { TrailerCodeModal } from './components/TrailerCodeModal';
 import { TrailerExportModal } from './components/TrailerExportModal';
 import { WorldMapModal } from './components/WorldMapModal';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -91,6 +93,7 @@ import {
 const delay = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
 const GUEST_RP_STORAGE_KEY = 'fsr_guest_rp_v1';
+const GUEST_USER_STORAGE_KEY = 'fsr_guest_user_v1';
 
 function loadGuestRp(): number {
   try {
@@ -111,6 +114,61 @@ function saveGuestRp(rp: number) {
   } catch {
     // ignore storage errors
   }
+}
+
+function saveGuestUser(guest: ServerUser) {
+  try {
+    localStorage.setItem(GUEST_USER_STORAGE_KEY, JSON.stringify(guest));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadOrCreateGuestUser(): ServerUser {
+  try {
+    const raw = localStorage.getItem(GUEST_USER_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<ServerUser>;
+      if (
+        parsed &&
+        typeof parsed.uid === 'string' &&
+        parsed.uid.startsWith('guest_local_') &&
+        typeof parsed.name === 'string'
+      ) {
+        return {
+          uid: parsed.uid,
+          numericId: typeof parsed.numericId === 'string' ? parsed.numericId : '900001',
+          provider: 'guest',
+          name: parsed.name,
+          avatarUrl: typeof parsed.avatarUrl === 'string' ? parsed.avatarUrl : '',
+          kills: typeof parsed.kills === 'number' ? parsed.kills : 0,
+          booyahs: typeof parsed.booyahs === 'number' ? parsed.booyahs : 0,
+          matches: typeof parsed.matches === 'number' ? parsed.matches : 0,
+          damage: typeof parsed.damage === 'number' ? parsed.damage : 0,
+          rankPoints: loadGuestRp(),
+          createdAt: typeof parsed.createdAt === 'number' ? parsed.createdAt : Date.now(),
+        };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  const suffix = String(Math.floor(1000 + Math.random() * 9000));
+  const guest: ServerUser = {
+    uid: `guest_local_${Date.now().toString(36)}_${suffix}`,
+    numericId: `9${suffix}${Math.floor(10 + Math.random() * 89)}`,
+    provider: 'guest',
+    name: `Convidado_${suffix}`,
+    avatarUrl: '',
+    kills: 0,
+    booyahs: 0,
+    matches: 0,
+    damage: 0,
+    rankPoints: loadGuestRp(),
+    createdAt: Date.now(),
+  };
+  saveGuestUser(guest);
+  return guest;
 }
 
 const detectMobileDevice = (): boolean => {
@@ -155,6 +213,8 @@ export default function App() {
   const [showTrailerModal, setShowTrailerModal] = useState(false);
   const [showBadApple, setShowBadApple] = useState(false);
   const [showPromo2015, setShowPromo2015] = useState(false);
+  const [showElGato, setShowElGato] = useState(false);
+  const [showTrailerCode, setShowTrailerCode] = useState(false);
   const [globalUpdate, setGlobalUpdate] = useState<{
     active: boolean;
     progress: number;
@@ -568,19 +628,30 @@ export default function App() {
             saveGuestRp(fallbackNextRp);
             setLastPrevRp(prevRpFallback);
             setLastRpDelta(fallbackDelta);
-            setUser((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    kills: prev.kills + result.kills,
-                    booyahs: prev.booyahs + (result.booyah ? 1 : 0),
-                    matches: prev.matches + 1,
-                    damage: prev.damage + result.damageDealt,
-                    rankPoints: fallbackNextRp,
-                  }
-                : prev
-            );
+            setUser((prev) => {
+              if (!prev) return prev;
+              const updated: ServerUser = {
+                ...prev,
+                kills: prev.kills + result.kills,
+                booyahs: prev.booyahs + (result.booyah ? 1 : 0),
+                matches: prev.matches + 1,
+                damage: prev.damage + result.damageDealt,
+                rankPoints: fallbackNextRp,
+              };
+              if (updated.provider === 'guest' && updated.uid.startsWith('guest_local_')) {
+                saveGuestUser(updated);
+              }
+              return updated;
+            });
           };
+
+          const isLocalGuest =
+            userRef.current?.provider === 'guest' &&
+            userRef.current.uid.startsWith('guest_local_');
+          if (isLocalGuest) {
+            applyLocalFallbackRp();
+            return;
+          }
 
           const reportPayload = {
             kills: result.kills,
@@ -663,13 +734,13 @@ export default function App() {
 
   // Start screen (splash/auth) & Lobby music lifecycle
   useEffect(() => {
-    const cinemaMuted = showBadApple || showPromo2015;
+    const cinemaMuted = showBadApple || showPromo2015 || showElGato || showTrailerCode;
     gameAudio.setEnabled(settings.soundEnabled && !cinemaMuted);
     const shouldPlayMenuMusic =
       !cinemaMuted &&
       (screen === 'splash' || (screen === 'auth' && onboardingStep !== 'jump') || screen === 'lobby');
     gameAudio.setLobbyMusic(shouldPlayMenuMusic && settings.soundEnabled);
-  }, [screen, onboardingStep, settings.soundEnabled, showBadApple, showPromo2015]);
+  }, [screen, onboardingStep, settings.soundEnabled, showBadApple, showPromo2015, showElGato, showTrailerCode]);
 
   useEffect(() => {
     const handleUnlock = () => {
@@ -718,8 +789,8 @@ export default function App() {
   }, [selectedGlooSkin]);
 
   useEffect(() => {
-    engineRef.current?.setPaused(showShop || showBadApple || showPromo2015 || globalUpdate.active);
-  }, [showShop, showBadApple, showPromo2015, globalUpdate.active]);
+    engineRef.current?.setPaused(showShop || showBadApple || showPromo2015 || showElGato || showTrailerCode || globalUpdate.active);
+  }, [showShop, showBadApple, showPromo2015, showElGato, showTrailerCode, globalUpdate.active]);
 
   const updateAppliedOkRef = useRef(false);
 
@@ -915,6 +986,24 @@ export default function App() {
     setShowPromo2015(false);
   }, []);
 
+  const handleOpenElGato = useCallback(() => {
+    if (document.pointerLockElement) document.exitPointerLock?.();
+    setShowElGato(true);
+  }, []);
+
+  const handleCloseElGato = useCallback(() => {
+    setShowElGato(false);
+  }, []);
+
+  const handleOpenTrailerCode = useCallback(() => {
+    if (document.pointerLockElement) document.exitPointerLock?.();
+    setShowTrailerCode(true);
+  }, []);
+
+  const handleCloseTrailerCode = useCallback(() => {
+    setShowTrailerCode(false);
+  }, []);
+
   // Global T-key shortcut for Emotes & V-key shortcut for Team Voice Mic
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -949,12 +1038,12 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [screen, showShop, showMissions, showFriends, showWorldMap, isCutsceneActive]);
 
-  // Global digit sequence listener so typing "2015" anywhere opens the Promo2015 video
+  // Global sequence listener so typing "2015", "25112015", "elgato", or "trailer" opens secret 3D videos
   useEffect(() => {
     let buffer = '';
     let lastKeyAt = 0;
-    const onDigitKey = (e: KeyboardEvent) => {
-      if (showBadApple || showPromo2015) return;
+    const onSecretKey = (e: KeyboardEvent) => {
+      if (showBadApple || showPromo2015 || showElGato || showTrailerCode) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -962,12 +1051,20 @@ export default function App() {
       ) {
         return;
       }
-      if (!/^[0-9]$/.test(e.key)) return;
+      if (!/^[a-zA-Z0-9]$/.test(e.key)) return;
+      // Avoid intercepting WASD/letter controls during active match (use Pause -> Código Secreto inside match)
+      if (screen === 'playing' && !/^[0-9]$/.test(e.key)) return;
       const now = Date.now();
       if (now - lastKeyAt > 2800) buffer = '';
       lastKeyAt = now;
-      buffer = (buffer + e.key).slice(-8);
-      if (buffer.endsWith('25112015')) {
+      buffer = (buffer + e.key.toLowerCase()).slice(-8);
+      if (buffer.endsWith('trailer')) {
+        buffer = '';
+        handleOpenTrailerCode();
+      } else if (buffer.endsWith('elgato')) {
+        buffer = '';
+        handleOpenElGato();
+      } else if (buffer.endsWith('25112015')) {
         buffer = '';
         handleOpenBadApple();
       } else if (buffer.endsWith('2015') && !buffer.startsWith('2511')) {
@@ -975,9 +1072,19 @@ export default function App() {
         handleOpenPromo2015();
       }
     };
-    window.addEventListener('keydown', onDigitKey);
-    return () => window.removeEventListener('keydown', onDigitKey);
-  }, [showBadApple, showPromo2015, handleOpenBadApple, handleOpenPromo2015]);
+    window.addEventListener('keydown', onSecretKey);
+    return () => window.removeEventListener('keydown', onSecretKey);
+  }, [
+    screen,
+    showBadApple,
+    showPromo2015,
+    showElGato,
+    showTrailerCode,
+    handleOpenBadApple,
+    handleOpenPromo2015,
+    handleOpenElGato,
+    handleOpenTrailerCode,
+  ]);
 
   const handleTriggerEmote = useCallback(
     (emote: EmoteSpec) => {
@@ -1146,6 +1253,20 @@ export default function App() {
       }
     }, 32);
   }, [user, splashLoadingPct, openAuthScreen]);
+
+  const handlePlayAsGuest = useCallback(() => {
+    gameAudio.unlock();
+    if (splashLoadingTimerRef.current !== null) {
+      window.clearInterval(splashLoadingTimerRef.current);
+      splashLoadingTimerRef.current = null;
+    }
+    setSplashLoadingPct(null);
+    const guestUser = loadOrCreateGuestUser();
+    setUser(guestUser);
+    setRoomError(null);
+    setScreen('lobby');
+    engineRef.current?.enterLobby();
+  }, []);
 
   const handleOpenCutscene = useCallback(() => {
     setIsCutsceneActive(true);
@@ -1687,12 +1808,15 @@ export default function App() {
           loadingProgress={splashLoadingPct}
           onUpdateSettings={handleUpdateSettings}
           onStartGame={handleStartFromSplash}
+          onPlayGuest={handlePlayAsGuest}
           onOpenAccount={() => openAuthScreen('name')}
           onLogout={handleLogout}
           onOpenTrailer={() => setShowTrailerModal(true)}
           onOpenCutscene={handleOpenCutscene}
           onOpenBadApple={handleOpenBadApple}
           onOpenPromo2015={handleOpenPromo2015}
+          onOpenElGato={handleOpenElGato}
+          onOpenTrailerCode={handleOpenTrailerCode}
         />
       )}
 
@@ -1711,6 +1835,7 @@ export default function App() {
           }}
           onAuthenticated={handleAuthenticated}
           onEnterLobbyAfterJump={enterLobbyAfterJump}
+          onPlayGuest={handlePlayAsGuest}
         />
       )}
 
@@ -1795,6 +1920,8 @@ export default function App() {
           onOpenTrailer={() => setShowTrailerModal(true)}
           onOpenBadApple={handleOpenBadApple}
           onOpenPromo2015={handleOpenPromo2015}
+          onOpenElGato={handleOpenElGato}
+          onOpenTrailerCode={handleOpenTrailerCode}
         />
       )}
 
@@ -1943,6 +2070,8 @@ export default function App() {
           onQuitToLobby={() => engineRef.current?.quitMatchWithResult()}
           onOpenBadApple={handleOpenBadApple}
           onOpenPromo2015={handleOpenPromo2015}
+          onOpenElGato={handleOpenElGato}
+          onOpenTrailerCode={handleOpenTrailerCode}
           voiceState={voiceState}
           onToggleVoiceMic={() => void voiceRef.current?.toggleMic()}
           onToggleVoiceSpeaker={() => voiceRef.current?.toggleSpeaker()}
@@ -1971,6 +2100,10 @@ export default function App() {
       {showBadApple && <BadAppleOverlay onClose={handleCloseBadApple} />}
 
       {showPromo2015 && <Promo2015Modal onClose={handleClosePromo2015} />}
+
+      {showElGato && <ElGatoModal onClose={handleCloseElGato} />}
+
+      {showTrailerCode && <TrailerCodeModal onClose={handleCloseTrailerCode} />}
 
       {globalUpdate.active && (
         <GlobalUpdateOverlay

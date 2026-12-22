@@ -12,6 +12,7 @@ import {
   Lock,
   RefreshCw,
   ShieldCheck,
+  UserCheck,
   UserPlus,
   Users,
   XCircle,
@@ -58,6 +59,7 @@ interface AuthOverlayProps {
   onBack?: () => void;
   onAuthenticated: (user: ServerUser, isNewAccount: boolean) => void;
   onEnterLobbyAfterJump: () => void;
+  onPlayGuest?: () => void;
 }
 
 interface NickStatus {
@@ -125,6 +127,7 @@ export const AuthOverlay: React.FC<AuthOverlayProps> = ({
   onBack,
   onAuthenticated,
   onEnterLobbyAfterJump,
+  onPlayGuest,
 }) => {
   const isDesktop =
     typeof window !== 'undefined' &&
@@ -757,6 +760,18 @@ export const AuthOverlay: React.FC<AuthOverlayProps> = ({
                 <span>ENTRAR COM GOOGLE (FIREBASE)</span>
               </button>
 
+              {onPlayGuest && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={onPlayGuest}
+                  className="w-full flex items-center justify-center gap-2 rounded-xl border border-zinc-600 bg-zinc-900 hover:bg-zinc-800 hover:border-amber-400/70 disabled:opacity-60 py-2.5 font-display text-xs sm:text-sm font-black tracking-wide text-white transition-colors cursor-pointer"
+                >
+                  <UserCheck className="h-4 w-4 text-amber-400" />
+                  <span>MODO CONVIDADO</span>
+                </button>
+              )}
+
               <div className="pt-2 border-t border-zinc-800/80 text-center">
                 <button
                   type="button"
@@ -1063,6 +1078,18 @@ export const AuthOverlay: React.FC<AuthOverlayProps> = ({
                 <ShieldCheck className="h-4 w-4 text-emerald-400" />
                 <span>ENTRAR COM GOOGLE (FIREBASE)</span>
               </button>
+
+              {onPlayGuest && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={onPlayGuest}
+                  className="w-full flex items-center justify-center gap-2 rounded-xl border border-zinc-600 bg-zinc-900 hover:bg-zinc-800 hover:border-amber-400/70 disabled:opacity-60 py-2.5 font-display text-xs sm:text-sm font-black tracking-wide text-white transition-colors cursor-pointer"
+                >
+                  <UserCheck className="h-4 w-4 text-amber-400" />
+                  <span>MODO CONVIDADO</span>
+                </button>
+              )}
 
               {clientId && (
                 <div className="pt-2 flex flex-col items-center">

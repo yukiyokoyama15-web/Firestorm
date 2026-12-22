@@ -95,6 +95,8 @@ interface GameHUDProps {
   onQuitToLobby: () => void;
   onOpenBadApple?: () => void;
   onOpenPromo2015?: () => void;
+  onOpenElGato?: () => void;
+  onOpenTrailerCode?: () => void;
   voiceState?: VoiceChatSnapshot | null;
   onToggleVoiceMic?: () => void;
   onToggleVoiceSpeaker?: () => void;
@@ -159,6 +161,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onQuitToLobby,
   onOpenBadApple,
   onOpenPromo2015,
+  onOpenElGato,
+  onOpenTrailerCode,
   voiceState,
   onToggleVoiceMic,
   onToggleVoiceSpeaker,
@@ -3161,7 +3165,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               onSubmit={(e) => {
                 e.preventDefault();
                 const cleaned = secretCode.replace(/[\s#]/g, '');
-                if (cleaned === '25112015') {
+                if (cleaned.toLowerCase() === 'trailer') {
+                  setSecretCode('');
+                  setSecretCodeMsg(null);
+                  setShowPause(false);
+                  onOpenTrailerCode?.();
+                } else if (cleaned.toLowerCase() === 'elgato') {
+                  setSecretCode('');
+                  setSecretCodeMsg(null);
+                  setShowPause(false);
+                  onOpenElGato?.();
+                } else if (cleaned === '25112015') {
                   setSecretCode('');
                   setSecretCodeMsg(null);
                   setShowPause(false);
@@ -3184,14 +3198,22 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <div className="flex items-center gap-2 min-w-0">
                 <input
                   type="text"
-                  inputMode="numeric"
+                  inputMode="text"
                   value={secretCode}
                   onChange={(e) => {
                     const val = e.target.value;
                     setSecretCode(val);
                     setSecretCodeMsg(null);
                     const cleaned = val.replace(/[\s#]/g, '');
-                    if (cleaned === '25112015') {
+                    if (cleaned.toLowerCase() === 'trailer') {
+                      setSecretCode('');
+                      setShowPause(false);
+                      onOpenTrailerCode?.();
+                    } else if (cleaned.toLowerCase() === 'elgato') {
+                      setSecretCode('');
+                      setShowPause(false);
+                      onOpenElGato?.();
+                    } else if (cleaned === '25112015') {
                       setSecretCode('');
                       setShowPause(false);
                       onOpenBadApple?.();

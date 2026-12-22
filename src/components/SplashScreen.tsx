@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Film, KeyRound, LogOut, User, X } from 'lucide-react';
+import { Film, KeyRound, LogOut, User, UserCheck, X } from 'lucide-react';
 import { GameSettings, ServerUser } from '../game/types';
 
 interface SplashScreenProps {
@@ -8,12 +8,15 @@ interface SplashScreenProps {
   loadingProgress: number | null;
   onUpdateSettings: (s: Partial<GameSettings>) => void;
   onStartGame: () => void;
+  onPlayGuest?: () => void;
   onOpenAccount: () => void;
   onLogout: () => void;
   onOpenTrailer: () => void;
   onOpenCutscene: () => void;
   onOpenBadApple?: () => void;
   onOpenPromo2015?: () => void;
+  onOpenElGato?: () => void;
+  onOpenTrailerCode?: () => void;
 }
 
 export const SplashScreen: React.FC<SplashScreenProps> = ({
@@ -22,12 +25,15 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   loadingProgress,
   onUpdateSettings,
   onStartGame,
+  onPlayGuest,
   onOpenAccount,
   onLogout,
   onOpenTrailer,
   onOpenCutscene,
   onOpenBadApple,
   onOpenPromo2015,
+  onOpenElGato,
+  onOpenTrailerCode,
 }) => {
   const isLoading = loadingProgress !== null;
   const [showCodeModal, setShowCodeModal] = useState(false);
@@ -36,6 +42,21 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
 
   const tryActivateCode = (raw: string): boolean => {
     const cleaned = raw.replace(/[\s#]/g, '');
+    const lower = cleaned.toLowerCase();
+    if (lower === 'trailer') {
+      setCodeValue('');
+      setCodeError(null);
+      setShowCodeModal(false);
+      onOpenTrailerCode?.();
+      return true;
+    }
+    if (lower === 'elgato') {
+      setCodeValue('');
+      setCodeError(null);
+      setShowCodeModal(false);
+      onOpenElGato?.();
+      return true;
+    }
     if (cleaned === '2015') {
       setCodeValue('');
       setCodeError(null);
@@ -193,6 +214,16 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                 COMEÇAR O JOGO
               </button>
 
+              {!user && onPlayGuest && (
+                <button
+                  onClick={onPlayGuest}
+                  className="pointer-events-auto mt-2.5 min-w-[240px] sm:min-w-[300px] flex items-center justify-center gap-2 bg-zinc-950/88 hover:bg-zinc-900 text-white font-display text-sm sm:text-base font-black tracking-wider px-7 py-2.5 sm:py-3 rounded-md border border-white/30 hover:border-amber-400/80 shadow-[0_8px_24px_rgba(0,0,0,0.65)] transition-all duration-150 active:scale-95 whitespace-nowrap cursor-pointer"
+                >
+                  <UserCheck className="h-4 w-4 text-amber-400" />
+                  <span>MODO CONVIDADO</span>
+                </button>
+              )}
+
               <div className="mt-2.5 flex items-center justify-center">
                 <button
                   onClick={() => {
@@ -258,7 +289,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
               <input
                 type="text"
                 autoFocus
-                inputMode="numeric"
+                inputMode="text"
                 value={codeValue}
                 onChange={(e) => {
                   const val = e.target.value;

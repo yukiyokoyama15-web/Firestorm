@@ -103,6 +103,8 @@ interface LobbyUIProps {
   onOpenTrailer?: () => void;
   onOpenBadApple?: () => void;
   onOpenPromo2015?: () => void;
+  onOpenElGato?: () => void;
+  onOpenTrailerCode?: () => void;
 }
 
 const MODE_LABELS: Record<MatchMode, string> = {
@@ -182,6 +184,8 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
   onOpenCutscene,
   onOpenBadApple,
   onOpenPromo2015,
+  onOpenElGato,
+  onOpenTrailerCode,
 }) => {
   const [rightTab, setRightTab] = useState<'online' | 'armory'>('online');
   const [showMobileDrawer, setShowMobileDrawer] = useState(false);
@@ -248,6 +252,16 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
     const text = chatInput.trim();
     if (!text) return;
     const cleanedCode = text.replace(/[\s#]/g, '');
+    if (cleanedCode.toLowerCase() === 'trailer' && onOpenTrailerCode) {
+      setChatInput('');
+      onOpenTrailerCode();
+      return;
+    }
+    if (cleanedCode.toLowerCase() === 'elgato' && onOpenElGato) {
+      setChatInput('');
+      onOpenElGato();
+      return;
+    }
     if (cleanedCode === '2015' && onOpenPromo2015) {
       setChatInput('');
       onOpenPromo2015();
@@ -1085,6 +1099,16 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                       e.preventDefault();
                       const raw = roomCodeInput.trim();
                       const cleaned = raw.replace(/[\s#]/g, '');
+                      if (cleaned.toLowerCase() === 'trailer') {
+                        setRoomCodeInput('');
+                        onOpenTrailerCode?.();
+                        return;
+                      }
+                      if (cleaned.toLowerCase() === 'elgato') {
+                        setRoomCodeInput('');
+                        onOpenElGato?.();
+                        return;
+                      }
                       if (cleaned === '2015') {
                         setRoomCodeInput('');
                         onOpenPromo2015?.();
@@ -1109,6 +1133,16 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                       onChange={(e) => {
                         const val = e.target.value;
                         const cleaned = val.replace(/[\s#]/g, '');
+                        if (cleaned.toLowerCase() === 'trailer') {
+                          setRoomCodeInput('');
+                          onOpenTrailerCode?.();
+                          return;
+                        }
+                        if (cleaned.toLowerCase() === 'elgato') {
+                          setRoomCodeInput('');
+                          onOpenElGato?.();
+                          return;
+                        }
                         if (cleaned === '2015') {
                           setRoomCodeInput('');
                           onOpenPromo2015?.();
@@ -1629,7 +1663,17 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                 onSubmit={(e) => {
                   e.preventDefault();
                   const cleaned = secretCode.replace(/[\s#]/g, '');
-                  if (cleaned === '25112015') {
+                  if (cleaned.toLowerCase() === 'trailer') {
+                    setSecretCode('');
+                    setSecretCodeMsg(null);
+                    setShowSettings(false);
+                    onOpenTrailerCode?.();
+                  } else if (cleaned.toLowerCase() === 'elgato') {
+                    setSecretCode('');
+                    setSecretCodeMsg(null);
+                    setShowSettings(false);
+                    onOpenElGato?.();
+                  } else if (cleaned === '25112015') {
                     setSecretCode('');
                     setSecretCodeMsg(null);
                     setShowSettings(false);
@@ -1656,14 +1700,22 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                   <input
                     type="text"
                     autoFocus
-                    inputMode="numeric"
+                    inputMode="text"
                     value={secretCode}
                     onChange={(e) => {
                       const val = e.target.value;
                       setSecretCode(val);
                       setSecretCodeMsg(null);
                       const cleaned = val.replace(/[\s#]/g, '');
-                      if (cleaned === '25112015') {
+                      if (cleaned.toLowerCase() === 'trailer') {
+                        setSecretCode('');
+                        setShowSettings(false);
+                        onOpenTrailerCode?.();
+                      } else if (cleaned.toLowerCase() === 'elgato') {
+                        setSecretCode('');
+                        setShowSettings(false);
+                        onOpenElGato?.();
+                      } else if (cleaned === '25112015') {
                         setSecretCode('');
                         setShowSettings(false);
                         onOpenBadApple?.();
