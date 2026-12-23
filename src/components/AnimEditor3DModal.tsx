@@ -16,6 +16,7 @@ import {
   EyeOff,
   Film,
   Layers,
+  Lock,
   Maximize2,
   MousePointer2,
   Move,
@@ -76,6 +77,7 @@ import {
   CameraHelperRig,
   createCameraHelperRig,
   createPropRig,
+  createStageScenarios,
   detectSoftwareWebGL,
   disposeSceneGroup,
   PropRig,
@@ -841,6 +843,10 @@ export const AnimEditor3DModal: React.FC<AnimEditor3DModalProps> = ({
     backdropGroup.add(bgHalo);
     scene.add(backdropGroup);
 
+    // Switchable 3D stage scenarios (Rua Neon, Praia, Arena Ouro, Palco Neon)
+    const scenarios = createStageScenarios();
+    scene.add(scenarios.neonCity, scenarios.praiaSunset, scenarios.arenaGold, scenarios.neonStage);
+
     // Beat equalizer bars via InstancedMesh (clean single draw call)
     const barCount = 24;
     const eqGeo = new THREE.BoxGeometry(0.18, 1, 0.18);
@@ -1048,6 +1054,36 @@ export const AnimEditor3DModal: React.FC<AnimEditor3DModalProps> = ({
     };
 
     const applyTheme = (theme: AnimStageTheme, beat: number, invertFlash: boolean) => {
+      scenarios.neonCity.visible = theme === 'neon_city';
+      scenarios.praiaSunset.visible = theme === 'praia_sunset';
+      scenarios.arenaGold.visible = theme === 'arena_gold';
+      scenarios.neonStage.visible = theme === 'neon_stage';
+
+      if (theme === 'chroma_green') {
+        (scene.background as THREE.Color).setHex(0x00b140);
+        (scene.fog as THREE.FogExp2).color.setHex(0x00b140);
+        (scene.fog as THREE.FogExp2).density = 0;
+        backdropGroup.visible = false;
+        gridHelper.visible = false;
+        floor.visible = false;
+        platform.visible = false;
+        outerRing.visible = false;
+        eqInst.visible = false;
+        keyLight.color.setHex(0xffffff);
+        keyLight.intensity = 2.1;
+        rimLight.color.setHex(0xffffff);
+        hemi.intensity = 1.15;
+        return;
+      }
+
+      floor.visible = true;
+      platform.visible = true;
+      outerRing.visible = true;
+      eqInst.visible = true;
+      (scene.fog as THREE.FogExp2).density = theme === 'estudio_branco' ? 0.022 : 0.036;
+      keyLight.intensity = 2.2;
+      hemi.intensity = 1.0;
+
       if (theme === 'bad_apple') {
         const bgHex = invertFlash ? 0xf8fafc : 0x050505;
         const fgHex = invertFlash ? 0x050505 : 0xf8fafc;
@@ -1068,8 +1104,18 @@ export const AnimEditor3DModal: React.FC<AnimEditor3DModalProps> = ({
         return;
       }
       backdropGroup.visible = false;
-      gridHelper.visible = true;
-      if (theme === 'neon_stage') {
+      gridHelper.visible = theme !== 'praia_sunset' && theme !== 'estudio_branco';
+      if (theme === 'estudio_branco') {
+        (scene.background as THREE.Color).setHex(0xf1f5f9);
+        (scene.fog as THREE.FogExp2).color.setHex(0xf1f5f9);
+        floorMat.color.setHex(0xe2e8f0);
+        platformMat.color.setHex(0xffffff);
+        outerRingMat.color.setHex(0x18181b);
+        eqMat.color.setHex(0x3f3f46);
+        keyLight.color.setHex(0xffffff);
+        rimLight.color.setHex(0xcbd5e1);
+        hemi.intensity = 1.25;
+      } else if (theme === 'neon_stage') {
         (scene.background as THREE.Color).setHex(0x09071a);
         (scene.fog as THREE.FogExp2).color.setHex(0x09071a);
         floorMat.color.setHex(0x0e0c24);
@@ -1078,6 +1124,15 @@ export const AnimEditor3DModal: React.FC<AnimEditor3DModalProps> = ({
         eqMat.color.setHex(0xa855f7);
         keyLight.color.setHex(0xf0f9ff);
         rimLight.color.setHex(0xd946ef);
+      } else if (theme === 'neon_city') {
+        (scene.background as THREE.Color).setHex(0x070918);
+        (scene.fog as THREE.FogExp2).color.setHex(0x070918);
+        floorMat.color.setHex(0x111827);
+        platformMat.color.setHex(0x1f2937);
+        outerRingMat.color.setHex(0xf43f5e);
+        eqMat.color.setHex(0x22d3ee);
+        keyLight.color.setHex(0xe0f2fe);
+        rimLight.color.setHex(0xf43f5e);
       } else if (theme === 'arena_gold') {
         (scene.background as THREE.Color).setHex(0x140e07);
         (scene.fog as THREE.FogExp2).color.setHex(0x140e07);
@@ -1088,14 +1143,15 @@ export const AnimEditor3DModal: React.FC<AnimEditor3DModalProps> = ({
         keyLight.color.setHex(0xfffbeb);
         rimLight.color.setHex(0xf59e0b);
       } else {
-        (scene.background as THREE.Color).setHex(0x261224);
-        (scene.fog as THREE.FogExp2).color.setHex(0x261224);
-        floorMat.color.setHex(0x2f1825);
-        platformMat.color.setHex(0x3b1d2e);
-        outerRingMat.color.setHex(0xfb7185);
-        eqMat.color.setHex(0xfb923c);
+        // praia_sunset
+        (scene.background as THREE.Color).setHex(0x431a2e);
+        (scene.fog as THREE.FogExp2).color.setHex(0x431a2e);
+        floorMat.color.setHex(0x0e7490);
+        platformMat.color.setHex(0xe7c18a);
+        outerRingMat.color.setHex(0xfb923c);
+        eqMat.color.setHex(0xfde047);
         keyLight.color.setHex(0xffedd5);
-        rimLight.color.setHex(0xf43f5e);
+        rimLight.color.setHex(0xf97316);
       }
     };
 
@@ -1346,12 +1402,29 @@ export const AnimEditor3DModal: React.FC<AnimEditor3DModalProps> = ({
 
       rebuildMotionPaths(p, sel);
 
-      // Render Camera Selection (Free Orbit vs Active Animated Camera vs Presets)
+      // Render Camera Selection (Locked Still vs Free Orbit vs Active Animated Camera vs Presets)
       if (p.cameraMode === 'free') {
         orbit.enabled = !isGizmoDraggingRef.current;
         orbit.update();
         if (Math.abs(camera.fov - 46) > 0.2) {
           camera.fov = THREE.MathUtils.damp(camera.fov, 46, 6, dt);
+          camera.updateProjectionMatrix();
+        }
+      } else if (p.cameraMode === 'locked') {
+        orbit.enabled = false;
+        const lc = p.lockedCamera || {
+          posX: 0,
+          posY: 1.85,
+          posZ: 6.1,
+          targetX: 0,
+          targetY: 1.15,
+          targetZ: 0,
+          fov: 46,
+        };
+        camera.position.set(lc.posX, lc.posY, lc.posZ);
+        camera.lookAt(lc.targetX, lc.targetY, lc.targetZ);
+        if (Math.abs(camera.fov - lc.fov) > 0.1) {
+          camera.fov = lc.fov;
           camera.updateProjectionMatrix();
         }
       } else {
@@ -1423,6 +1496,7 @@ export const AnimEditor3DModal: React.FC<AnimEditor3DModalProps> = ({
       bgHaloMat.dispose();
       eqGeo.dispose();
       eqMat.dispose();
+      scenarios.dispose();
       silhouetteMat.dispose();
       envTex.dispose();
       renderer.dispose();
@@ -1957,10 +2031,10 @@ export const AnimEditor3DModal: React.FC<AnimEditor3DModalProps> = ({
       rec.start();
       setIsRecording(true);
       if (projectRef.current.cameraMode === 'free') {
-        commitProject((p) => ({ ...p, cameraMode: 'active_cam' }), false);
+        commitProject((p) => ({ ...p, cameraMode: 'locked' }), false);
       }
       if (!isPlayingRef.current) togglePlay();
-      showToast('Gravando vídeo pela câmera ativa...');
+      showToast('Gravando dança com câmera travada!');
     } catch {
       showToast('Erro ao iniciar gravação.');
     }
@@ -2730,25 +2804,107 @@ export const AnimEditor3DModal: React.FC<AnimEditor3DModalProps> = ({
             </button>
           </div>
 
-          {/* Top-Right View Toggle: Editor Livre vs Câmera Animada */}
-          <div className="absolute right-2 top-2 z-10 flex items-center gap-1 rounded-lg border border-zinc-700/80 bg-zinc-950/90 p-1">
-            <button
-              onClick={() => commitProject((p) => ({ ...p, cameraMode: 'free' }), false)}
-              className={`rounded px-2 py-1 text-[10px] font-bold cursor-pointer ${
-                project.cameraMode === 'free' ? 'bg-zinc-200 text-zinc-950' : 'text-zinc-300 hover:bg-zinc-800'
-              }`}
-            >
-              Editor
-            </button>
-            <button
-              onClick={() => commitProject((p) => ({ ...p, cameraMode: 'active_cam' }), false)}
-              className={`flex items-center gap-1 rounded px-2 py-1 text-[10px] font-bold cursor-pointer ${
-                project.cameraMode === 'active_cam' ? 'bg-cyan-400 text-zinc-950' : 'text-zinc-300 hover:bg-zinc-800'
-              }`}
-            >
-              <Camera className="h-3 w-3" />
-              <span>Câmera</span>
-            </button>
+          {/* Top-Right View Toggle: Travada (Parada) | Editor Livre | Câmera Animada */}
+          <div className="absolute right-2 top-2 z-10 flex flex-col items-end gap-1">
+            <div className="flex items-center gap-1 rounded-lg border border-zinc-700/80 bg-zinc-950/90 p-1">
+              <button
+                onClick={() => {
+                  const liveCam = editorCameraRef.current.camera;
+                  const liveCtrl = editorCameraRef.current.controls;
+                  const snap =
+                    liveCam && liveCtrl && project.cameraMode !== 'locked'
+                      ? {
+                          posX: Number(liveCam.position.x.toFixed(2)),
+                          posY: Number(liveCam.position.y.toFixed(2)),
+                          posZ: Number(liveCam.position.z.toFixed(2)),
+                          targetX: Number(liveCtrl.target.x.toFixed(2)),
+                          targetY: Number(liveCtrl.target.y.toFixed(2)),
+                          targetZ: Number(liveCtrl.target.z.toFixed(2)),
+                          fov: Math.round(liveCam.fov || 46),
+                        }
+                      : project.lockedCamera || {
+                          posX: 0,
+                          posY: 1.85,
+                          posZ: 6.1,
+                          targetX: 0,
+                          targetY: 1.15,
+                          targetZ: 0,
+                          fov: 46,
+                        };
+                  commitProject((p) => ({ ...p, cameraMode: 'locked', lockedCamera: snap }), false);
+                  showToast('Câmera travada! Pode gravar.');
+                }}
+                title="Travar a câmera parada exatamente onde está"
+                className={`flex items-center gap-1 rounded px-2 py-1 text-[10px] font-black cursor-pointer ${
+                  project.cameraMode === 'locked' ? 'bg-amber-400 text-zinc-950' : 'text-zinc-300 hover:bg-zinc-800'
+                }`}
+              >
+                <Lock className="h-3 w-3" />
+                <span>Travada</span>
+              </button>
+              <button
+                onClick={() => commitProject((p) => ({ ...p, cameraMode: 'free' }), false)}
+                className={`rounded px-2 py-1 text-[10px] font-bold cursor-pointer ${
+                  project.cameraMode === 'free' ? 'bg-zinc-200 text-zinc-950' : 'text-zinc-300 hover:bg-zinc-800'
+                }`}
+              >
+                Editor
+              </button>
+              <button
+                onClick={() => commitProject((p) => ({ ...p, cameraMode: 'active_cam' }), false)}
+                className={`flex items-center gap-1 rounded px-2 py-1 text-[10px] font-bold cursor-pointer ${
+                  project.cameraMode === 'active_cam' ? 'bg-cyan-400 text-zinc-950' : 'text-zinc-300 hover:bg-zinc-800'
+                }`}
+              >
+                <Camera className="h-3 w-3" />
+                <span className="hidden sm:inline">Animada</span>
+              </button>
+            </div>
+
+            {project.cameraMode === 'locked' && (
+              <div className="flex items-center gap-1 rounded-md border border-zinc-700/80 bg-zinc-950/90 p-1">
+                {[
+                  { id: 'frente', label: 'Frente', cam: { posX: 0, posY: 1.75, posZ: 5.8, targetX: 0, targetY: 1.12, targetZ: 0, fov: 46 } },
+                  { id: 'longe', label: 'Corpo', cam: { posX: 0, posY: 2.1, posZ: 7.4, targetX: 0, targetY: 1.05, targetZ: 0, fov: 48 } },
+                  { id: 'perto', label: 'Perto', cam: { posX: 0, posY: 1.5, posZ: 3.4, targetX: 0, targetY: 1.28, targetZ: 0, fov: 42 } },
+                  { id: 'diag', label: 'Diag', cam: { posX: 3.6, posY: 1.9, posZ: 4.8, targetX: 0, targetY: 1.12, targetZ: 0, fov: 46 } },
+                ].map((ang) => (
+                  <button
+                    key={ang.id}
+                    onClick={() =>
+                      commitProject((p) => ({ ...p, cameraMode: 'locked', lockedCamera: ang.cam }), false)
+                    }
+                    className="rounded bg-zinc-800 px-1.5 py-0.5 text-[9px] font-bold text-zinc-200 hover:bg-amber-400 hover:text-zinc-950 cursor-pointer"
+                  >
+                    {ang.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Bottom-Center 1-Click Scenario Switcher Bar */}
+          <div className="absolute bottom-2 left-1/2 -translate-x-1/2 z-10 flex max-w-[96%] items-center gap-1 overflow-x-auto no-scrollbar rounded-lg border border-zinc-700/80 bg-zinc-950/90 px-1.5 py-1">
+            {ANIM_STAGE_THEMES.map((th) => {
+              const active = project.theme === th.id;
+              return (
+                <button
+                  key={th.id}
+                  onClick={() => commitProject((p) => ({ ...p, theme: th.id }), false)}
+                  className={`shrink-0 flex items-center gap-1.5 rounded px-2 py-1 text-[10px] font-bold cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-zinc-100 text-zinc-950'
+                      : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                  }`}
+                >
+                  <span
+                    className="h-2.5 w-2.5 rounded-full border border-black/40 shrink-0"
+                    style={{ background: `linear-gradient(135deg, ${th.bgHex} 50%, ${th.accentHex} 50%)` }}
+                  />
+                  <span>{th.shortLabel}</span>
+                </button>
+              );
+            })}
           </div>
 
           {/* Floating Timed Captions */}
@@ -2758,7 +2914,7 @@ export const AnimEditor3DModal: React.FC<AnimEditor3DModalProps> = ({
                 ? 'top-12 left-1/2 -translate-x-1/2'
                 : cap.position === 'center'
                 ? 'top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2'
-                : 'bottom-6 left-1/2 -translate-x-1/2';
+                : 'bottom-14 left-1/2 -translate-x-1/2';
             const sizeCls =
               cap.size === 'lg' ? 'text-xl sm:text-3xl' : cap.size === 'md' ? 'text-base sm:text-xl' : 'text-sm';
             return (
@@ -2781,7 +2937,7 @@ export const AnimEditor3DModal: React.FC<AnimEditor3DModalProps> = ({
           {!isPlaying && currentTime === 0 && (
             <button
               onClick={togglePlay}
-              className="absolute bottom-3 right-3 z-10 flex items-center gap-1.5 rounded-lg border border-cyan-400/80 bg-zinc-950/90 px-3 py-1.5 font-display text-[11px] font-black text-cyan-200 hover:bg-cyan-400 hover:text-zinc-950 transition cursor-pointer"
+              className="absolute bottom-14 right-3 z-10 flex items-center gap-1.5 rounded-lg border border-cyan-400/80 bg-zinc-950/90 px-3 py-1.5 font-display text-[11px] font-black text-cyan-200 hover:bg-cyan-400 hover:text-zinc-950 transition cursor-pointer"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
               <span>TOCAR {activeMusicTrack.label.toUpperCase()}</span>

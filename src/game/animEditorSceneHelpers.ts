@@ -205,6 +205,142 @@ export function createPropRig(type: AnimPropType, hexColor: string, emissive: nu
   return { root, primaryMat, glowMat, light, spotTarget };
 }
 
+export interface StageScenarioSet {
+  neonCity: THREE.Group;
+  praiaSunset: THREE.Group;
+  arenaGold: THREE.Group;
+  neonStage: THREE.Group;
+  dispose: () => void;
+}
+
+export function createStageScenarios(): StageScenarioSet {
+  const neonCity = new THREE.Group();
+  const bldgDark = new THREE.MeshStandardMaterial({ color: 0x0b1020, roughness: 0.72, metalness: 0.3 });
+  const neonPink = new THREE.MeshBasicMaterial({ color: 0xf43f5e });
+  const neonCyan = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
+  const citySpecs = [
+    [-7.5, 4.5, -8, 2.2, 9, 2.0, neonCyan],
+    [-4.8, 3.2, -9.2, 2.4, 6.4, 2.2, neonPink],
+    [-1.8, 5.2, -10.5, 2.8, 10.4, 2.4, neonCyan],
+    [1.6, 3.9, -9.8, 2.5, 7.8, 2.1, neonPink],
+    [4.6, 5.0, -9.0, 2.4, 10.0, 2.2, neonCyan],
+    [7.6, 3.5, -7.8, 2.2, 7.0, 2.0, neonPink],
+  ] as const;
+  for (const [x, y, z, w, h, d, stripMat] of citySpecs) {
+    const tower = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), bldgDark);
+    tower.position.set(x, y, z);
+    neonCity.add(tower);
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.14, h * 0.85, 0.14), stripMat);
+    strip.position.set(x + (x < 0 ? w * 0.42 : -w * 0.42), y, z + d * 0.51);
+    neonCity.add(strip);
+    const sign = new THREE.Mesh(new THREE.BoxGeometry(w * 0.6, 0.22, 0.1), stripMat);
+    sign.position.set(x, y * 1.15, z + d * 0.52);
+    neonCity.add(sign);
+  }
+  const roadLineMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.75 });
+  for (let i = -2; i <= 2; i++) {
+    const dash = new THREE.Mesh(new THREE.PlaneGeometry(0.22, 1.3), roadLineMat);
+    dash.rotation.x = -Math.PI / 2;
+    dash.position.set(0, 0.03, i * 2.2 - 3);
+    neonCity.add(dash);
+  }
+  neonCity.visible = false;
+
+  const praiaSunset = new THREE.Group();
+  const sunDisc = new THREE.Mesh(
+    new THREE.CircleGeometry(4.4, 48),
+    new THREE.MeshBasicMaterial({ color: 0xfb923c })
+  );
+  sunDisc.position.set(0, 2.8, -11.5);
+  praiaSunset.add(sunDisc);
+  const sunGlow = new THREE.Mesh(
+    new THREE.CircleGeometry(5.6, 48),
+    new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.3 })
+  );
+  sunGlow.position.set(0, 2.8, -11.7);
+  praiaSunset.add(sunGlow);
+  const oceanRing = new THREE.Mesh(
+    new THREE.RingGeometry(4.8, 17.5, 64),
+    new THREE.MeshStandardMaterial({ color: 0x0e7490, roughness: 0.25, metalness: 0.55 })
+  );
+  oceanRing.rotation.x = -Math.PI / 2;
+  oceanRing.position.y = 0.015;
+  praiaSunset.add(oceanRing);
+  // Stylized palm silhouettes flanking the beach stage
+  const palmMat = new THREE.MeshStandardMaterial({ color: 0x1c1917, roughness: 0.9 });
+  for (const side of [-1, 1]) {
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.22, 4.6, 8), palmMat);
+    trunk.position.set(side * 4.9, 2.1, -3.5);
+    trunk.rotation.z = side * 0.18;
+    praiaSunset.add(trunk);
+    for (let f = 0; f < 5; f++) {
+      const frond = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.08, 0.42), palmMat);
+      const ang = (f / 5) * Math.PI * 2;
+      frond.position.set(
+        side * 4.5 + Math.cos(ang) * 0.95,
+        4.35,
+        -3.5 + Math.sin(ang) * 0.95
+      );
+      frond.rotation.y = -ang;
+      frond.rotation.z = -0.25;
+      praiaSunset.add(frond);
+    }
+  }
+  praiaSunset.visible = false;
+
+  const arenaGold = new THREE.Group();
+  const goldMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    roughness: 0.25,
+    metalness: 0.85,
+    emissive: 0xb45309,
+    emissiveIntensity: 0.25,
+  });
+  const colMat = new THREE.MeshStandardMaterial({ color: 0x292524, roughness: 0.55, metalness: 0.5 });
+  for (let i = 0; i < 6; i++) {
+    const ang = (i / 5) * Math.PI - Math.PI / 2;
+    const px = Math.sin(ang) * 6.0;
+    const pz = -Math.cos(ang) * 5.6 - 0.6;
+    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.42, 5.2, 12), colMat);
+    pillar.position.set(px, 2.6, pz);
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.4, 0.06, 8, 24), goldMat);
+    band.rotation.x = Math.PI / 2;
+    band.position.set(px, 4.9, pz);
+    arenaGold.add(pillar, band);
+  }
+  const arch = new THREE.Mesh(new THREE.TorusGeometry(5.6, 0.16, 12, 64, Math.PI), goldMat);
+  arch.position.set(0, 0.2, -5.2);
+  arenaGold.add(arch);
+  arenaGold.visible = false;
+
+  const neonStage = new THREE.Group();
+  const archCyan = new THREE.Mesh(
+    new THREE.TorusGeometry(4.8, 0.09, 10, 64, Math.PI),
+    new THREE.MeshBasicMaterial({ color: 0x22d3ee })
+  );
+  archCyan.position.set(0, 0.0, -4.4);
+  const archPurple = new THREE.Mesh(
+    new THREE.TorusGeometry(5.6, 0.09, 10, 64, Math.PI),
+    new THREE.MeshBasicMaterial({ color: 0xa855f7 })
+  );
+  archPurple.position.set(0, 0.0, -5.1);
+  neonStage.add(archCyan, archPurple);
+  neonStage.visible = false;
+
+  return {
+    neonCity,
+    praiaSunset,
+    arenaGold,
+    neonStage,
+    dispose: () => {
+      disposeSceneGroup(neonCity);
+      disposeSceneGroup(praiaSunset);
+      disposeSceneGroup(arenaGold);
+      disposeSceneGroup(neonStage);
+    },
+  };
+}
+
 export function disposeSceneGroup(obj: THREE.Object3D): void {
   obj.userData.disposed = true;
   obj.traverse((child) => {

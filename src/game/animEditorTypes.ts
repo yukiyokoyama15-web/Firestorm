@@ -5,9 +5,16 @@ import battleBusUrl from '../../2-02 - Battle Bus.mp3';
 import squadStandbyUrl from '../../Squad_Standby.mp3';
 import { CharacterId, ElGatoOutfitId, EmoteId } from './types';
 
-export type AnimStageTheme = 'bad_apple' | 'neon_stage' | 'arena_gold' | 'sunset_island';
+export type AnimStageTheme =
+  | 'bad_apple'
+  | 'neon_stage'
+  | 'neon_city'
+  | 'praia_sunset'
+  | 'arena_gold'
+  | 'estudio_branco'
+  | 'chroma_green';
 
-export type AnimCameraMode = 'free' | 'active_cam' | 'orbit360' | 'front' | 'closeup' | 'beat_dynamic';
+export type AnimCameraMode = 'locked' | 'free' | 'active_cam' | 'orbit360' | 'front' | 'closeup' | 'beat_dynamic';
 
 export type AnimEntryStyle = 'pop' | 'slide_up' | 'spin_in' | 'fade';
 
@@ -144,6 +151,15 @@ export interface AnimProject {
   theme: AnimStageTheme;
   cameraMode: AnimCameraMode;
   activeCameraId: string;
+  lockedCamera?: {
+    posX: number;
+    posY: number;
+    posZ: number;
+    targetX: number;
+    targetY: number;
+    targetZ: number;
+    fov: number;
+  };
   autoBeatPulse: boolean;
   silhouetteBadApple: boolean;
   showMotionPaths: boolean;
@@ -522,22 +538,27 @@ export const ANIM_ACTIONS: AnimActionSpec[] = [
 export const ANIM_STAGE_THEMES: Array<{
   id: AnimStageTheme;
   label: string;
+  shortLabel: string;
   desc: string;
   bgHex: string;
   accentHex: string;
 }> = [
-  { id: 'bad_apple', label: 'Bad Apple P&B', desc: 'Contraste preto e branco', bgHex: '#050505', accentHex: '#f8fafc' },
-  { id: 'neon_stage', label: 'Palco Neon', desc: 'Show gamer ciano e roxo', bgHex: '#09071a', accentHex: '#22d3ee' },
-  { id: 'arena_gold', label: 'Arena Dourada', desc: 'Holofote de campeonato', bgHex: '#181108', accentHex: '#f59e0b' },
-  { id: 'sunset_island', label: 'Pôr do Sol', desc: 'Clima de praia laranja', bgHex: '#2b1320', accentHex: '#fb7185' },
+  { id: 'bad_apple', label: 'Bad Apple P&B', shortLabel: 'Bad Apple', desc: 'Contraste preto e branco', bgHex: '#050505', accentHex: '#f8fafc' },
+  { id: 'neon_stage', label: 'Palco Neon', shortLabel: 'Palco Neon', desc: 'Show gamer ciano e roxo', bgHex: '#09071a', accentHex: '#22d3ee' },
+  { id: 'neon_city', label: 'Rua Neon', shortLabel: 'Rua Neon', desc: 'Cidade cyberpunk à noite', bgHex: '#070918', accentHex: '#f43f5e' },
+  { id: 'praia_sunset', label: 'Praia Pôr do Sol', shortLabel: 'Praia', desc: 'Areia, mar e palmeiras', bgHex: '#431a2e', accentHex: '#fb923c' },
+  { id: 'arena_gold', label: 'Arena Dourada', shortLabel: 'Arena Ouro', desc: 'Holofote de campeonato', bgHex: '#181108', accentHex: '#f59e0b' },
+  { id: 'estudio_branco', label: 'Estúdio Branco', shortLabel: 'Estúdio', desc: 'Fundo branco limpo (TikTok)', bgHex: '#e5e7eb', accentHex: '#18181b' },
+  { id: 'chroma_green', label: 'Fundo Verde', shortLabel: 'Chroma', desc: 'Chroma key pra editar fora', bgHex: '#00b140', accentHex: '#00d94f' },
 ];
 
 export const ANIM_CAMERA_MODES: Array<{
   id: AnimCameraMode;
   label: string;
 }> = [
-  { id: 'active_cam', label: 'Câmera Animada' },
+  { id: 'locked', label: 'Travada (Parada)' },
   { id: 'free', label: 'Livre (Editor)' },
+  { id: 'active_cam', label: 'Câmera Animada' },
   { id: 'orbit360', label: 'Girar 360°' },
   { id: 'beat_dynamic', label: 'Batida' },
   { id: 'front', label: 'Frente' },
@@ -974,8 +995,8 @@ export const ANIM_PRESETS: AnimProject[] = [
     name: 'Festa Booyah',
     duration: 18,
     musicId: 'booyah',
-    theme: 'sunset_island',
-    cameraMode: 'active_cam',
+    theme: 'praia_sunset',
+    cameraMode: 'locked',
     activeCameraId: 'cam_main',
     autoBeatPulse: true,
     silhouetteBadApple: false,
@@ -1060,6 +1081,7 @@ export function cloneProject(p: AnimProject): AnimProject {
       keyframes: (pr.keyframes || []).map((k) => ({ ...k })),
     })),
     captions: p.captions.map((c) => ({ ...c })),
+    lockedCamera: p.lockedCamera ? { ...p.lockedCamera } : undefined,
   };
 }
 
@@ -1099,8 +1121,26 @@ export function normalizeProject(parsed: Partial<AnimProject>): AnimProject {
     duration,
     musicId: parsed.musicId || 'bad_apple',
     customMusicName: parsed.customMusicName,
-    theme: parsed.theme || 'bad_apple',
-    cameraMode: parsed.cameraMode || 'active_cam',
+    theme:
+      (parsed.theme as string) === 'sunset_island'
+        ? 'praia_sunset'
+        : parsed.theme || 'bad_apple',
+    cameraMode: parsed.cameraMode || 'locked',
+    lockedCamera:
+      parsed.lockedCamera &&
+      Number.isFinite(parsed.lockedCamera.posX) &&
+      Number.isFinite(parsed.lockedCamera.posY) &&
+      Number.isFinite(parsed.lockedCamera.posZ)
+        ? {
+            posX: parsed.lockedCamera.posX,
+            posY: parsed.lockedCamera.posY,
+            posZ: parsed.lockedCamera.posZ,
+            targetX: Number.isFinite(parsed.lockedCamera.targetX) ? parsed.lockedCamera.targetX : 0,
+            targetY: Number.isFinite(parsed.lockedCamera.targetY) ? parsed.lockedCamera.targetY : 1.15,
+            targetZ: Number.isFinite(parsed.lockedCamera.targetZ) ? parsed.lockedCamera.targetZ : 0,
+            fov: Number.isFinite(parsed.lockedCamera.fov) ? parsed.lockedCamera.fov : 46,
+          }
+        : undefined,
     activeCameraId,
     autoBeatPulse: parsed.autoBeatPulse ?? true,
     silhouetteBadApple: parsed.silhouetteBadApple ?? false,
