@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimEditor3DModal } from './components/AnimEditor3DModal';
 import { AuthOverlay } from './components/AuthOverlay';
 import { BadAppleOverlay } from './components/BadAppleOverlay';
 import { ClickBurstOverlay } from './components/ClickBurstOverlay';
@@ -13,6 +14,7 @@ import { EmoteWheelModal } from './components/EmoteWheelModal';
 import { FriendsModal } from './components/FriendsModal';
 import { GameHUD } from './components/GameHUD';
 import { GlobalUpdateOverlay } from './components/GlobalUpdateOverlay';
+import { IPhoneInstallModal, OfflineIndicator } from './components/IPhoneInstallModal';
 import { LobbyUI } from './components/LobbyUI';
 import { MatchmakingOverlay } from './components/MatchmakingOverlay';
 import { MatchResultModal } from './components/MatchResultModal';
@@ -25,6 +27,8 @@ import { WorldMapModal } from './components/WorldMapModal';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from './firebase';
 import { gameAudio } from './game/audio';
+import { loadElGatoOutfit, saveElGatoOutfit } from './game/constants';
+import { detectIOSDevice, IPHONE_PROFILES, loadIPhoneProfile } from './game/iosCompat';
 import { CutsceneState } from './game/cutscene';
 import {
   checkForGlobalUpdate,
@@ -65,6 +69,7 @@ import {
   BotDifficulty,
   CharacterId,
   DailyMissionsState,
+  ElGatoOutfitId,
   EmoteId,
   EmoteSpec,
   FloatingDamage,
@@ -184,6 +189,7 @@ export default function App() {
 
   const [screen, setScreen] = useState<GameScreen>('splash');
   const [selectedChar, setSelectedChar] = useState<CharacterId>('kael');
+  const [elGatoOutfit, setElGatoOutfit] = useState<ElGatoOutfitId>(() => loadElGatoOutfit());
   const [selectedWeapon, setSelectedWeapon] = useState<WeaponId>('m4a1');
   const [selectedSkin, setSelectedSkin] = useState<WeaponSkinId>('default');
   const [selectedGlooSkin, setSelectedGlooSkin] = useState<GlooSkinId>(() => {
@@ -215,6 +221,8 @@ export default function App() {
   const [showPromo2015, setShowPromo2015] = useState(false);
   const [showElGato, setShowElGato] = useState(false);
   const [showTrailerCode, setShowTrailerCode] = useState(false);
+  const [showAnimEditor, setShowAnimEditor] = useState(false);
+  const [showIPhoneInstall, setShowIPhoneInstall] = useState(false);
   const [globalUpdate, setGlobalUpdate] = useState<{
     active: boolean;
     progress: number;
@@ -734,13 +742,13 @@ export default function App() {
 
   // Start screen (splash/auth) & Lobby music lifecycle
   useEffect(() => {
-    const cinemaMuted = showBadApple || showPromo2015 || showElGato || showTrailerCode;
+    const cinemaMuted = showBadApple || showPromo2015 || showElGato || showTrailerCode || showAnimEditor;
     gameAudio.setEnabled(settings.soundEnabled && !cinemaMuted);
     const shouldPlayMenuMusic =
       !cinemaMuted &&
       (screen === 'splash' || (screen === 'auth' && onboardingStep !== 'jump') || screen === 'lobby');
     gameAudio.setLobbyMusic(shouldPlayMenuMusic && settings.soundEnabled);
-  }, [screen, onboardingStep, settings.soundEnabled, showBadApple, showPromo2015, showElGato, showTrailerCode]);
+  }, [screen, onboardingStep, settings.soundEnabled, showBadApple, showPromo2015, showElGato, showTrailerCode, showAnimEditor]);
 
   useEffect(() => {
     const handleUnlock = () => {
@@ -756,12 +764,30 @@ export default function App() {
     };
   }, []);
 
+  // Auto-apply smooth performance profile on iPhones when using 'auto' mode
+  useEffect(() => {
+    const info = detectIOSDevice();
+    if (!info.isIOS) return;
+    if (loadIPhoneProfile() !== 'auto') return;
+    const spec = IPHONE_PROFILES.find((p) => p.id === info.suggestedProfile);
+    if (spec) {
+      handleUpdateSettings(spec.settingsPatch);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     engineRef.current?.setLobbySelection(selectedChar, selectedWeapon, selectedSkin);
     if (activeRoom) {
       onlineClient.updateLoadout(selectedChar, selectedWeapon, selectedSkin);
     }
   }, [selectedChar, selectedWeapon, selectedSkin, activeRoom]);
+
+  const handleSelectElGatoOutfit = useCallback((outfit: ElGatoOutfitId) => {
+    saveElGatoOutfit(outfit);
+    setElGatoOutfit(outfit);
+    engineRef.current?.setElGatoOutfit();
+  }, []);
 
   useEffect(() => {
     engineRef.current?.setLobbyParty(
@@ -789,8 +815,8 @@ export default function App() {
   }, [selectedGlooSkin]);
 
   useEffect(() => {
-    engineRef.current?.setPaused(showShop || showBadApple || showPromo2015 || showElGato || showTrailerCode || globalUpdate.active);
-  }, [showShop, showBadApple, showPromo2015, showElGato, showTrailerCode, globalUpdate.active]);
+    engineRef.current?.setPaused(showShop || showBadApple || showPromo2015 || showElGato || showTrailerCode || showAnimEditor || globalUpdate.active);
+  }, [showShop, showBadApple, showPromo2015, showElGato, showTrailerCode, showAnimEditor, globalUpdate.active]);
 
   const updateAppliedOkRef = useRef(false);
 
@@ -1043,7 +1069,7 @@ export default function App() {
     let buffer = '';
     let lastKeyAt = 0;
     const onSecretKey = (e: KeyboardEvent) => {
-      if (showBadApple || showPromo2015 || showElGato || showTrailerCode) return;
+      if (showBadApple || showPromo2015 || showElGato || showTrailerCode || showAnimEditor) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -1080,6 +1106,7 @@ export default function App() {
     showPromo2015,
     showElGato,
     showTrailerCode,
+    showAnimEditor,
     handleOpenBadApple,
     handleOpenPromo2015,
     handleOpenElGato,
@@ -1448,9 +1475,7 @@ export default function App() {
       setSelectedMap(mapId);
       if (!user) return;
       const defaultRoomId =
-        mapId === 'inubia'
-          ? 'br-inubia-1'
-          : mapId === 'laguna'
+        mapId === 'laguna'
           ? 'br-laguna-1'
           : mapId === 'bermuda'
           ? 'br-bermuda-1'
@@ -1613,8 +1638,6 @@ export default function App() {
             ? 'Gladiadores'
             : matchMode === 'treinamento'
             ? 'Ilha Treino'
-            : selectedMap === 'inubia'
-            ? 'Inúbia Paulista'
             : selectedMap === 'laguna'
             ? 'Lagoa Paraíso'
             : selectedMap === 'bermuda'
@@ -1708,8 +1731,6 @@ export default function App() {
         ? 'Preparando Arena Gladiadores (MD5)...'
         : matchMode === 'treinamento'
         ? 'Entrando na Ilha de Treinamento...'
-        : selectedMap === 'inubia'
-        ? 'Preparando Battle Bus sobre Inúbia Paulista (SP)...'
         : selectedMap === 'laguna'
         ? 'Preparando Battle Bus sobre a Lagoa Paraíso (Pranchas)...'
         : selectedMap === 'bermuda2'
@@ -1861,6 +1882,8 @@ export default function App() {
           missionCoins={missionsState.coins}
           pendingInvite={pendingInvite}
           onSelectChar={setSelectedChar}
+          elGatoOutfit={elGatoOutfit}
+          onSelectElGatoOutfit={handleSelectElGatoOutfit}
           onSelectWeapon={setSelectedWeapon}
           onSelectSkin={setSelectedSkin}
           onSelectDifficulty={handleSelectDifficulty}
@@ -1922,6 +1945,8 @@ export default function App() {
           onOpenPromo2015={handleOpenPromo2015}
           onOpenElGato={handleOpenElGato}
           onOpenTrailerCode={handleOpenTrailerCode}
+          onOpenAnimEditor={() => setShowAnimEditor(true)}
+          onOpenIPhoneInstall={() => setShowIPhoneInstall(true)}
         />
       )}
 
@@ -1948,6 +1973,8 @@ export default function App() {
             setMissionsState(addCoins(amount));
           }}
           onEquipChar={setSelectedChar}
+          elGatoOutfit={elGatoOutfit}
+          onSelectElGatoOutfit={handleSelectElGatoOutfit}
           onEquipWeapon={setSelectedWeapon}
           onEquipSkin={setSelectedSkin}
           onEquipGlooSkin={setSelectedGlooSkin}
@@ -2105,6 +2132,21 @@ export default function App() {
 
       {showTrailerCode && <TrailerCodeModal onClose={handleCloseTrailerCode} />}
 
+      {showAnimEditor && (
+        <AnimEditor3DModal
+          onClose={() => setShowAnimEditor(false)}
+          defaultElGatoOutfit={elGatoOutfit}
+        />
+      )}
+
+      {showIPhoneInstall && (
+        <IPhoneInstallModal
+          settings={settings}
+          onUpdateSettings={handleUpdateSettings}
+          onClose={() => setShowIPhoneInstall(false)}
+        />
+      )}
+
       {globalUpdate.active && (
         <GlobalUpdateOverlay
           progress={globalUpdate.progress}
@@ -2115,6 +2157,7 @@ export default function App() {
         />
       )}
 
+      <OfflineIndicator />
       <ClickBurstOverlay screen={screen} />
     </div>
   );

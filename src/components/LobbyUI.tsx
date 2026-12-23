@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Check,
+  Clapperboard,
   Coins,
   Copy,
   Crosshair,
@@ -9,7 +10,6 @@ import {
   Globe,
   KeyRound,
   LogOut,
-  MapPin,
   MessageSquare,
   Play,
   Plus,
@@ -29,11 +29,12 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { CHARACTERS, EMOTES, GLADIATOR_ARENAS, WEAPON_SKINS, WEAPONS } from '../game/constants';
+import { CHARACTERS, ELGATO_OUTFITS, EMOTES, GLADIATOR_ARENAS, WEAPON_SKINS, WEAPONS } from '../game/constants';
 import { getRankInfo } from '../game/ranks';
 import {
   BotDifficulty,
   CharacterId,
+  ElGatoOutfitId,
   EmoteSpec,
   GameSettings,
   GladiatorArenaId,
@@ -72,6 +73,8 @@ interface LobbyUIProps {
   missionCoins?: number;
   pendingInvite: RoomInvite | null;
   onSelectChar: (id: CharacterId) => void;
+  elGatoOutfit?: ElGatoOutfitId;
+  onSelectElGatoOutfit?: (outfit: ElGatoOutfitId) => void;
   onSelectWeapon: (id: WeaponId) => void;
   onSelectSkin: (id: WeaponSkinId) => void;
   onSelectDifficulty: (d: BotDifficulty) => void;
@@ -105,6 +108,8 @@ interface LobbyUIProps {
   onOpenPromo2015?: () => void;
   onOpenElGato?: () => void;
   onOpenTrailerCode?: () => void;
+  onOpenAnimEditor?: () => void;
+  onOpenIPhoneInstall?: () => void;
 }
 
 const MODE_LABELS: Record<MatchMode, string> = {
@@ -154,6 +159,8 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
   missionCoins = 0,
   pendingInvite,
   onSelectChar,
+  elGatoOutfit = 'classic',
+  onSelectElGatoOutfit,
   onSelectWeapon,
   onSelectSkin,
   onSelectDifficulty,
@@ -186,6 +193,8 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
   onOpenPromo2015,
   onOpenElGato,
   onOpenTrailerCode,
+  onOpenAnimEditor,
+  onOpenIPhoneInstall,
 }) => {
   const [rightTab, setRightTab] = useState<'online' | 'armory'>('online');
   const [showMobileDrawer, setShowMobileDrawer] = useState(false);
@@ -294,12 +303,12 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
 
   return (
     <div
-      className={`pointer-events-none fixed inset-0 z-10 flex flex-col justify-between ${
-        isMobile ? 'p-2 sm:p-2.5' : 'p-4 md:p-5'
+      className={`pointer-events-none fixed inset-0 z-10 flex flex-col justify-between overflow-hidden ${
+        isMobile ? 'p-1.5 sm:p-2 gap-1' : 'p-2.5 md:p-3.5 gap-2'
       }`}
     >
       {/* Top Bar */}
-      <header className="pointer-events-auto flex flex-wrap items-center justify-between gap-1.5">
+      <header className="pointer-events-auto shrink-0 flex flex-wrap items-center justify-between gap-1.5 w-full min-w-0">
         <div className="flex items-center gap-1.5">
           <div
             className={`flex items-center justify-center rounded-lg bg-amber-500 text-zinc-950 font-display font-bold ${
@@ -317,10 +326,8 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
               FIRESTORM ROYALE
             </h1>
             {!isMobile && (
-              <p className="text-xs text-zinc-400 mt-1">
-                {selectedMap === 'inubia'
-                  ? 'Modo Mapa Real · Inúbia Paulista (SP) 3D + Interiores'
-                  : selectedMap === 'laguna'
+              <p className="text-[11px] text-zinc-400 mt-0.5">
+                {selectedMap === 'laguna'
                   ? 'Lagoa Paraíso (Pranchas) · Servidor Online Multiplayer'
                   : selectedMap === 'bermuda'
                   ? 'Ilha Bermudas 100x · Servidor Online Multiplayer'
@@ -331,7 +338,7 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
         </div>
 
         {/* User Account + Actions */}
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center justify-end gap-1 max-w-full min-w-0">
           {user ? (
             <div
               className={`flex items-center rounded-lg border border-zinc-800 bg-zinc-950/90 ${
@@ -584,6 +591,32 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
             </button>
           )}
 
+          {onOpenAnimEditor && (
+            <button
+              onClick={onOpenAnimEditor}
+              title="Abrir Editor 3D de Animação (Bad Apple e mais)"
+              className={`flex items-center gap-1 rounded-md border border-cyan-400/60 bg-gradient-to-r from-cyan-400 to-fuchsia-500 font-black text-zinc-950 hover:brightness-110 active:scale-95 shadow-[0_0_12px_rgba(34,211,238,0.35)] cursor-pointer whitespace-nowrap ${
+                isMobile ? 'px-1.5 py-1 text-[9px]' : 'px-3 py-1.5 text-xs rounded-lg'
+              }`}
+            >
+              <Clapperboard className={isMobile ? 'h-2.5 w-2.5' : 'h-3.5 w-3.5 stroke-[2.5]'} />
+              <span>{isMobile ? 'Edit' : 'EDITOR 3D'}</span>
+            </button>
+          )}
+
+          {onOpenIPhoneInstall && (
+            <button
+              onClick={onOpenIPhoneInstall}
+              title="Instalar e otimizar Firestorm no iPhone (6s até 18)"
+              className={`flex items-center gap-1 rounded-md border border-zinc-600 bg-zinc-900 font-bold text-zinc-100 hover:border-amber-400 hover:text-amber-200 active:scale-95 cursor-pointer whitespace-nowrap ${
+                isMobile ? 'px-1.5 py-1 text-[9px]' : 'px-2.5 py-1.5 text-xs rounded-lg'
+              }`}
+            >
+              <Smartphone className={isMobile ? 'h-2.5 w-2.5 text-amber-400' : 'h-3.5 w-3.5 text-amber-400'} />
+              <span>iPhone</span>
+            </button>
+          )}
+
           <button
             onClick={() => onUpdateSettings({ soundEnabled: !settings.soundEnabled })}
             aria-label="Alternar Áudio"
@@ -625,8 +658,8 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
       </header>
 
       {/* Center Left Character Selector + Center Open 3D Showcase + Right Online/Armory Panel */}
-      <div className="flex items-center justify-between my-auto gap-2">
-        <aside className={`pointer-events-auto ${isMobile ? 'w-32 space-y-0.5' : 'w-64 md:w-80 space-y-2.5'}`}>
+      <div className="flex flex-1 min-h-0 items-center justify-between gap-2 overflow-hidden w-full">
+        <aside className={`pointer-events-auto flex flex-col max-h-full min-h-0 overflow-hidden shrink-0 ${isMobile ? 'w-32 gap-0.5' : 'w-60 lg:w-72 gap-1.5'}`}>
           <div className="flex items-center justify-between">
             <span className={`${isMobile ? 'text-[9px]' : 'text-xs'} font-semibold tracking-wider text-amber-400`}>
               PERSONAGENS
@@ -639,7 +672,7 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
             </button>
           </div>
 
-          <div className={`${isMobile ? 'space-y-0.5 max-h-[42vh]' : 'space-y-2 max-h-[44vh]'} overflow-y-auto pr-0.5`}>
+          <div className={`flex-1 min-h-0 ${isMobile ? 'space-y-0.5' : 'space-y-1.5'} overflow-y-auto pr-0.5`}>
             {(Object.keys(CHARACTERS) as CharacterId[]).map((cid) => {
               const c = CHARACTERS[cid];
               const isSelected = cid === selectedChar;
@@ -688,13 +721,60 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
             })}
           </div>
 
-          {!isMobile && (
-            <div className="rounded-xl border border-zinc-800 bg-zinc-950/85 p-3">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-400">
-                <Zap className="h-3.5 w-3.5" />
-                <span>{activeChar.skillName}</span>
+          {selectedChar === 'elgato' && onSelectElGatoOutfit && (
+            <div className={`shrink-0 rounded-xl border border-amber-500/40 bg-zinc-950/92 ${isMobile ? 'p-1' : 'p-2'}`}>
+              <div className={`flex items-center justify-between ${isMobile ? 'mb-0.5' : 'mb-1'}`}>
+                <span className={`font-display font-bold text-amber-400 uppercase tracking-wider ${isMobile ? 'text-[8px]' : 'text-[10px]'}`}>
+                  Roupas do El Gato
+                </span>
+                {!isMobile && (
+                  <span className="text-[9px] text-zinc-400">5 estilos</span>
+                )}
               </div>
-              <p className="mt-1 text-xs text-zinc-300 leading-relaxed">
+              <div className={`grid ${isMobile ? 'grid-cols-5 gap-1' : 'grid-cols-2 gap-1'}`}>
+                {ELGATO_OUTFITS.map((outfit) => {
+                  const active = elGatoOutfit === outfit.id;
+                  return (
+                    <button
+                      key={outfit.id}
+                      type="button"
+                      onClick={() => onSelectElGatoOutfit(outfit.id)}
+                      title={`${outfit.name} (${outfit.badge})`}
+                      className={`flex items-center rounded-lg border transition-all cursor-pointer min-w-0 ${
+                        isMobile ? 'justify-center p-1' : 'gap-1.5 px-1.5 py-1 text-left'
+                      } ${
+                        active
+                          ? 'border-amber-400 bg-amber-500/15 shadow-sm shadow-amber-500/20'
+                          : 'border-zinc-800 bg-zinc-900/75 hover:border-zinc-600'
+                      }`}
+                    >
+                      <span
+                        className={`${isMobile ? 'h-3.5 w-3.5' : 'h-4 w-4'} rounded border border-white/25 shrink-0 flex items-center justify-center`}
+                        style={{
+                          background: `linear-gradient(135deg, ${outfit.previewHex} 50%, ${outfit.previewAccentHex} 50%)`,
+                        }}
+                      >
+                        {active && <Check className="h-2.5 w-2.5 text-white drop-shadow" />}
+                      </span>
+                      {!isMobile && (
+                        <span className="text-[10px] font-semibold text-white truncate">
+                          {outfit.name}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {!isMobile && (
+            <div className="shrink-0 rounded-xl border border-zinc-800 bg-zinc-950/85 p-2.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-400">
+                <Zap className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{activeChar.skillName}</span>
+              </div>
+              <p className="mt-0.5 text-[10px] text-zinc-300 leading-snug line-clamp-2">
                 {activeChar.skillDesc}
               </p>
             </div>
@@ -706,7 +786,7 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
           className={
             showMobileDrawer
               ? 'pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3'
-              : `pointer-events-auto ${isMobile ? 'hidden' : 'hidden md:flex'} w-84 flex-col rounded-xl border border-zinc-800 bg-zinc-950/92 overflow-hidden max-h-[68vh]`
+              : `pointer-events-auto ${isMobile ? 'hidden' : 'hidden md:flex'} w-72 lg:w-80 flex-col rounded-xl border border-zinc-800 bg-zinc-950/92 overflow-hidden max-h-full min-h-0 shrink-0`
           }
         >
           <div
@@ -794,9 +874,7 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                           <span>·</span>
                           <span
                             className={
-                              activeRoom.mapId === 'inubia'
-                                ? 'text-emerald-400 font-semibold'
-                                : activeRoom.mapId === 'laguna'
+                              activeRoom.mapId === 'laguna'
                                 ? 'text-cyan-400 font-semibold'
                                 : activeRoom.mapId === 'bermuda2'
                                 ? 'text-amber-400 font-semibold'
@@ -807,8 +885,6 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                               ? 'Arena'
                               : activeRoom.mode === 'treinamento'
                               ? 'Ilha Treino'
-                              : activeRoom.mapId === 'inubia'
-                              ? 'Inúbia Paulista'
                               : activeRoom.mapId === 'laguna'
                               ? 'Lagoa Paraíso'
                               : activeRoom.mapId === 'bermuda'
@@ -1069,8 +1145,6 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                                 ? 'Arena'
                                 : r.mode === 'treinamento'
                                 ? 'Treino'
-                                : r.mapId === 'inubia'
-                                ? 'Inúbia 3D'
                                 : r.mapId === 'laguna'
                                 ? 'Lagoa Paraíso (Pranchas)'
                                 : r.mapId === 'bermuda'
@@ -1373,8 +1447,8 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
       </div>
 
       {/* Bottom Launch Bar */}
-      <footer className="pointer-events-auto flex flex-wrap items-end justify-between gap-4">
-        <div className="hidden xl:flex items-center gap-4 rounded-xl border border-zinc-800 bg-zinc-950/85 px-4 py-2.5 text-xs text-zinc-300">
+      <footer className="pointer-events-auto shrink-0 flex flex-wrap items-center justify-between gap-2 w-full min-w-0">
+        <div className="hidden 2xl:flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-950/85 px-3 py-2 text-[11px] text-zinc-300 shrink-0">
           <span>WASD Mover</span>
           <span className="text-zinc-600">·</span>
           <span>Mouse Mirar/Atirar</span>
@@ -1384,17 +1458,15 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
           <span>T Emotes</span>
           <span className="text-zinc-600">·</span>
           <span>F Pegar / Jipe</span>
-          <span className="text-zinc-600">·</span>
-          <span>Arraste o boneco para girar</span>
         </div>
 
-        <div className={`ml-auto flex flex-wrap items-center ${isMobile ? 'gap-1' : 'gap-2.5'}`}>
-          {/* Map Mode Switcher: Bermuda #2 (Padrão) vs Bermuda 100x vs Mapa Real */}
-          <div className="flex items-center gap-0.5 rounded-lg border border-zinc-800 bg-zinc-950/90 p-0.5">
+        <div className={`ml-auto flex flex-wrap items-center justify-end max-w-full min-w-0 ${isMobile ? 'gap-1' : 'gap-1.5'}`}>
+          {/* Map Mode Switcher: Bermuda #2 (Padrão) vs Lagoa vs Bermuda 100x */}
+          <div className="flex flex-wrap items-center gap-0.5 rounded-lg border border-zinc-800 bg-zinc-950/90 p-0.5">
             <button
               onClick={() => onSelectMap('bermuda2')}
               className={`rounded font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                isMobile ? 'px-1.5 py-0.5 text-[9px]' : 'px-2.5 py-2 text-xs rounded-lg'
+                isMobile ? 'px-1.5 py-0.5 text-[9px]' : 'px-2 py-1.5 text-[11px] rounded-md'
               } ${
                 selectedMap === 'bermuda2'
                   ? 'bg-zinc-800 text-amber-400'
@@ -1406,7 +1478,7 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
             <button
               onClick={() => onSelectMap('laguna')}
               className={`rounded font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                isMobile ? 'px-1.5 py-0.5 text-[9px]' : 'px-2.5 py-2 text-xs rounded-lg'
+                isMobile ? 'px-1.5 py-0.5 text-[9px]' : 'px-2 py-1.5 text-[11px] rounded-md'
               } ${
                 selectedMap === 'laguna'
                   ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
@@ -1419,7 +1491,7 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
             <button
               onClick={() => onSelectMap('bermuda')}
               className={`rounded font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                isMobile ? 'px-1.5 py-0.5 text-[9px]' : 'px-2.5 py-2 text-xs rounded-lg'
+                isMobile ? 'px-1.5 py-0.5 text-[9px]' : 'px-2 py-1.5 text-[11px] rounded-md'
               } ${
                 selectedMap === 'bermuda'
                   ? 'bg-zinc-800 text-amber-400'
@@ -1427,19 +1499,6 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
               }`}
             >
               {isMobile ? 'Bermuda' : 'Bermuda 100x'}
-            </button>
-            <button
-              onClick={onOpenWorldMap}
-              className={`flex items-center gap-1 rounded font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                isMobile ? 'px-1.5 py-0.5 text-[9px]' : 'px-2.5 py-2 text-xs rounded-lg'
-              } ${
-                selectedMap === 'inubia'
-                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                  : 'text-emerald-400 hover:bg-zinc-800'
-              }`}
-            >
-              <MapPin className={isMobile ? 'h-2.5 w-2.5' : 'h-3 w-3'} />
-              {selectedMap === 'inubia' ? 'Inúbia 3D' : isMobile ? 'Real' : 'Mapa Real (Mundo)'}
             </button>
           </div>
 
@@ -1563,22 +1622,22 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
 
           <button
             onClick={onStartMatch}
-            className={`flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 active:scale-[0.98] font-display font-bold tracking-wider text-zinc-950 shadow-lg shadow-amber-500/25 transition-all cursor-pointer whitespace-nowrap ${
-              isMobile ? 'px-3 py-1.5 text-[11px]' : 'px-7 py-3.5 text-base rounded-xl gap-2'
+            className={`flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 active:scale-[0.98] font-display font-bold tracking-wider text-zinc-950 shadow-lg shadow-amber-500/25 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              isMobile ? 'px-3 py-1.5 text-[11px]' : 'px-5 py-2.5 text-sm rounded-xl gap-2'
             }`}
           >
-            <Play className={`${isMobile ? 'h-3 w-3' : 'h-5 w-5'} fill-zinc-950`} />
+            <Play className={`${isMobile ? 'h-3 w-3' : 'h-4 w-4'} fill-zinc-950`} />
             {matchMode === 'treinamento'
               ? isMobile
                 ? 'TREINAR'
-                : 'ENTRAR NO TREINO'
+                : 'TREINO'
               : activeRoom && activeRoom.players.length > 1
               ? isMobile
                 ? 'COMEÇAR'
-                : 'COMEÇAR PARTIDA ONLINE'
+                : 'COMEÇAR PARTIDA'
               : isMobile
               ? 'JOGAR'
-              : 'PROCURAR PARTIDA ONLINE'}
+              : 'JOGAR ONLINE'}
           </button>
         </div>
       </footer>

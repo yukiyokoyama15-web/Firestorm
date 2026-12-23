@@ -24,8 +24,11 @@ import {
 } from 'lucide-react';
 import {
   CHARACTERS,
+  ELGATO_OUTFITS,
   EMOTES,
   GLOO_SKINS,
+  loadElGatoOutfit,
+  saveElGatoOutfit,
   WEAPON_SKINS,
   WEAPONS,
 } from '../game/constants';
@@ -41,6 +44,7 @@ import { gameAudio } from '../game/audio';
 import { createContactShadowTexture, createGlooHexTexture, createLobbyFloorTexture } from '../game/textures';
 import {
   CharacterId,
+  ElGatoOutfitId,
   EmoteId,
   GlooSkinId,
   WeaponId,
@@ -58,6 +62,8 @@ interface Shop3DScreenProps {
   onSpendCoins?: (amount: number) => void;
   onAddCoins?: (amount: number) => void;
   onEquipChar: (id: CharacterId) => void;
+  elGatoOutfit?: ElGatoOutfitId;
+  onSelectElGatoOutfit?: (outfit: ElGatoOutfitId) => void;
   onEquipWeapon: (id: WeaponId) => void;
   onEquipSkin: (id: WeaponSkinId) => void;
   onEquipGlooSkin: (id: GlooSkinId) => void;
@@ -120,6 +126,8 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
   onSpendCoins,
   onAddCoins,
   onEquipChar,
+  elGatoOutfit,
+  onSelectElGatoOutfit,
   onEquipWeapon,
   onEquipSkin,
   onEquipGlooSkin,
@@ -132,6 +140,9 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
 
   const [activeTab, setActiveTab] = useState<ShopTab>(initialTab ?? 'exclusive_emotes');
   const [previewChar, setPreviewChar] = useState<CharacterId>(selectedChar);
+  const [previewElGatoOutfit, setPreviewElGatoOutfit] = useState<ElGatoOutfitId>(
+    () => elGatoOutfit ?? loadElGatoOutfit()
+  );
   const [previewWeapon, setPreviewWeapon] = useState<WeaponId>(selectedWeapon);
   const [previewSkin, setPreviewSkin] = useState<WeaponSkinId>(selectedSkin);
   const [previewGloo, setPreviewGloo] = useState<GlooSkinId>(selectedGlooSkin);
@@ -512,7 +523,10 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
       st.orbitPitch = 0.14;
     } else {
       // Characters & Emotes show 3D Character Rig
-      const rig = createCharacterModel(previewChar);
+      const rig = createCharacterModel(
+        previewChar,
+        previewChar === 'elgato' ? { elGatoOutfit: previewElGatoOutfit } : undefined
+      );
       rig.root.position.set(0, 0.24, 0);
       updateGearVisuals(rig, 2, 0, 1);
       if (activeTab === 'characters') {
@@ -525,7 +539,7 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
       st.targetY = previewChar === 'rino' ? 1.22 : 1.12;
       st.orbitPitch = 0.15;
     }
-  }, [activeTab, previewChar, previewWeapon, previewSkin, previewGloo]);
+  }, [activeTab, previewChar, previewElGatoOutfit, previewWeapon, previewSkin, previewGloo]);
 
   const activeCharSpec = CHARACTERS[previewChar] || CHARACTERS.kael;
   const activeWeaponSpec = WEAPONS[previewWeapon] || WEAPONS.m4a1;
@@ -1260,6 +1274,67 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
                   </button>
                 );
               })}
+
+            {activeTab === 'characters' && previewChar === 'elgato' && (
+              <div className="mt-2 rounded-xl border border-amber-500/40 bg-zinc-900/90 p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-display text-xs font-bold uppercase tracking-wider text-amber-400">
+                    Roupas do El Gato
+                  </span>
+                  <span className="rounded bg-emerald-500/20 border border-emerald-500/40 px-1.5 py-0.5 text-[9px] font-black text-emerald-300">
+                    TODAS GRÁTIS
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {ELGATO_OUTFITS.map((outfit) => {
+                    const isActive = previewElGatoOutfit === outfit.id;
+                    return (
+                      <button
+                        key={outfit.id}
+                        type="button"
+                        onClick={() => {
+                          setPreviewElGatoOutfit(outfit.id);
+                          saveElGatoOutfit(outfit.id);
+                          onSelectElGatoOutfit?.(outfit.id);
+                          setToastType('success');
+                          setToastMessage(`Roupa "${outfit.name}" equipada no El Gato!`);
+                        }}
+                        className={`flex items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-all cursor-pointer ${
+                          isActive
+                            ? 'border-amber-400 bg-amber-500/15'
+                            : 'border-zinc-800 bg-zinc-950/75 hover:border-zinc-600'
+                        }`}
+                      >
+                        <span
+                          className="h-7 w-7 rounded-md border border-white/25 shrink-0 flex items-center justify-center"
+                          style={{
+                            background: `linear-gradient(135deg, ${outfit.previewHex} 50%, ${outfit.previewAccentHex} 50%)`,
+                          }}
+                        >
+                          {isActive && <Check className="h-3.5 w-3.5 text-white drop-shadow" />}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-white truncate">
+                              {outfit.name}
+                            </span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[9px] font-black shrink-0 ${
+                                isActive
+                                  ? 'bg-amber-400 text-zinc-950'
+                                  : 'bg-zinc-800 text-zinc-300'
+                              }`}
+                            >
+                              {isActive ? 'EQUIPADA' : outfit.badge}
+                            </span>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Weapons Tab */}
             {activeTab === 'weapons' &&

@@ -16,7 +16,29 @@ export type CharacterId =
   | 'goku'
   | 'naruto'
   | 'sasuke'
-  | 'kakashi';
+  | 'kakashi'
+  | 'elgato';
+
+export type ElGatoOutfitId =
+  | 'classic'
+  | 'empresario'
+  | 'furia_claude'
+  | 'cyber'
+  | 'gala';
+
+export interface ElGatoOutfitSpec {
+  id: ElGatoOutfitId;
+  name: string;
+  badge: string;
+  primaryColor: number;
+  accentColor: number;
+  pantsColor: number;
+  bootColor: number;
+  headsetColor: number;
+  headsetGlow: number;
+  previewHex: string;
+  previewAccentHex: string;
+}
 
 export type WeaponId =
   | 'm4a1'
@@ -109,7 +131,7 @@ export type MatchMode = 'classic' | 'blitz' | 'gladiadores' | 'treinamento';
 
 export type TeamSize = 'solo' | 'duo' | 'squad';
 
-export type MapId = 'bermuda2' | 'bermuda' | 'inubia' | 'laguna';
+export type MapId = 'bermuda2' | 'bermuda' | 'laguna';
 
 export type GladiatorArenaId = 'coliseu' | 'fabrica' | 'deserto' | 'templo';
 

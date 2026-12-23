@@ -4,14 +4,17 @@ import {
   animateCharacterRig,
   CharacterRig,
   createCharacterModel,
-  createGlooWallModel,
   createLootChestModel,
   createPlaneModel,
   createSurfboardModel,
   createWeaponModel,
   LootChestModelData,
 } from './models';
-import { createGlooHexTexture } from './textures';
+import {
+  createAnimatedWaterMaterial,
+  sampleWaterWaveHeight,
+  updateWaterMeshUniforms,
+} from './waterShader';
 
 export interface TrailerTelemetry {
   currentTime: number;
@@ -463,12 +466,12 @@ function buildElGatoSkinRig(smileTex: THREE.CanvasTexture, withLegs = true): ElG
   trim.position.y = 0.08;
   torso.add(trim);
 
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.08, 0.16, 12), skinMat);
-  neck.position.set(0, 0.61, 0);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.08, 0.08, 12), skinMat);
+  neck.position.set(0, 0.585, 0);
   torso.add(neck);
 
   const head = new THREE.Group();
-  head.position.set(0, 0.68, 0);
+  head.position.set(0, 0.615, 0);
   torso.add(head);
 
   const cranium = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.31, 0.28), skinMat);
@@ -533,11 +536,13 @@ function buildElGatoSkinRig(smileTex: THREE.CanvasTexture, withLegs = true): ElG
   mouthInterior.position.set(0, 0.075, 0.138);
   head.add(mouthInterior);
 
+  // Kael's exact default sculpted mini smile on El Gato!
   const smilePlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.19, 0.095),
-    new THREE.MeshBasicMaterial({ map: smileTex, transparent: true })
+    new THREE.TorusGeometry(0.032, 0.0065, 6, 14, Math.PI * 0.72),
+    new THREE.MeshStandardMaterial({ color: 0x5c2b21, roughness: 0.65, metalness: 0.05 })
   );
-  smilePlane.position.set(0, 0.088, 0.144);
+  smilePlane.position.set(0.006, 0.098, 0.135);
+  smilePlane.rotation.z = Math.PI + Math.PI * 0.14;
   smilePlane.visible = false;
   head.add(smilePlane);
 
@@ -687,11 +692,39 @@ export class Trailer3DTheater {
   private battleFinisherRing!: THREE.Mesh;
   private battleTracers: TracerShot[] = [];
   private battleOrbs: AiOrbShot[] = [];
+  private battleSparks: Array<{
+    mesh: THREE.Mesh;
+    origin: THREE.Vector3;
+    vel: THREE.Vector3;
+    trigger: number;
+    dur: number;
+  }> = [];
+  private battleMuzzleKael!: THREE.Mesh;
+  private battleMuzzleE1!: THREE.Mesh;
+  private battleMuzzleE2!: THREE.Mesh;
 
+  private stuntGroundFloor!: THREE.Mesh;
+  private stuntTrack!: THREE.Mesh;
+  private stuntRamp!: THREE.Mesh;
+  private stuntLip!: THREE.Mesh;
+  private stuntWater!: THREE.Mesh;
+  private stuntIslandLeft!: THREE.Mesh;
+  private stuntIslandRight!: THREE.Mesh;
   private stuntJeep!: { group: THREE.Group; wheels: THREE.Group[] };
   private stuntJetpackRig!: CharacterRig;
   private stuntSurferRig!: CharacterRig;
   private stuntSurfboard!: THREE.Group;
+  private stuntSurferRig2!: CharacterRig;
+  private stuntSurfboard2!: THREE.Group;
+  private stuntWake1!: THREE.Mesh;
+  private stuntWake2!: THREE.Mesh;
+  private stuntSplashes: Array<{
+    mesh: THREE.Mesh;
+    board: 1 | 2;
+    phase: number;
+    spread: number;
+    lift: number;
+  }> = [];
   private stuntDust: THREE.Mesh[] = [];
 
   private ultElGato!: ElGatoSkinRig;
@@ -1035,12 +1068,12 @@ export class Trailer3DTheater {
     }
   }
 
-  // Intense Shootout + Background El Gato firing Grok & Claude orbs + Dramatic Finisher!
+  // Fast Physics Shootout (NO gloo walls!) + Background El Gato firing Grok & Claude orbs + Dramatic Finisher!
   private buildBattleScene() {
     this.battleGroup.visible = false;
 
     const floor = new THREE.Mesh(
-      new THREE.CircleGeometry(80, 48),
+      new THREE.CircleGeometry(85, 48),
       new THREE.MeshStandardMaterial({ color: 0x4d7c3f, roughness: 0.88 })
     );
     floor.rotation.x = -Math.PI / 2;
@@ -1048,35 +1081,35 @@ export class Trailer3DTheater {
     this.battleGroup.add(floor);
 
     const road = new THREE.Mesh(
-      new THREE.PlaneGeometry(8, 72),
-      new THREE.MeshStandardMaterial({ color: 0x786145, roughness: 0.92 })
+      new THREE.PlaneGeometry(9.5, 76),
+      new THREE.MeshStandardMaterial({ color: 0x57534e, roughness: 0.9 })
     );
     road.rotation.x = -Math.PI / 2;
     road.position.y = 0.02;
     this.battleGroup.add(road);
 
+    // Subtle dashed road markings for speed perception
+    const stripeMat = new THREE.MeshBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.72 });
+    for (let i = 0; i < 12; i++) {
+      const s = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 2.2), stripeMat);
+      s.rotation.x = -Math.PI / 2;
+      s.position.set(0, 0.03, 6 - i * 4.5);
+      this.battleGroup.add(s);
+    }
+
+    // Outer tactical crates only — wide open lane, NO gloo walls!
     const crateMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.72 });
     [
-      [-3.0, 0.6, -3.5, 1.2],
-      [3.4, 0.7, -6.2, 1.4],
-      [-4.6, 0.65, -9.8, 1.3],
-      [4.4, 0.65, -11.5, 1.3],
+      [-5.2, 0.65, -3.5, 1.3],
+      [5.4, 0.75, -6.2, 1.5],
+      [-5.8, 0.65, -10.5, 1.3],
+      [5.6, 0.65, -12.0, 1.3],
     ].forEach(([x, y, z, s]) => {
       const c = new THREE.Mesh(new THREE.BoxGeometry(s, s, s), crateMat);
       c.position.set(x, y, z);
       c.castShadow = true;
       this.battleGroup.add(c);
     });
-
-    const glooTex = createGlooHexTexture(1);
-    this.disposables.push(glooTex);
-    const gloo1 = createGlooWallModel(glooTex, 'inferno');
-    gloo1.position.set(-0.9, 0, -4.6);
-    this.battleGroup.add(gloo1);
-
-    const gloo2 = createGlooWallModel(glooTex, 'cyberpunk');
-    gloo2.position.set(2.2, 0, -8.5);
-    this.battleGroup.add(gloo2);
 
     this.battleChest = createLootChestModel(true);
     this.battleChest.group.position.set(-1.1, 0, -10.8);
@@ -1089,9 +1122,9 @@ export class Trailer3DTheater {
     this.battleKael.root.rotation.y = Math.PI;
     this.battleGroup.add(this.battleKael.root);
 
-    // Background El Gato actively fighting by shooting Grok & Claude orbs!
+    // Background El Gato actively fighting by rapidly firing Grok & Claude orbs!
     this.battleBgElGato = buildElGatoSkinRig(this.smileTex, true);
-    this.battleBgElGato.root.position.set(3.2, 0, -4.5);
+    this.battleBgElGato.root.position.set(3.8, 0, -4.4);
     this.battleBgElGato.root.rotation.y = Math.PI * 0.92;
     this.battleGroup.add(this.battleBgElGato.root);
 
@@ -1105,9 +1138,27 @@ export class Trailer3DTheater {
     this.battleEnemy2.root.position.set(2.4, 0, -13.6);
     this.battleGroup.add(this.battleEnemy2.root);
 
+    // Muzzle flash bursts
+    const muzzleGeo = new THREE.OctahedronGeometry(0.24, 0);
+    const muzzleMat = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+    });
+    this.battleMuzzleKael = new THREE.Mesh(muzzleGeo, muzzleMat);
+    this.battleMuzzleKael.visible = false;
+    this.battleGroup.add(this.battleMuzzleKael);
+    this.battleMuzzleE1 = new THREE.Mesh(muzzleGeo, muzzleMat.clone());
+    this.battleMuzzleE1.visible = false;
+    this.battleGroup.add(this.battleMuzzleE1);
+    this.battleMuzzleE2 = new THREE.Mesh(muzzleGeo, muzzleMat.clone());
+    this.battleMuzzleE2.visible = false;
+    this.battleGroup.add(this.battleMuzzleE2);
+
     this.battleFinisherRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.4, 1.5, 32),
-      new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.85, side: THREE.DoubleSide })
+      new THREE.RingGeometry(0.45, 1.75, 32),
+      new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.9, side: THREE.DoubleSide })
     );
     this.battleFinisherRing.rotation.x = -Math.PI / 2;
     this.battleFinisherRing.position.set(-1.1, 0.06, -10.8);
@@ -1119,7 +1170,7 @@ export class Trailer3DTheater {
       new THREE.MeshBasicMaterial({
         color: 0xf97316,
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.92,
         blending: THREE.AdditiveBlending,
       })
     );
@@ -1127,84 +1178,119 @@ export class Trailer3DTheater {
     this.battleExplosion.visible = false;
     this.battleGroup.add(this.battleExplosion);
 
-    // Dense rapid tracers for intense firefight
-    const tracerGeo = new THREE.BoxGeometry(0.06, 0.06, 1.9);
+    // High-density rapid-fire tracers (42 shots across the fast firefight!)
+    const tracerGeo = new THREE.BoxGeometry(0.055, 0.055, 2.3);
     const goldMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
     const redMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
-    for (let i = 0; i < 16; i++) {
-      const hero = i % 3 !== 2;
-      const trig = 27.1 + i * 0.48;
-      const sx = hero ? -0.9 + (Math.random() - 0.5) * 1.4 : -1.0 + Math.random() * 3.2;
-      const sz = hero ? -0.8 - i * 0.25 : -10.5;
-      const ex = hero ? -1.1 + (Math.random() - 0.5) * 3.4 : -0.6 + (Math.random() - 0.5) * 1.8;
-      const ez = hero ? -11.0 - Math.random() * 2.5 : -2.5;
-      const m = new THREE.Mesh(tracerGeo, hero ? goldMat : redMat);
+    const cyanMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    this.battleTracers = [];
+    for (let i = 0; i < 42; i++) {
+      const hero = i % 5 !== 2 && i % 5 !== 4;
+      const trig = 26.72 + i * 0.17;
+      const sx = hero ? -0.9 + (Math.random() - 0.5) * 2.2 : -1.4 + Math.random() * 4.4;
+      const sz = hero ? -0.3 - (i / 42) * 6.8 : -10.2 - Math.random() * 3.0;
+      const ex = hero ? -1.1 + (Math.random() - 0.5) * 4.6 : -0.8 + (Math.random() - 0.5) * 2.6;
+      const ez = hero ? -10.4 - Math.random() * 3.8 : -1.4 - Math.random() * 3.5;
+      const mat = hero ? (i % 7 === 0 ? cyanMat : goldMat) : redMat;
+      const m = new THREE.Mesh(tracerGeo, mat);
       m.visible = false;
       this.battleGroup.add(m);
       this.battleTracers.push({
         mesh: m,
-        start: new THREE.Vector3(sx, 1.32, sz),
-        end: new THREE.Vector3(ex, 1.28 + Math.random() * 0.35, ez),
+        start: new THREE.Vector3(sx, 1.28 + Math.random() * 0.25, sz),
+        end: new THREE.Vector3(ex, 1.15 + Math.random() * 0.5, ez),
         trigger: trig,
-        dur: 0.24,
+        dur: 0.14,
       });
     }
 
-    // Glowing Grok & Claude orbs fired by El Gato in background!
-    const orbGeo = new THREE.SphereGeometry(0.28, 16, 16);
+    // Physics debris & hit-spark cubes obeying gravity + velocity impulses
+    const sparkGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
+    const sparkMatHot = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
+    const sparkMatRed = new THREE.MeshBasicMaterial({ color: 0xf97316 });
+    const sparkMatWhite = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.battleSparks = [];
+    for (let i = 0; i < 36; i++) {
+      const isFinBlast = i >= 18;
+      const trig = isFinBlast ? 36.6 : 27.2 + i * 0.34;
+      const ox = isFinBlast ? -1.1 : (i % 2 === 0 ? -1.1 : 2.3) + (Math.random() - 0.5) * 1.4;
+      const oz = isFinBlast ? -10.8 : (i % 2 === 0 ? -10.4 : -13.2) + (Math.random() - 0.5) * 1.0;
+      const mat = isFinBlast ? sparkMatRed : i % 3 === 0 ? sparkMatWhite : sparkMatHot;
+      const m = new THREE.Mesh(sparkGeo, mat);
+      m.visible = false;
+      this.battleGroup.add(m);
+      const ang = (i * 2.399) % (Math.PI * 2);
+      const spd = isFinBlast ? 4.5 + Math.random() * 6.5 : 2.8 + Math.random() * 3.8;
+      this.battleSparks.push({
+        mesh: m,
+        origin: new THREE.Vector3(ox, isFinBlast ? 1.0 : 1.25, oz),
+        vel: new THREE.Vector3(
+          Math.cos(ang) * spd,
+          (isFinBlast ? 4.2 : 2.6) + Math.random() * 3.8,
+          Math.sin(ang) * spd
+        ),
+        trigger: trig,
+        dur: isFinBlast ? 1.15 : 0.65,
+      });
+    }
+
+    // Glowing Grok & Claude orbs rapidly fired by El Gato in background!
+    const orbGeo = new THREE.SphereGeometry(0.3, 16, 16);
     const grokMat = new THREE.MeshBasicMaterial({ map: this.grokOrbTex });
     const claudeMat = new THREE.MeshBasicMaterial({ map: this.claudeOrbTex });
-    for (let i = 0; i < 10; i++) {
+    this.battleOrbs = [];
+    for (let i = 0; i < 16; i++) {
       const isClaude = i % 2 === 1;
       const m = new THREE.Mesh(orbGeo, isClaude ? claudeMat : grokMat);
       m.visible = false;
       this.battleGroup.add(m);
       this.battleOrbs.push({
         mesh: m,
-        start: new THREE.Vector3(3.0, 1.45, -4.6),
-        end: new THREE.Vector3(isClaude ? 2.4 : -1.1, 1.25, isClaude ? -13.6 : -10.8),
-        trigger: 27.4 + i * 0.95,
-        dur: 0.72,
+        start: new THREE.Vector3(3.55, 1.48, -4.5),
+        end: new THREE.Vector3(isClaude ? 2.4 : -1.1, 1.2, isClaude ? -13.4 : -10.8),
+        trigger: 26.85 + i * 0.48,
+        dur: 0.46,
       });
     }
   }
 
-  // Stationary camera Jeep Ramp Jump + Jetpacks + Hover Surfboards!
+  // Part 1: Stationary camera Jeep Ramp Jump | Part 2: Surfboards carving ON ANIMATED WATER + Jetpack!
   private buildStuntScene() {
     this.stuntGroup.visible = false;
 
-    const floor = new THREE.Mesh(
+    // Land ramp zone (Part 1)
+    this.stuntGroundFloor = new THREE.Mesh(
       new THREE.PlaneGeometry(140, 140),
       new THREE.MeshStandardMaterial({ color: 0x3f6a34, roughness: 0.92 })
     );
-    floor.rotation.x = -Math.PI / 2;
-    this.stuntGroup.add(floor);
+    this.stuntGroundFloor.rotation.x = -Math.PI / 2;
+    this.stuntGroup.add(this.stuntGroundFloor);
 
-    const track = new THREE.Mesh(
+    this.stuntTrack = new THREE.Mesh(
       new THREE.PlaneGeometry(9.5, 90),
       new THREE.MeshStandardMaterial({ color: 0x715b42, roughness: 0.94 })
     );
-    track.rotation.x = -Math.PI / 2;
-    track.position.y = 0.02;
-    this.stuntGroup.add(track);
+    this.stuntTrack.rotation.x = -Math.PI / 2;
+    this.stuntTrack.position.y = 0.02;
+    this.stuntGroup.add(this.stuntTrack);
 
     // Big Wooden/Steel Stunt Ramp facing the stationary camera!
-    const ramp = new THREE.Mesh(
+    this.stuntRamp = new THREE.Mesh(
       new THREE.BoxGeometry(4.8, 0.28, 7.6),
       new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.75 })
     );
-    ramp.position.set(0, 1.25, -10.5);
-    ramp.rotation.x = -0.34;
-    ramp.castShadow = true;
-    this.stuntGroup.add(ramp);
+    this.stuntRamp.position.set(0, 1.25, -10.5);
+    this.stuntRamp.rotation.x = -0.34;
+    this.stuntRamp.castShadow = true;
+    this.stuntGroup.add(this.stuntRamp);
 
     // Caution stripes along ramp lip
-    const lip = new THREE.Mesh(
+    this.stuntLip = new THREE.Mesh(
       new THREE.BoxGeometry(4.85, 0.24, 0.35),
       new THREE.MeshBasicMaterial({ color: 0xfacc15 })
     );
-    lip.position.set(0, 2.48, -6.9);
-    this.stuntGroup.add(lip);
+    this.stuntLip.position.set(0, 2.48, -6.9);
+    this.stuntGroup.add(this.stuntLip);
 
     this.stuntJeep = buildTacticalJeep();
     this.stuntGroup.add(this.stuntJeep.group);
@@ -1218,19 +1304,92 @@ export class Trailer3DTheater {
       this.stuntDust.push(p);
     }
 
-    // Jetpack flyer zooming above the track!
+    // Animated tropical ocean / lagoon water (Part 2 — surfboards ON real waves!)
+    const waterGeo = new THREE.PlaneGeometry(180, 180, 72, 72);
+    const waterMat = createAnimatedWaterMaterial({
+      color: 0x0ea5e9,
+      deepColor: 0x0369a1,
+      foamColor: 0xf0f9ff,
+      opacity: 0.94,
+      roughness: 0.14,
+      metalness: 0.42,
+      waveScale: 0.22,
+      waveSpeed: 1.45,
+    });
+    this.stuntWater = new THREE.Mesh(waterGeo, waterMat);
+    this.stuntWater.rotation.x = -Math.PI / 2;
+    this.stuntWater.position.y = 0;
+    this.stuntWater.visible = false;
+    this.stuntGroup.add(this.stuntWater);
+
+    // Distant coastal sand islands framing the bay
+    const islandMat = new THREE.MeshStandardMaterial({ color: 0x2f6f3e, roughness: 0.9 });
+    this.stuntIslandLeft = new THREE.Mesh(new THREE.ConeGeometry(16, 7.5, 9), islandMat);
+    this.stuntIslandLeft.position.set(-28, 1.2, -46);
+    this.stuntIslandLeft.visible = false;
+    this.stuntGroup.add(this.stuntIslandLeft);
+
+    this.stuntIslandRight = new THREE.Mesh(new THREE.ConeGeometry(19, 9.2, 9), islandMat);
+    this.stuntIslandRight.position.set(32, 1.6, -54);
+    this.stuntIslandRight.visible = false;
+    this.stuntGroup.add(this.stuntIslandRight);
+
+    // Jetpack flyer zooming above the waves!
     this.stuntJetpackRig = createCharacterModel('valk');
     this.stuntGroup.add(this.stuntJetpackRig.root);
 
-    // Surfboard/Hoverboard rider carving cleanly beside the ramp!
+    // Surfboard 1 (Cyan) carving ON the water waves!
     const builtBoard = createSurfboardModel(0x06b6d4);
     this.stuntSurfboard = builtBoard.group;
-    this.stuntSurfboard.scale.setScalar(1.35);
+    this.stuntSurfboard.scale.setScalar(1.38);
     this.stuntGroup.add(this.stuntSurfboard);
-
     this.stuntSurferRig = createCharacterModel('kelly');
     this.stuntSurfboard.add(this.stuntSurferRig.root);
     this.stuntSurferRig.root.position.set(0, 0.16, 0);
+
+    // Surfboard 2 (Amber/Gold) carving in parallel across the lagoon!
+    const builtBoard2 = createSurfboardModel(0xf59e0b);
+    this.stuntSurfboard2 = builtBoard2.group;
+    this.stuntSurfboard2.scale.setScalar(1.3);
+    this.stuntGroup.add(this.stuntSurfboard2);
+    this.stuntSurferRig2 = createCharacterModel('kael');
+    this.stuntSurfboard2.add(this.stuntSurferRig2.root);
+    this.stuntSurferRig2.root.position.set(0, 0.16, 0);
+
+    // Foam wake ribbons trailing on the water surface behind both surfboards
+    const wakeMat = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+    });
+    const wakeGeo = new THREE.PlaneGeometry(1.15, 5.2);
+    this.stuntWake1 = new THREE.Mesh(wakeGeo, wakeMat);
+    this.stuntWake1.rotation.x = -Math.PI / 2;
+    this.stuntWake1.visible = false;
+    this.stuntGroup.add(this.stuntWake1);
+
+    this.stuntWake2 = new THREE.Mesh(wakeGeo, wakeMat.clone());
+    this.stuntWake2.rotation.x = -Math.PI / 2;
+    this.stuntWake2.visible = false;
+    this.stuntGroup.add(this.stuntWake2);
+
+    // Dynamic water spray splash droplets kicking up behind the carving surfboards!
+    const splashGeo = new THREE.SphereGeometry(0.14, 8, 8);
+    const splashMat = new THREE.MeshBasicMaterial({ color: 0xf0f9ff, transparent: true, opacity: 0.85 });
+    this.stuntSplashes = [];
+    for (let i = 0; i < 24; i++) {
+      const m = new THREE.Mesh(splashGeo, splashMat);
+      m.visible = false;
+      this.stuntGroup.add(m);
+      this.stuntSplashes.push({
+        mesh: m,
+        board: i < 12 ? 1 : 2,
+        phase: (i % 12) / 12,
+        spread: ((i % 5) - 2) * 0.34,
+        lift: 0.7 + (i % 4) * 0.28,
+      });
+    }
   }
 
   // El Gato FURY ULT ("CRAUDEEEEEE!" aura power-up like a super-saiyan awakening!)
@@ -1556,61 +1715,119 @@ export class Trailer3DTheater {
       const bt = t - T_DIVE_END; // 0..14.5s
       this.scene.background = new THREE.Color(0x38bdf8);
       (this.scene.fog as THREE.FogExp2).color.setHex(0x7dd3fc);
-      (this.scene.fog as THREE.FogExp2).density = 0.012;
+      (this.scene.fog as THREE.FogExp2).density = 0.011;
 
-      const isFinisher = t >= 35.4;
-      const finT = clamp01((t - 35.4) / 4.2);
+      const isFinisher = t >= 34.0;
+      const finT = clamp01((t - 34.0) / 4.2);
 
-      // Kael charges in aggressively -> kneels for dramatic Finisher execution!
+      // Kael performs high-speed strafes, jump-shots & slide-dash physics -> Finisher execution!
       if (!isFinisher) {
-        const adv = easeOutCubic(bt / 7.5);
-        this.battleKael.root.position.set(-0.8 + Math.sin(bt * 2.4) * 0.6, 0, 0.6 - adv * 5.2);
-        this.battleKael.root.rotation.y = Math.PI + Math.sin(bt * 1.4) * 0.12;
-        animateCharacterRig(this.battleKael, t, 4.8, {
+        const adv = easeOutCubic(bt / 5.4);
+        const strafe = Math.sin(bt * 5.2) * 1.35 + Math.cos(bt * 9.1) * 0.25;
+        const jumpWindow = (bt > 2.2 && bt < 2.9) || (bt > 5.1 && bt < 5.75);
+        const jumpArc = jumpWindow
+          ? Math.sin(clamp01(bt > 4.0 ? (bt - 5.1) / 0.65 : (bt - 2.2) / 0.7) * Math.PI) * 1.35
+          : 0;
+        const slideWindow = bt > 3.6 && bt < 4.5;
+        const kaelZ = 1.6 - adv * 7.8;
+        this.battleKael.root.position.set(-0.6 + strafe, jumpArc, kaelZ);
+        this.battleKael.root.rotation.set(
+          slideWindow ? 0.34 : jumpWindow ? 0.14 : 0.06,
+          Math.PI + Math.cos(bt * 5.2) * 0.24,
+          Math.cos(bt * 5.2) * -0.14
+        );
+        const firing = Math.sin(t * 44) > 0.25;
+        animateCharacterRig(this.battleKael, t, 8.2, {
           hasWeapon: true,
           aiming: true,
-          recoil: Math.sin(t * 28) > 0.6 ? 0.38 : 0,
+          crouching: slideWindow,
+          recoil: firing ? 0.56 : 0,
         });
+        this.battleMuzzleKael.visible = firing;
+        this.battleMuzzleKael.position.set(this.battleKael.root.position.x + 0.16, this.battleKael.root.position.y + 1.32, kaelZ - 0.95);
+        this.battleMuzzleKael.scale.setScalar(0.8 + Math.random() * 0.95);
+        this.battleMuzzleKael.rotation.z = t * 28;
       } else {
-        this.battleKael.root.position.set(-1.1, 0, -9.65);
-        this.battleKael.root.rotation.y = Math.PI;
-        animateCharacterRig(this.battleKael, t, 0, {
+        // Sprint-slide directly into Enemy 1 for brutal Finisher!
+        const dashP = easeOutCubic(clamp01(finT / 0.32));
+        const kx = THREE.MathUtils.lerp(this.battleKael.root.position.x * 0.1 + (-1.1 * 0.9), -1.1, dashP);
+        const kz = THREE.MathUtils.lerp(-6.2, -9.55, dashP);
+        this.battleKael.root.position.set(kx, finT < 0.25 ? Math.sin(finT * Math.PI * 4) * 0.35 : 0, kz);
+        this.battleKael.root.rotation.set(finT < 0.4 ? 0.15 : 0, Math.PI, 0);
+        const finFire = finT > 0.55 && finT < 0.72;
+        animateCharacterRig(this.battleKael, t, finT < 0.3 ? 6.5 : 0, {
           hasWeapon: true,
           aiming: true,
-          crouching: finT < 0.7,
-          recoil: finT > 0.38 && finT < 0.55 ? 0.52 : 0,
+          crouching: finT >= 0.3 && finT < 0.78,
+          recoil: finFire ? 0.72 : 0,
         });
+        this.battleMuzzleKael.visible = finFire;
+        this.battleMuzzleKael.position.set(-1.1, 1.05, kz - 0.85);
+        this.battleMuzzleKael.scale.setScalar(1.35 + Math.random() * 0.8);
       }
 
-      // Background El Gato strafing & launching Grok / Claude orbs!
-      this.battleBgElGato.root.position.set(3.2 + Math.sin(t * 1.6) * 0.5, 0, -4.6);
-      this.battleBgElGato.rightShoulder.rotation.set(-1.45, -0.15, 0.12);
-      this.battleBgElGato.rightElbow.rotation.set(-0.25, 0, 0);
-      this.battleBgElGato.leftShoulder.rotation.set(-0.7, 0.25, -0.2);
+      // Background El Gato strafing fast & launching Grok / Claude orbs!
+      this.battleBgElGato.root.position.set(3.8 + Math.sin(t * 3.8) * 0.85, Math.abs(Math.sin(t * 7.6)) * 0.14, -4.4 + Math.cos(t * 2.4) * 0.5);
+      const orbKick = Math.sin(t * 13.1) > 0.7 ? 0.24 : 0;
+      this.battleBgElGato.rightShoulder.rotation.set(-1.48 - orbKick, -0.18, 0.14);
+      this.battleBgElGato.rightElbow.rotation.set(-0.22 + orbKick * 0.5, 0, 0);
+      this.battleBgElGato.leftShoulder.rotation.set(-0.78, 0.28, -0.22);
 
-      // Enemy 1 gets downed at t=34.2, then executed during Finisher!
-      const e1Down = t >= 34.2 && t < 37.8;
-      const e1Dead = t >= 37.8;
+      // Enemy 1: fast evasion -> ballistic knockback + bounce physics knockdown at t=32.4s -> executed at t=36.6s!
+      const e1HitWindow = t >= 29.2 && t < 32.4;
+      const e1Down = t >= 32.4 && t < 36.8;
+      const e1Dead = t >= 36.8;
       this.battleEnemy1.root.visible = !e1Dead;
       this.battleChest.group.visible = e1Dead;
       this.battleFinisherRing.visible = e1Down;
       if (!e1Down && !e1Dead) {
-        this.battleEnemy1.root.position.x = -1.1 + Math.sin(t * 2.5) * 0.7;
-        animateCharacterRig(this.battleEnemy1, t, 2.8, { hasWeapon: true, aiming: true });
+        const hitImpulse = e1HitWindow ? Math.max(0, Math.sin(t * 22)) * 0.28 : 0;
+        const ex = -1.1 + Math.sin(t * 5.6) * 1.45;
+        const ez = -9.6 - hitImpulse * 2.2;
+        this.battleEnemy1.root.position.set(ex, 0, ez);
+        this.battleEnemy1.root.rotation.set(-hitImpulse * 0.55, Math.sin(t * 3.2) * 0.35, hitImpulse * 0.32);
+        const e1Fire = Math.sin(t * 38 + 1.2) > 0.45;
+        animateCharacterRig(this.battleEnemy1, t, 6.2, { hasWeapon: true, aiming: true, recoil: e1Fire ? 0.45 : 0 });
+        this.battleMuzzleE1.visible = e1Fire;
+        this.battleMuzzleE1.position.set(ex, 1.32, ez + 0.85);
+        this.battleMuzzleE1.scale.setScalar(0.75 + Math.random() * 0.65);
       } else if (e1Down) {
-        this.battleEnemy1.root.position.set(-1.1, 0, -10.8);
+        // Real ballistic knockback arc with gravity bounce!
+        const kd = t - 32.4;
+        const slideP = easeOutCubic(clamp01(kd / 0.85));
+        const bounceH =
+          kd < 0.45
+            ? Math.sin((kd / 0.45) * Math.PI) * 1.15
+            : kd < 0.72
+            ? Math.sin(((kd - 0.45) / 0.27) * Math.PI) * 0.32
+            : 0;
+        this.battleEnemy1.root.position.set(-1.1, bounceH, THREE.MathUtils.lerp(-9.6, -10.8, slideP));
+        this.battleEnemy1.root.rotation.set(
+          kd < 0.45 ? -kd * 2.6 : 0,
+          kd < 0.45 ? kd * 1.8 : 0,
+          0
+        );
         animateCharacterRig(this.battleEnemy1, t, 0, { downed: true });
-        this.battleFinisherRing.scale.setScalar(1.0 + Math.sin(t * 12) * 0.15);
+        this.battleFinisherRing.scale.setScalar(1.0 + Math.sin(t * 16) * 0.2);
+        this.battleMuzzleE1.visible = false;
       } else {
-        this.battleChest.floatingRings.rotation.y = t * 2.2;
-        this.battleChest.glowCore.rotation.y = t * 2.6;
+        this.battleChest.floatingRings.rotation.y = t * 3.2;
+        this.battleChest.glowCore.rotation.y = t * 3.6;
+        this.battleMuzzleE1.visible = false;
       }
 
-      // Enemy 2 dodges in back
-      this.battleEnemy2.root.position.x = 2.4 + Math.cos(t * 2.2) * 0.9;
-      animateCharacterRig(this.battleEnemy2, t, 3.0, { hasWeapon: true, aiming: true });
+      // Enemy 2 sprints & dodges fast with hit recoil!
+      const e2x = 2.4 + Math.cos(t * 4.9) * 1.9;
+      const e2y = Math.abs(Math.sin(t * 4.9)) > 0.85 ? 0.65 : 0;
+      const e2Fire = Math.sin(t * 33 + 2.5) > 0.52;
+      this.battleEnemy2.root.position.set(e2x, e2y, -13.2 + Math.sin(t * 3.4) * 1.1);
+      this.battleEnemy2.root.rotation.set(0.08, Math.sin(t * 4.9) * -0.45, Math.sin(t * 4.9) * 0.16);
+      animateCharacterRig(this.battleEnemy2, t, 6.8, { hasWeapon: true, aiming: true, recoil: e2Fire ? 0.42 : 0 });
+      this.battleMuzzleE2.visible = e2Fire;
+      this.battleMuzzleE2.position.set(e2x, e2y + 1.32, this.battleEnemy2.root.position.z + 0.85);
+      this.battleMuzzleE2.scale.setScalar(0.7 + Math.random() * 0.7);
 
-      // Update tracers & Grok/Claude orbs
+      // Rapid tracers
       this.battleTracers.forEach((tr) => {
         const td = t - tr.trigger;
         if (td >= 0 && td <= tr.dur) {
@@ -1622,38 +1839,57 @@ export class Trailer3DTheater {
         }
       });
 
+      // Physics spark/debris trajectories (gravity g = 14 m/s²)
+      this.battleSparks.forEach((sp) => {
+        const sd = t - sp.trigger;
+        if (sd >= 0 && sd <= sp.dur) {
+          sp.mesh.visible = true;
+          const x = sp.origin.x + sp.vel.x * sd;
+          const y = Math.max(0.06, sp.origin.y + sp.vel.y * sd - 7.0 * sd * sd);
+          const z = sp.origin.z + sp.vel.z * sd;
+          sp.mesh.position.set(x, y, z);
+          sp.mesh.rotation.set(sd * 14, sd * 11, sd * 9);
+          sp.mesh.scale.setScalar(Math.max(0.1, 1 - sd / sp.dur));
+        } else {
+          sp.mesh.visible = false;
+        }
+      });
+
+      // Fast Grok & Claude orbs fired by El Gato in background
       this.battleOrbs.forEach((orb) => {
         const od = t - orb.trigger;
         if (od >= 0 && od <= orb.dur) {
           const p = od / orb.dur;
           orb.mesh.visible = true;
           orb.mesh.position.lerpVectors(orb.start, orb.end, p);
-          orb.mesh.position.y += Math.sin(p * Math.PI) * 1.1; // parabolic arc
-          orb.mesh.rotation.y = od * 8;
+          orb.mesh.position.y += Math.sin(p * Math.PI) * 1.15;
+          orb.mesh.rotation.y = od * 14;
         } else {
           orb.mesh.visible = false;
         }
       });
 
-      // Explosive finish blast
-      if (t >= 37.5 && t <= 38.9) {
-        const ep = (t - 37.5) / 1.4;
+      // Explosive finish blast (tighter timing!)
+      if (t >= 36.6 && t <= 38.0) {
+        const ep = (t - 36.6) / 1.4;
         this.battleExplosion.visible = true;
-        this.battleExplosion.scale.setScalar(0.6 + ep * 4.5);
-        (this.battleExplosion.material as THREE.MeshBasicMaterial).opacity = (1 - ep) * 0.9;
+        this.battleExplosion.scale.setScalar(0.8 + ep * 5.2);
+        (this.battleExplosion.material as THREE.MeshBasicMaterial).opacity = (1 - ep) * 0.94;
       } else {
         this.battleExplosion.visible = false;
       }
 
-      // Dynamic intense camera with shake & Finisher whip!
-      const shk = Math.sin(t * 48) * (isFinisher ? 0.08 : 0.04);
+      // Fast handheld action camera with punchy shake & Finisher whip-orbit!
+      const shkX = Math.sin(t * 62) * (isFinisher ? 0.11 : 0.065);
+      const shkY = Math.cos(t * 53) * (isFinisher ? 0.08 : 0.045);
       if (isFinisher) {
-        const orbAng = finT * 1.45;
-        _camPos.set(-1.1 + Math.sin(orbAng) * 3.1 + shk, 1.45, -10.2 + Math.cos(orbAng) * 3.1);
-        _camLook.set(-1.1, 0.9, -10.5);
+        const orbAng = finT * 2.15;
+        _camPos.set(-1.1 + Math.sin(orbAng) * 3.0 + shkX, 1.38 + shkY, -10.2 + Math.cos(orbAng) * 3.0);
+        _camLook.set(-1.1, 0.92, -10.55);
       } else {
-        _camPos.set(0.35 + shk, 2.2, 2.8 - bt * 0.38);
-        _camLook.set(0.6, 1.3, -10.2);
+        const sway = Math.sin(bt * 1.9) * 1.8;
+        _camPos.set(0.4 + sway + shkX, 2.0 + shkY, 3.2 - bt * 0.58);
+        _camLook.set(0.55, 1.25, -10.4);
       }
     }
 
@@ -1663,9 +1899,20 @@ export class Trailer3DTheater {
       (this.scene.fog as THREE.FogExp2).color.setHex(0xbae6fd);
       (this.scene.fog as THREE.FogExp2).density = 0.011;
 
-      if (st < 4.6) {
+      const onWater = st >= 4.2;
+
+      // Toggle land ramp vs. tropical animated water bay
+      this.stuntGroundFloor.visible = !onWater;
+      this.stuntTrack.visible = !onWater;
+      this.stuntRamp.visible = !onWater;
+      this.stuntLip.visible = !onWater;
+      this.stuntWater.visible = onWater;
+      this.stuntIslandLeft.visible = onWater;
+      this.stuntIslandRight.visible = onWater;
+
+      if (!onWater) {
         // STATIONARY low-angle camera looking up at ramp while JEEP flies straight OVER IT!
-        const p = clamp01(st / 4.2);
+        const p = clamp01(st / 3.9);
         const z = THREE.MathUtils.lerp(-28, 12, p);
         let y = 0;
         let pitch = 0;
@@ -1677,7 +1924,7 @@ export class Trailer3DTheater {
           y = rp * 2.55;
           pitch = -0.34;
         } else {
-          // Huge cinematic airborne arc soaring RIGHT over the stationary camera (at z = 2.8, y = 0.95)!
+          // Huge cinematic airborne arc soaring RIGHT over the stationary camera (at z = 2.8, y = 0.92)!
           const ap = clamp01((z + 6.9) / 17.5);
           y = 2.55 + Math.sin(ap * Math.PI) * 5.2 - ap * 1.6;
           pitch = THREE.MathUtils.lerp(-0.34, 0.25, ap);
@@ -1686,7 +1933,7 @@ export class Trailer3DTheater {
         this.stuntJeep.group.position.set(0, y, z);
         this.stuntJeep.group.rotation.set(pitch, 0, 0);
         this.stuntJeep.wheels.forEach((w) => {
-          w.rotation.x += 0.38;
+          w.rotation.x += 0.44;
         });
 
         this.stuntDust.forEach((d, idx) => {
@@ -1697,28 +1944,90 @@ export class Trailer3DTheater {
 
         this.stuntJetpackRig.root.visible = false;
         this.stuntSurfboard.visible = false;
+        this.stuntSurfboard2.visible = false;
+        this.stuntWake1.visible = false;
+        this.stuntWake2.visible = false;
+        this.stuntSplashes.forEach((s) => (s.mesh.visible = false));
 
         // Completely stationary low-angle camera under the airborne Jeep!
         _camPos.set(0.15, 0.92, 2.8);
         _camLook.set(0, 2.25 + (z > -6 ? Math.max(0, y - 2.0) * 0.45 : 0), z < 2 ? -6 : -1.0);
       } else {
-        // Part 2: Jetpacks & Surfboards / Hoverboards dynamic sky showcase!
-        const jt = st - 4.6; // 0..3.9s
+        // Part 2: Surfboards carving ON REAL ANIMATED WATER + Spray Splashes + Jetpack skim!
+        const wt = st - 4.2; // 0..4.3s
         this.stuntJeep.group.visible = false;
         this.stuntDust.forEach((d) => (d.visible = false));
 
-        this.stuntJetpackRig.root.visible = true;
-        this.stuntJetpackRig.root.position.set(THREE.MathUtils.lerp(-5.5, 4.5, jt / 3.9), 2.8 + Math.sin(jt * 3) * 0.45, -2.5);
-        this.stuntJetpackRig.root.rotation.set(0.32, Math.PI * 0.45, -0.15);
-        animateCharacterRig(this.stuntJetpackRig, t, 0, { hasJetpack: true, jetpackThrusting: true });
+        // Animate ocean GLSL shader in Ultra quality
+        updateWaterMeshUniforms(this.stuntWater, t * 1.45, true);
 
+        // Surfboard 1 (Cyan) carving fast S-curve across the water toward camera
+        const b1x = -1.6 + Math.sin(wt * 3.1) * 2.2;
+        const b1z = THREE.MathUtils.lerp(-14.0, 2.4, wt / 4.3);
+        const b1y = sampleWaterWaveHeight(b1x, b1z, t * 1.45, 0.22) + 0.08;
+        const b1vx = Math.cos(wt * 3.1) * 2.2;
         this.stuntSurfboard.visible = true;
-        this.stuntSurfboard.position.set(THREE.MathUtils.lerp(5.2, -4.2, jt / 3.9), 1.15 + Math.cos(jt * 4) * 0.25, -4.2);
-        this.stuntSurfboard.rotation.set(0.08, -Math.PI * 0.45, Math.sin(jt * 5) * 0.14);
+        this.stuntSurfboard.position.set(b1x, b1y, b1z);
+        this.stuntSurfboard.rotation.set(
+          -0.08 + Math.sin(t * 5.2) * 0.05,
+          Math.atan2(b1vx * 0.32, 1),
+          -b1vx * 0.14
+        );
         animateCharacterRig(this.stuntSurferRig, t, 0, { crouching: true });
 
-        _camPos.set(0, 2.35, 5.2);
-        _camLook.set(0, 2.0, -3.5);
+        // Surfboard 2 (Amber) slicing across the waves on the opposite side
+        const b2x = 2.1 - Math.sin(wt * 2.7 + 0.8) * 1.9;
+        const b2z = THREE.MathUtils.lerp(-17.5, -0.4, wt / 4.3);
+        const b2y = sampleWaterWaveHeight(b2x, b2z, t * 1.45, 0.22) + 0.08;
+        const b2vx = -Math.cos(wt * 2.7 + 0.8) * 1.9;
+        this.stuntSurfboard2.visible = true;
+        this.stuntSurfboard2.position.set(b2x, b2y, b2z);
+        this.stuntSurfboard2.rotation.set(
+          -0.07 + Math.cos(t * 4.8) * 0.05,
+          Math.atan2(b2vx * 0.3, 1),
+          -b2vx * 0.14
+        );
+        animateCharacterRig(this.stuntSurferRig2, t, 0, { crouching: true });
+
+        // Trailing white foam wakes flush on wave surface
+        this.stuntWake1.visible = true;
+        this.stuntWake1.position.set(b1x - b1vx * 0.2, b1y - 0.03, b1z - 2.6);
+        this.stuntWake1.rotation.z = -b1vx * 0.08;
+        this.stuntWake1.scale.set(1.0 + Math.sin(t * 14) * 0.15, 1, 1);
+
+        this.stuntWake2.visible = true;
+        this.stuntWake2.position.set(b2x - b2vx * 0.2, b2y - 0.03, b2z - 2.6);
+        this.stuntWake2.rotation.z = -b2vx * 0.08;
+        this.stuntWake2.scale.set(0.95 + Math.cos(t * 13) * 0.15, 1, 1);
+
+        // Physics water spray droplets splashing up behind both boards!
+        this.stuntSplashes.forEach((sp) => {
+          const cyc = (wt * 2.4 + sp.phase) % 1;
+          const bx = sp.board === 1 ? b1x : b2x;
+          const by = sp.board === 1 ? b1y : b2y;
+          const bz = sp.board === 1 ? b1z : b2z;
+          sp.mesh.visible = true;
+          sp.mesh.position.set(
+            bx + sp.spread * (0.6 + cyc * 2.2),
+            by + Math.sin(cyc * Math.PI) * sp.lift,
+            bz - 0.9 - cyc * 2.4
+          );
+          sp.mesh.scale.setScalar(Math.max(0.2, (1 - cyc) * 1.4));
+        });
+
+        // Jetpack flyer skimming rapidly above the waves!
+        this.stuntJetpackRig.root.visible = true;
+        this.stuntJetpackRig.root.position.set(
+          THREE.MathUtils.lerp(-5.8, 5.2, wt / 4.3),
+          3.1 + Math.sin(wt * 3.8) * 0.55,
+          -4.5 + Math.cos(wt * 2.2) * 1.4
+        );
+        this.stuntJetpackRig.root.rotation.set(0.35, Math.PI * 0.45, -0.18);
+        animateCharacterRig(this.stuntJetpackRig, t, 0, { hasJetpack: true, jetpackThrusting: true });
+
+        // Dynamic low water-skimming tracking camera!
+        _camPos.set(Math.sin(wt * 1.4) * 1.2, 1.55 + Math.sin(wt * 2.6) * 0.12, 6.2 - wt * 0.65);
+        _camLook.set(0, 0.95, b1z - 2.2);
       }
     }
 
@@ -1958,7 +2267,7 @@ export class Trailer3DTheater {
 
     // ACT IV: Shootout & Finisher banners
     if (t >= T_DIVE_END && t < T_BATTLE_END) {
-      if (t >= 34.2 && t < 35.4) {
+      if (t >= 32.4 && t < 34.0) {
         ctx.textAlign = 'center';
         ctx.font = 'italic 900 68px sans-serif';
         ctx.strokeStyle = '#000';
@@ -1967,7 +2276,7 @@ export class Trailer3DTheater {
         ctx.strokeText('DERRUBADO!', 960, 220);
         ctx.fillText('DERRUBADO!', 960, 220);
       }
-      if (t >= 35.4 && t < 39.2) {
+      if (t >= 34.0 && t < 38.6) {
         ctx.textAlign = 'center';
         ctx.font = 'italic 900 78px sans-serif';
         ctx.strokeStyle = '#000';
@@ -1995,7 +2304,7 @@ export class Trailer3DTheater {
       ctx.font = 'italic 900 54px sans-serif';
       ctx.strokeStyle = '#000';
       ctx.lineWidth = 7;
-      const lbl = st < 4.6 ? 'SALTO DO JEEP 3D!' : 'JETPACKS & PRANCHAS!';
+      const lbl = st < 4.2 ? 'SALTO DO JEEP 3D!' : 'PRANCHAS NA ÁGUA & JETPACK!';
       ctx.strokeText(lbl, 960, 130);
       ctx.fillText(lbl, 960, 130);
       ctx.textAlign = 'left';
@@ -2251,13 +2560,13 @@ export class Trailer3DTheater {
       return;
     }
 
-    // Snippet 2: "ISSO É COISA DO CLAUDE!!" (67.6s -> 71.2s of uploaded clip) during Act VI ULT!
-    if (t >= T_STUNT_END + 0.2 && t < T_ULT_END - 0.4) {
+    // Snippet 2: ONLY "CLAUDEEEEEEE!!" (69.68s -> ~70.85s of uploaded clip) during Act VI ULT!
+    if (t >= T_STUNT_END + 0.2 && t < T_STUNT_END + 1.4) {
       if (this.clipMode !== 'ult') {
         this.clipMode = 'ult';
-        this.clipEl.currentTime = 67.6;
+        this.clipEl.currentTime = 69.68;
         if (this.clipDryGain && this.clipEchoGain) {
-          this.clipDryGain.gain.setTargetAtTime(1.15, this.audioCtx.currentTime, 0.03);
+          this.clipDryGain.gain.setTargetAtTime(1.18, this.audioCtx.currentTime, 0.02);
           this.clipEchoGain.gain.setTargetAtTime(0.85, this.audioCtx.currentTime, 0.05);
         }
         void this.clipEl.play().catch(() => {});
@@ -2280,23 +2589,23 @@ export class Trailer3DTheater {
       this.playOnce('bus_synth', () => this.playRecedingBusSynth());
     }
 
-    // Intense driving battle soundtrack during shootout + stunt!
+    // Intense faster driving battle soundtrack during shootout + stunt!
     if (t >= T_DIVE_END && t < T_STUNT_END) {
-      const beat = Math.floor((t - T_DIVE_END) * 4.4);
+      const beat = Math.floor((t - T_DIVE_END) * 5.8);
       if (beat !== this.lastBeatIdx) {
         this.lastBeatIdx = beat;
         this.playBattleMusicStep(beat);
       }
       this.battleTracers.forEach((tr, i) => {
-        if (t >= tr.trigger && t < tr.trigger + 0.16) this.playOnce(`bt_${i}`, () => this.playGunshot(i % 4 === 0));
+        if (t >= tr.trigger && t < tr.trigger + 0.14) this.playOnce(`bt_${i}`, () => this.playGunshot(i % 4 === 0));
       });
-      this.battleOrbs.forEach((_, i) => {
-        const trig = 27.4 + i * 0.95;
-        if (t >= trig && t < trig + 0.15) this.playOnce(`orb_${i}`, () => this.playOrbZap(i % 2 === 1));
+      this.battleOrbs.forEach((orb, i) => {
+        if (t >= orb.trigger && t < orb.trigger + 0.14) this.playOnce(`orb_${i}`, () => this.playOrbZap(i % 2 === 1));
       });
-      if (t >= 35.4) this.playOnce('fin_hit', () => this.playBoomHit(62));
-      if (t >= 37.5) this.playOnce('fin_boom', () => this.playExplosion());
-      if (t >= T_BATTLE_END + 1.0) this.playOnce('jeep_rev', () => this.playJeepJumpWhoosh());
+      if (t >= 32.4) this.playOnce('kd_hit', () => this.playBoomHit(78));
+      if (t >= 34.0) this.playOnce('fin_hit', () => this.playBoomHit(60));
+      if (t >= 36.6) this.playOnce('fin_boom', () => this.playExplosion());
+      if (t >= T_BATTLE_END + 0.9) this.playOnce('jeep_rev', () => this.playJeepJumpWhoosh());
     }
 
     if (t >= T_STUNT_END + 0.05) {
@@ -2738,10 +3047,10 @@ export class Trailer3DTheater {
       actTitle = 'ATO III · QUEDA DE BICO DO KAEL';
     } else if (t >= T_DIVE_END && t < T_BATTLE_END) {
       actIndex = 4;
-      actTitle = 'ATO IV · TROCAÇÃO + FINALIZAÇÃO + GROK/CLAUDE';
+      actTitle = 'ATO IV · TROCAÇÃO RÁPIDA COM FÍSICA (SEM GEL)';
     } else if (t >= T_BATTLE_END && t < T_STUNT_END) {
       actIndex = 5;
-      actTitle = 'ATO V · JEEP NA RAMPA + JETPACKS & PRANCHAS';
+      actTitle = 'ATO V · JEEP NA RAMPA + PRANCHAS NA ÁGUA';
     } else if (t >= T_STUNT_END && t < T_ULT_END) {
       actIndex = 6;
       actTitle = 'ATO VI · EL GATO ULT: CRAUDEEEEEE!!';

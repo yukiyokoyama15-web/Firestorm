@@ -22,7 +22,6 @@ interface MatchResultModalProps {
 const MAP_LABELS: Record<MapId, string> = {
   bermuda2: 'Bermuda #2',
   bermuda: 'Bermuda',
-  inubia: 'Inúbia Paulista',
   laguna: 'Lagoa Paraíso',
 };
 

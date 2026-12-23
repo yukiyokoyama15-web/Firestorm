@@ -36,7 +36,6 @@ import {
   BERMUDA2_ISLAND_RADIUS,
   BERMUDA2_POIS,
   CHARACTERS,
-  INUBIA_POIS,
   ISLAND_RADIUS,
   LAGUNA_ISLAND_RADIUS,
   LAGUNA_POIS,
@@ -174,7 +173,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 }) => {
   const [showFullMap, setShowFullMap] = useState(false);
   const [showPause, setShowPause] = useState(false);
-  const [showGustavoBrowser, setShowGustavoBrowser] = useState(false);
   const [showGearDetail, setShowGearDetail] = useState(false);
   const [secretCode, setSecretCode] = useState('');
   const [secretCodeMsg, setSecretCodeMsg] = useState<string | null>(null);
@@ -197,7 +195,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const lastTouchTapRef = useRef(0);
 
   const isMobile = settings.showTouchControls;
-  const nearCentroCultural = hud.mapId === 'inubia' && Math.hypot(hud.playerX - 85, hud.playerZ - 65) < 14;
 
   // Instant 0ms multi-touch tap binding (works even while left thumb holds joystick)
   const tapBind = (action?: () => void) => ({
@@ -267,8 +264,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       ? 28
       : hud.matchMode === 'treinamento'
       ? 40
-      : hud.mapId === 'inubia'
-      ? 140
       : hud.mapId === 'laguna'
       ? LAGUNA_ISLAND_RADIUS
       : hud.mapId === 'bermuda2'
@@ -726,42 +721,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   <rect width="100" height="100" fill="#0c4a6e" />
                   <rect x="6" y="6" width="88" height="88" fill="#3f6212" stroke="#94a3b8" strokeWidth="1.2" />
                   <line x1="6" y1="50" x2="94" y2="50" stroke="#facc15" strokeWidth="1.2" strokeDasharray="3 3" />
-                </>
-              ) : hud.mapId === 'inubia' ? (
-                <>
-                  {/* Countryside Terra Roxa & Urban Grid */}
-                  <rect width="100" height="100" fill="#4d7c0f" />
-                  <rect
-                    x={mapCoord(-112)}
-                    y={mapCoord(-112)}
-                    width={mapRadius(224)}
-                    height={mapRadius(224)}
-                    fill="#657b52"
-                    stroke="#94a3b8"
-                    strokeWidth="0.7"
-                  />
-                  {[0, 46, -46].map((sx) => (
-                    <line
-                      key={`mx_${sx}`}
-                      x1={mapCoord(sx)}
-                      y1={mapCoord(-112)}
-                      x2={mapCoord(sx)}
-                      y2={mapCoord(112)}
-                      stroke="#334155"
-                      strokeWidth="2.1"
-                    />
-                  ))}
-                  {[-56, -18, 26, 68].map((sz) => (
-                    <line
-                      key={`mz_${sz}`}
-                      x1={mapCoord(-112)}
-                      y1={mapCoord(sz)}
-                      x2={mapCoord(112)}
-                      y2={mapCoord(sz)}
-                      stroke="#334155"
-                      strokeWidth="2.1"
-                    />
-                  ))}
                 </>
               ) : hud.mapId === 'laguna' ? (
                 <>
@@ -1407,9 +1366,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                         } font-bold text-white whitespace-nowrap`}
                       >
                         {`DENTRO DO BATTLE BUS · ${
-                          hud.mapId === 'inubia'
-                            ? 'Inúbia Paulista 3D'
-                            : hud.mapId === 'laguna'
+                          hud.mapId === 'laguna'
                             ? 'Lagoa Paraíso (Pranchas)'
                             : hud.mapId === 'bermuda2'
                             ? 'Bermuda #2'
@@ -2796,8 +2753,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   ? `ARENA GLADIADORES — ${hud.gladiatorsRound?.arenaName || 'MD5'}`
                   : hud.matchMode === 'treinamento'
                   ? 'PARQUE DE TREINAMENTO — TIRO, ÁGUA & GRAU'
-                  : hud.mapId === 'inubia'
-                  ? 'MAPA REAL — INÚBIA PAULISTA (SP)'
                   : hud.mapId === 'laguna'
                   ? 'MAPA TÁTICO — LAGOA PARAÍSO (PRANCHAS)'
                   : hud.mapId === 'bermuda2'
@@ -2833,54 +2788,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   <text x="50" y="75" textAnchor="middle" fill="#fca5a5" fontSize="3.2" fontWeight="bold">
                     ZONA DE COMBATE
                   </text>
-                </>
-              ) : hud.mapId === 'inubia' ? (
-                <>
-                  <rect width="100" height="100" fill="#4d7c0f" />
-                  <rect
-                    x={mapCoord(-112)}
-                    y={mapCoord(-112)}
-                    width={mapRadius(224)}
-                    height={mapRadius(224)}
-                    fill="#657b52"
-                    stroke="#94a3b8"
-                    strokeWidth="0.6"
-                  />
-                  {[0, 46, -46, -90, 90].map((sx) => (
-                    <line
-                      key={`fmx_${sx}`}
-                      x1={mapCoord(sx)}
-                      y1={mapCoord(-112)}
-                      x2={mapCoord(sx)}
-                      y2={mapCoord(112)}
-                      stroke="#334155"
-                      strokeWidth="1.5"
-                    />
-                  ))}
-                  {[-96, -56, -18, 26, 68, 102].map((sz) => (
-                    <line
-                      key={`fmz_${sz}`}
-                      x1={mapCoord(-112)}
-                      y1={mapCoord(sz)}
-                      x2={mapCoord(112)}
-                      y2={mapCoord(sz)}
-                      stroke="#334155"
-                      strokeWidth="1.5"
-                    />
-                  ))}
-                  {INUBIA_POIS.map((p) => (
-                    <text
-                      key={p.name}
-                      x={mapCoord(p.x)}
-                      y={mapCoord(p.z) - 2}
-                      textAnchor="middle"
-                      fill="#fef3c7"
-                      fontSize="2.6"
-                      fontWeight="bold"
-                    >
-                      {p.name}
-                    </text>
-                  ))}
                 </>
               ) : hud.mapId === 'laguna' ? (
                 <>
@@ -3258,121 +3165,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
         </div>
       )}
-
-      {/* Centro Cultural Proximity Button for Gustavo Yokoyama's PC */}
-      {nearCentroCultural && !showGustavoBrowser && (
-        <div className="fixed left-1/2 bottom-28 -translate-x-1/2 z-30 pointer-events-auto">
-          <button
-            onClick={() => setShowGustavoBrowser(true)}
-            className="flex items-center gap-2 rounded-xl border-2 border-purple-500 bg-purple-950/92 px-5 py-3 text-xs md:text-sm font-bold text-purple-200 shadow-2xl hover:bg-purple-900 cursor-pointer animate-bounce"
-          >
-            <span>💻 Acessar PC de Gustavo Yokoyama (Google / App Ao Vivo)</span>
-          </button>
-        </div>
-      )}
-
-      {/* Google Browser Simulation Modal with Live Canvas Simulator */}
-      {showGustavoBrowser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 pointer-events-auto">
-          <div className="flex flex-col h-[85vh] w-[90vw] max-w-5xl rounded-2xl border border-zinc-700 bg-zinc-950 shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between border-b border-zinc-800 bg-zinc-900 px-4 py-2.5">
-              <div className="flex items-center gap-2">
-                <div className="h-3 w-3 rounded-full bg-red-500" />
-                <div className="h-3 w-3 rounded-full bg-yellow-500" />
-                <div className="h-3 w-3 rounded-full bg-green-500" />
-                <span className="ml-3 text-xs font-semibold text-zinc-300">Google Chrome - Centro Cultural Inúbia Paulista (Gustavo Yokoyama)</span>
-              </div>
-              <button
-                onClick={() => setShowGustavoBrowser(false)}
-                className="rounded-lg bg-zinc-800 px-3 py-1 text-xs font-bold text-zinc-300 hover:bg-zinc-700 cursor-pointer"
-              >
-                ✕ Fechar Janela
-              </button>
-            </div>
-            <div className="flex items-center gap-2 border-b border-zinc-800 bg-zinc-950 px-4 py-2">
-              <div className="flex flex-1 items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-green-400 font-mono">
-                <span>🔒</span>
-                <span>https://ais-pre-ubttc2h47d4qulrallsasb-146046715944.us-west2.run.app/</span>
-              </div>
-            </div>
-            <div className="relative flex-1 bg-zinc-900 flex items-center justify-center p-4">
-              <GustavoLiveSimulator />
-            </div>
-          </div>
-        </div>
-      )}
-      </div>
-    </div>
-  );
-};
-
-const GustavoLiveSimulator: React.FC = () => {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    let animId = 0;
-    let planeX = 60;
-    let charY = 90;
-    let charVy = 0;
-    let isJumping = false;
-
-    const render = () => {
-      animId = requestAnimationFrame(render);
-      ctx.fillStyle = '#0c4a6e';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-      ctx.fillStyle = '#3f6212';
-      ctx.fillRect(0, canvas.height - 90, canvas.width, 90);
-
-      planeX = (planeX + 1.8) % (canvas.width + 120);
-      ctx.fillStyle = '#f59e0b';
-      ctx.fillRect(planeX - 45, 70, 90, 28);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 13px sans-serif';
-      ctx.fillText('INÚBIA PAULISTA 3D - AO VIVO', planeX - 40, 88);
-
-      if (Math.sin(Date.now() * 0.003) > 0) {
-        isJumping = true;
-        charVy += 0.15;
-        charY += charVy;
-        if (charY > canvas.height - 130) charY = canvas.height - 130;
-      } else {
-        isJumping = false;
-        charVy = 0;
-        charY = 100;
-      }
-
-      ctx.fillStyle = '#ef4444';
-      ctx.fillRect(planeX - 6, charY, 20, 38);
-      ctx.fillStyle = '#fde68a';
-      ctx.beginPath();
-      ctx.arc(planeX + 4, charY - 8, 9, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = 'rgba(9, 9, 11, 0.85)';
-      ctx.fillRect(20, 20, 260, 65);
-      ctx.fillStyle = '#fef3c7';
-      ctx.font = 'bold 15px sans-serif';
-      ctx.fillText('GUSTAVO YOKOYAMA · JUMP PHASE', 32, 44);
-      ctx.fillStyle = '#38bdf8';
-      ctx.font = '12px sans-serif';
-      ctx.fillText('Servidor: Inúbia Paulista 3D #1 [60 FPS]', 32, 66);
-    };
-
-    render();
-    return () => cancelAnimationFrame(animId);
-  }, []);
-
-  return (
-    <div className="relative flex flex-col h-full w-full bg-zinc-950 items-center justify-center p-4">
-      <canvas ref={canvasRef} width={800} height={450} className="rounded-xl border border-zinc-700 shadow-2xl max-w-full" />
-      <div className="mt-3 text-xs text-zinc-400 font-semibold text-center">
-        Simulador em Tempo Real do Servidor Inúbia Paulista 3D · Rodando no PC de Gustavo Yokoyama
       </div>
     </div>
   );

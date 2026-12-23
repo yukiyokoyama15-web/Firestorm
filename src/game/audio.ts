@@ -47,6 +47,8 @@ class TacticalAudio {
   private noiseBuffer: AudioBuffer | null = null;
   private awmBuffer: AudioBuffer | null = null;
   private reloadBuffer: AudioBuffer | null = null;
+  private elgatoUltBuffer: AudioBuffer | null = null;
+  private elgatoUltLoading: Promise<AudioBuffer | null> | null = null;
   private buffersPreloading = false;
   private announcerBuffers = new Map<AnnouncerLine, AudioBuffer>();
   private announcerLoading = new Map<AnnouncerLine, Promise<AudioBuffer | null>>();
@@ -2319,6 +2321,65 @@ class TacticalAudio {
       osc.connect(g).connect(ctx.destination);
       osc.start(now);
       osc.stop(now + 1.12);
+    }
+  }
+
+  public playElGatoUlt() {
+    if (!this.enabled) return;
+    const ctx = this.ensureContext();
+    const url = `${(import.meta.env.BASE_URL || '/').replace(/\/?$/, '/')}assets/audio/elgato_claude_ult.mp3`;
+
+    // Dramatic sub-bass fury awakening punch underneath the real shout
+    if (ctx) {
+      const now = ctx.currentTime;
+      const sub = ctx.createOscillator();
+      const sg = ctx.createGain();
+      sub.type = 'sawtooth';
+      sub.frequency.setValueAtTime(115, now);
+      sub.frequency.exponentialRampToValueAtTime(42, now + 0.95);
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(280, now);
+      sg.gain.setValueAtTime(0.24, now);
+      sg.gain.exponentialRampToValueAtTime(0.001, now + 1.0);
+      sub.connect(lp).connect(sg).connect(ctx.destination);
+      sub.start(now);
+      sub.stop(now + 1.05);
+    }
+
+    const playDecoded = (buf: AudioBuffer) => {
+      if (!this.ctx) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(1.15, this.ctx.currentTime);
+      src.connect(g).connect(this.ctx.destination);
+      src.start(0);
+    };
+
+    if (this.elgatoUltBuffer && ctx) {
+      playDecoded(this.elgatoUltBuffer);
+      return;
+    }
+
+    // Immediate HTML5 playback so first press of Q has zero delay while decoding for future hits
+    try {
+      const audioEl = new Audio(url);
+      audioEl.volume = 1.0;
+      void audioEl.play().catch(() => {});
+    } catch {
+      // ignore fallback errors
+    }
+
+    if (ctx && !this.elgatoUltLoading) {
+      this.elgatoUltLoading = fetch(url)
+        .then((r) => (r.ok ? r.arrayBuffer() : null))
+        .then((ab) => (ab && this.ctx ? this.ctx.decodeAudioData(ab) : null))
+        .then((decoded) => {
+          if (decoded) this.elgatoUltBuffer = decoded;
+          return decoded;
+        })
+        .catch(() => null);
     }
   }
 }

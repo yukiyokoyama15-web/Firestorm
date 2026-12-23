@@ -124,7 +124,7 @@ service cloud.firestore {
         && isValidMode(data.mode)
         && data.teamSize in ['solo', 'duo', 'squad']
         && data.difficulty in ['novato', 'veterano', 'mestre']
-        && data.mapId in ['bermuda', 'bermuda2', 'laguna', 'inubia']
+        && data.mapId in ['bermuda', 'bermuda2', 'laguna']
         && data.noBots is bool
         && data.status in ['waiting', 'playing', 'finished']
         && data.isPublic is bool

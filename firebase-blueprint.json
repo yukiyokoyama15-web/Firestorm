@@ -213,7 +213,7 @@
         },
         "mapId": {
           "type": "string",
-          "enum": ["bermuda", "bermuda2", "laguna", "inubia"]
+          "enum": ["bermuda", "bermuda2", "laguna"]
         },
         "noBots": {
           "type": "boolean"

@@ -70,8 +70,6 @@ export const MatchmakingOverlay: React.FC<MatchmakingOverlayProps> = ({
                   ? 'Arena Gladiadores'
                   : mode === 'treinamento'
                   ? 'Ilha de Treinamento'
-                  : mapId === 'inubia'
-                  ? 'Inúbia Paulista 3D'
                   : mapId === 'laguna'
                   ? 'Lagoa Paraíso (Pranchas)'
                   : mapId === 'bermuda'

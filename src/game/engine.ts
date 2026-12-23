@@ -46,7 +46,6 @@ import {
   createGlooHexTexture,
   createLobbyFloorTexture,
 } from './textures';
-import { buildInubiaWorld, inubiaGroundHeightAt } from './inubiaWorld';
 import { buildLagunaWorld, lagunaGroundHeightAt } from './lagunaWorld';
 import {
   BotDifficulty,
@@ -1424,8 +1423,6 @@ export class FirestormEngine {
       baseY = gladiadoresGroundHeightAt(x, z, this.gladiatorArenaId);
     } else if (this.matchMode === 'treinamento') {
       baseY = treinamentoGroundHeightAt(x, z);
-    } else if (this.mapId === 'inubia') {
-      baseY = inubiaGroundHeightAt(x, z);
     } else if (this.mapId === 'bermuda2') {
       baseY = fastGridOnly ? bermuda2GridHeightAt(x, z) : bermuda2GroundHeightAt(x, z, currentY);
     } else if (this.mapId === 'laguna') {
@@ -1494,17 +1491,7 @@ export class FirestormEngine {
     this.scene.environment = isSuave ? null : this.envTexture;
     this.camera.far = isSuave ? 2600 : isUltra ? 6800 : 3600;
     if (this.mode === 'match' && this.scene.fog instanceof THREE.FogExp2) {
-      this.scene.fog.density = isSuave
-        ? this.mapId === 'inubia'
-          ? 0.0038
-          : 0.00105
-        : isUltra
-        ? this.mapId === 'inubia'
-          ? 0.0022
-          : 0.00034
-        : this.mapId === 'inubia'
-        ? 0.0032
-        : 0.00062;
+      this.scene.fog.density = isSuave ? 0.00105 : isUltra ? 0.00034 : 0.00062;
     }
     this.camera.updateProjectionMatrix();
     this.onResize();
@@ -1977,6 +1964,12 @@ export class FirestormEngine {
     this.lobbyWeaponId = weaponId;
     this.lobbySkinId = skinId;
     if (this.mode === 'lobby') {
+      this.rebuildLobbyAvatar();
+    }
+  }
+
+  public setElGatoOutfit() {
+    if (this.mode === 'lobby' && this.lobbyCharacterId === 'elgato') {
       this.rebuildLobbyAvatar();
     }
   }
@@ -2456,15 +2449,9 @@ export class FirestormEngine {
           ? 0.0014
           : 0.0022
         : isMobile
-        ? activeMapId === 'inubia'
-          ? 0.0038
-          : 0.00082
+        ? 0.00082
         : isUltra
-        ? activeMapId === 'inubia'
-          ? 0.0022
-          : 0.00034
-        : activeMapId === 'inubia'
-        ? 0.003
+        ? 0.00034
         : 0.00045
     );
     this.scene.environment = isMobile ? null : this.envTexture;
@@ -2497,8 +2484,6 @@ export class FirestormEngine {
         ? buildGladiadoresWorld(this.maxAnisotropy, this.gladiatorArenaId)
         : matchMode === 'treinamento'
         ? buildTreinamentoWorld(this.maxAnisotropy)
-        : this.mapId === 'inubia'
-        ? buildInubiaWorld(this.maxAnisotropy, worldSeed)
         : this.mapId === 'laguna'
         ? buildLagunaWorld(this.maxAnisotropy, worldSeed)
         : this.mapId === 'bermuda2'
@@ -2508,7 +2493,7 @@ export class FirestormEngine {
     this.setupBermudaWeather(matchMode !== 'gladiadores' && matchMode !== 'treinamento' && (this.mapId === 'bermuda' || this.mapId === 'bermuda2'));
 
     // Safe Zone Glowing Energy Cylinder
-    const zoneH = activeMapId === 'inubia' ? 90 : 380;
+    const zoneH = 380;
     const zoneGeo = new THREE.CylinderGeometry(1, 1, zoneH, 64, 1, true);
     const zoneMat = new THREE.MeshBasicMaterial({
       color: 0x3b82f6,
@@ -2631,8 +2616,6 @@ export class FirestormEngine {
     const initialZoneR =
       matchMode === 'gladiadores' || matchMode === 'treinamento'
         ? 450
-        : this.mapId === 'inubia'
-        ? 165
         : this.mapId === 'laguna'
         ? LAGUNA_ISLAND_RADIUS
         : this.mapId === 'bermuda2'
@@ -2642,7 +2625,7 @@ export class FirestormEngine {
     this.zoneCurrentZ = 0;
     this.zoneCurrentR = initialZoneR;
     this.zoneStartR = initialZoneR;
-    const maxOffset = this.mapId === 'inubia' ? 35 : this.mapId === 'laguna' ? 140 : 220;
+    const maxOffset = this.mapId === 'laguna' ? 140 : 220;
     this.zoneTargetX = isInstantGroundMode ? 0 : (this.matchRng() - 0.5) * maxOffset;
     this.zoneTargetZ = isInstantGroundMode ? 0 : (this.matchRng() - 0.5) * maxOffset;
     this.zoneTargetR = isInstantGroundMode ? 450 : SAFE_ZONE_PHASES[0].targetRadius;
@@ -2704,9 +2687,8 @@ export class FirestormEngine {
       }
     } else {
       // Plane trajectory (synced across all online room players)
-      const planeDist =
-        activeMapId === 'inubia' ? 145 : activeMapId === 'laguna' ? 880 : activeMapId === 'bermuda2' ? 1050 : 1450;
-      const planeAlt = activeMapId === 'inubia' ? 84 : 220;
+      const planeDist = activeMapId === 'laguna' ? 880 : activeMapId === 'bermuda2' ? 1050 : 1450;
+      const planeAlt = 220;
       const angle = onlineBridge?.planeAngle !== undefined ? onlineBridge.planeAngle : this.matchRng() * Math.PI * 2;
       this.planeStart.set(Math.cos(angle) * -planeDist, planeAlt, Math.sin(angle) * -planeDist);
       this.planeEnd.set(Math.cos(angle) * planeDist, planeAlt, Math.sin(angle) * planeDist);
@@ -3463,8 +3445,6 @@ export class FirestormEngine {
         ? 20
         : this.matchMode === 'treinamento'
         ? 30
-        : this.mapId === 'inubia'
-        ? 120
         : this.mapId === 'laguna'
         ? LAGUNA_ISLAND_RADIUS - 140
         : this.mapId === 'bermuda2'
@@ -4059,11 +4039,11 @@ export class FirestormEngine {
     }
 
     const ang = Math.random() * Math.PI * 2;
-    const rad = Math.min(this.zoneCurrentR * 0.35, this.mapId === 'inubia' ? 36 : 95);
+    const rad = Math.min(this.zoneCurrentR * 0.35, 95);
     this.playerX = this.zoneCurrentX + Math.cos(ang) * rad;
     this.playerZ = this.zoneCurrentZ + Math.sin(ang) * rad;
     const gy = this.getTerrainHeight(this.playerX, this.playerZ);
-    this.playerY = gy + (this.mapId === 'inubia' ? 48 : 86);
+    this.playerY = gy + 86;
     this.playerVy = -6;
     this.isGrounded = false;
     this.phase = 'parachute';
@@ -4240,7 +4220,7 @@ export class FirestormEngine {
     if (cfg.skillType !== 'active' || this.skillCooldownLeft > 0 || this.skillActive || this.skillCutsceneTimer > 0) return;
 
     const cid = this.lobbyCharacterId;
-    if (cid === 'goku' || cid === 'naruto' || cid === 'sasuke' || cid === 'kakashi') {
+    if (cid === 'goku' || cid === 'naruto' || cid === 'sasuke' || cid === 'kakashi' || cid === 'elgato') {
       if (this.phase !== 'combat' || this.isDowned || this.activeVehicle || this.finisherTimer > 0) return;
       this.skillCooldownLeft = cfg.skillCooldown;
       this.skillCutsceneDuration = cfg.skillDuration;
@@ -4254,6 +4234,27 @@ export class FirestormEngine {
       this.isProne = false;
       this.mouseDownLeft = false;
       this.playerYaw = this.camYaw;
+
+      if (cid === 'elgato') {
+        gameAudio.playElGatoUlt();
+        // Blazing golden anime fury aura pillar wrapping El Gato!
+        const auraPillar = new THREE.Mesh(
+          new THREE.CylinderGeometry(1.15, 0.85, 3.6, 18, 1, true),
+          new THREE.MeshBasicMaterial({
+            color: 0xfacc15,
+            transparent: true,
+            opacity: 0.45,
+            side: THREE.DoubleSide,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
+        );
+        auraPillar.position.set(this.playerX, this.playerY + 1.8, this.playerZ);
+        this.matchGroup.add(auraPillar);
+        this.skillVfxMeshes.push({ mesh: auraPillar, life: 0, maxLife: cfg.skillDuration });
+        this.publishHud();
+        return;
+      }
 
       if (cid === 'goku') {
         gameAudio.playKamehameha('charge');
@@ -5000,13 +5001,6 @@ export class FirestormEngine {
       }
     }
 
-    // Centro Cultural ambient drum sound trigger
-    if (this.mapId === 'inubia' && Math.hypot(this.playerX - 85, this.playerZ - 65) < 14) {
-      if (Math.random() < 0.085) {
-        gameAudio.playDrumBeat();
-      }
-    }
-
     if (this.hitMarkerState.timer > 0) {
       this.hitMarkerState.timer -= dt;
       if (this.hitMarkerState.timer <= 0) {
@@ -5080,7 +5074,7 @@ export class FirestormEngine {
           // Spawn Giant Nine-Tails (Kurama) Global Roar Cutscene!
           if (!this.kuramaRig && this.matchMode !== 'gladiadores' && this.matchMode !== 'treinamento') {
             this.kuramaRig = createNineTailsModel();
-            const kuramaScale = this.mapId === 'inubia' ? 12 : 22;
+            const kuramaScale = 22;
             this.kuramaRig.root.scale.setScalar(kuramaScale);
             const pPos = this.planeModel.group.position;
             const sinP = Math.sin(this.planeYaw);
@@ -5723,9 +5717,7 @@ export class FirestormEngine {
     const vz = (cos * moveFwd + sin * moveSide) * horizSpeed;
 
     const islandBound =
-      this.mapId === 'inubia'
-        ? 135
-        : this.mapId === 'laguna'
+      this.mapId === 'laguna'
         ? LAGUNA_ISLAND_RADIUS - 8
         : this.mapId === 'bermuda2'
         ? BERMUDA2_ISLAND_RADIUS - 8
@@ -6129,6 +6121,78 @@ export class FirestormEngine {
               if (Math.hypot(rp.x - impactX, rp.z - impactZ) <= 10.5) {
                 this.spawnDamageNumber(rp.x, rp.y + 1.3, rp.z, 175, true);
                 this.onlineBridge.sendPvpHit({ targetId: rp.uid, damage: 175, isHeadshot: true, weaponName: 'Rasengan Kurama' });
+              }
+            }
+          }
+        } else if (cid === 'elgato') {
+          // El Gato ULT: "CLAUDEEEEEE!!" golden/orange shockwave + 6 Grok/Claude orbs + 185 AoE damage!
+          gameAudio.playExplosion(0);
+          const blast = new THREE.Mesh(
+            new THREE.SphereGeometry(2.8, 18, 16),
+            new THREE.MeshBasicMaterial({
+              color: 0xf97316,
+              transparent: true,
+              opacity: 0.85,
+              blending: THREE.AdditiveBlending,
+            })
+          );
+          blast.position.set(this.playerX, this.playerY + 1.25, this.playerZ);
+          this.matchGroup.add(blast);
+          this.explosions.push({ mesh: blast, life: 0, maxLife: 0.78 });
+
+          const shockRing = new THREE.Mesh(
+            new THREE.RingGeometry(1.4, 3.2, 32),
+            new THREE.MeshBasicMaterial({
+              color: 0xfacc15,
+              transparent: true,
+              opacity: 0.9,
+              side: THREE.DoubleSide,
+              blending: THREE.AdditiveBlending,
+            })
+          );
+          shockRing.rotation.x = -Math.PI / 2;
+          shockRing.position.set(this.playerX, this.playerY + 0.14, this.playerZ);
+          this.matchGroup.add(shockRing);
+          this.skillVfxMeshes.push({ mesh: shockRing, life: 0, maxLife: 0.9 });
+
+          // Ring of 6 Grok (cyan) & Claude (orange) energy orbs orbiting the blast!
+          for (let i = 0; i < 6; i++) {
+            const ang = (i / 6) * Math.PI * 2;
+            const orb = new THREE.Mesh(
+              new THREE.SphereGeometry(0.45, 14, 12),
+              new THREE.MeshBasicMaterial({
+                color: i % 2 === 0 ? 0xf97316 : 0x22d3ee,
+                transparent: true,
+                opacity: 0.95,
+              })
+            );
+            orb.position.set(
+              this.playerX + Math.cos(ang) * 4.2,
+              this.playerY + 1.35,
+              this.playerZ + Math.sin(ang) * 4.2
+            );
+            this.matchGroup.add(orb);
+            this.skillVfxMeshes.push({ mesh: orb, life: 0, maxLife: 0.85 });
+          }
+
+          for (const bot of this.bots) {
+            if (!bot.alive || bot.isAlly) continue;
+            if (Math.hypot(bot.x - this.playerX, bot.z - this.playerZ) <= 13.0) {
+              this.spawnDamageNumber(bot.x, bot.y + 1.3, bot.z, 185, true);
+              this.damageBot(bot, 185, true, true);
+            }
+          }
+          if (this.onlineBridge) {
+            for (const rp of this.remotePlayers.values()) {
+              if (!rp.alive || rp.isAlly) continue;
+              if (Math.hypot(rp.x - this.playerX, rp.z - this.playerZ) <= 13.0) {
+                this.spawnDamageNumber(rp.x, rp.y + 1.3, rp.z, 185, true);
+                this.onlineBridge.sendPvpHit({
+                  targetId: rp.uid,
+                  damage: 185,
+                  isHeadshot: true,
+                  weaponName: 'ULT CLAUDEEE!!',
+                });
               }
             }
           }
@@ -8298,8 +8362,6 @@ export class FirestormEngine {
         ? 25
         : this.matchMode === 'treinamento'
         ? 38
-        : this.mapId === 'inubia'
-        ? 140
         : this.mapId === 'laguna'
         ? LAGUNA_ISLAND_RADIUS - 4
         : this.mapId === 'bermuda2'

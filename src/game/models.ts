@@ -1,8 +1,16 @@
 import * as THREE from 'three';
-import { CHARACTERS, GLOO_SKINS, WEAPON_SKINS } from './constants';
+import { CHARACTERS, ELGATO_OUTFITS, GLOO_SKINS, loadElGatoOutfit, WEAPON_SKINS } from './constants';
 import { loadAndRigRinoFbx, R15BoneRig } from './fbxRigger';
 import { getWeaponSkinTextures } from './textures';
-import { CharacterId, EmoteId, GlooSkinId, LootCategory, WeaponId, WeaponSkinId } from './types';
+import {
+  CharacterId,
+  ElGatoOutfitId,
+  EmoteId,
+  GlooSkinId,
+  LootCategory,
+  WeaponId,
+  WeaponSkinId,
+} from './types';
 
 export interface CharacterAnimState {
   lastTime: number;
@@ -1588,20 +1596,40 @@ export function animateNineTails(
 
 export function createCharacterModel(
   characterId: CharacterId,
-  options?: { overrideColors?: { primary: number; accent: number } }
+  options?: { overrideColors?: { primary: number; accent: number }; elGatoOutfit?: ElGatoOutfitId }
 ): CharacterRig {
   const cfg = CHARACTERS[characterId] || CHARACTERS.kael;
-  const primaryCol = options?.overrideColors?.primary ?? cfg.primaryColor;
-  const accentCol = options?.overrideColors?.accent ?? cfg.accentColor;
+  const elGatoSpec =
+    characterId === 'elgato'
+      ? ELGATO_OUTFITS.find((o) => o.id === (options?.elGatoOutfit ?? loadElGatoOutfit())) || ELGATO_OUTFITS[0]
+      : null;
+  const primaryCol = options?.overrideColors?.primary ?? elGatoSpec?.primaryColor ?? cfg.primaryColor;
+  const accentCol = options?.overrideColors?.accent ?? elGatoSpec?.accentColor ?? cfg.accentColor;
 
   const root = new THREE.Group();
   const bodyPivot = new THREE.Group();
   root.add(bodyPivot);
 
-  const jacketMat = new THREE.MeshStandardMaterial({ color: primaryCol, roughness: 0.65, metalness: 0.12 });
-  const accentMat = new THREE.MeshStandardMaterial({ color: accentCol, roughness: 0.42, metalness: 0.35 });
-  const pantsMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.78, metalness: 0.05 });
-  const bootMat = new THREE.MeshStandardMaterial({ color: 0x09090b, roughness: 0.52, metalness: 0.2 });
+  const jacketMat = new THREE.MeshStandardMaterial({
+    color: primaryCol,
+    roughness: elGatoSpec?.id === 'empresario' || elGatoSpec?.id === 'gala' ? 0.36 : 0.62,
+    metalness: elGatoSpec?.id === 'furia_claude' ? 0.28 : 0.14,
+  });
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: accentCol,
+    roughness: elGatoSpec?.id === 'empresario' || elGatoSpec?.id === 'gala' ? 0.24 : 0.4,
+    metalness: elGatoSpec?.id === 'empresario' || elGatoSpec?.id === 'gala' ? 0.72 : 0.35,
+  });
+  const pantsMat = new THREE.MeshStandardMaterial({
+    color: elGatoSpec?.pantsColor ?? 0x1e293b,
+    roughness: 0.76,
+    metalness: 0.06,
+  });
+  const bootMat = new THREE.MeshStandardMaterial({
+    color: elGatoSpec?.bootColor ?? 0x09090b,
+    roughness: 0.44,
+    metalness: elGatoSpec?.id === 'gala' ? 0.65 : 0.2,
+  });
   const skinMat = new THREE.MeshStandardMaterial({ color: cfg.skinTone, roughness: 0.72, metalness: 0.02 });
   const hairMat = new THREE.MeshStandardMaterial({ color: cfg.hairColor, roughness: 0.8, metalness: 0.05 });
   const hairMaterials: Array<{
@@ -1629,16 +1657,21 @@ export function createCharacterModel(
   chest.receiveShadow = true;
   torso.add(chest);
 
+  const isElGato = characterId === 'elgato' && Boolean(elGatoSpec);
+
   const belt = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.08, 0.28), bootMat);
   belt.position.y = 0.03;
+  belt.visible = !isElGato;
   torso.add(belt);
 
   const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.06, 0.295), accentMat);
   buckle.position.y = 0.03;
+  buckle.visible = !isElGato;
   torso.add(buckle);
 
   const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.17, 0.09, 10), accentMat);
   collar.position.y = 0.58;
+  collar.visible = !isElGato;
   torso.add(collar);
 
   // Character-specific 3D torso accessories
@@ -1668,6 +1701,104 @@ export function createCharacterModel(
     );
     core.position.set(0, 0.35, 0.14);
     torso.add(core);
+  } else if (characterId === 'elgato' && elGatoSpec) {
+    // Exact clean El Gato meme torso (zero overlap with generic collar/belt!)
+    const whiteCloth = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.58 });
+    const goldMetal = new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.88, roughness: 0.18 });
+    const darkLapelMat = new THREE.MeshStandardMaterial({ color: 0x050608, roughness: 0.34, metalness: 0.22 });
+    const cyanGlowMat = new THREE.MeshStandardMaterial({
+      color: 0xa5f3fc,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 1.7,
+      roughness: 0.16,
+    });
+
+    // Short natural sculpted neck matching El Gato proportions
+    const egNeck = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.075, 0.075, 12), skinMat);
+    egNeck.position.set(0, 0.58, 0);
+    torso.add(egNeck);
+
+    if (elGatoSpec.id === 'empresario') {
+      // Meme El Empresário: tailored black suit blazer, crisp white dress shirt V-front, notched lapels, golden tie & pocket square
+      const shirt = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.44, 0.018), whiteCloth);
+      shirt.position.set(0, 0.34, 0.132);
+      const lapelL = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.36, 0.022), darkLapelMat);
+      lapelL.position.set(-0.088, 0.38, 0.136);
+      lapelL.rotation.z = -0.18;
+      const lapelR = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.36, 0.022), darkLapelMat);
+      lapelR.position.set(0.088, 0.38, 0.136);
+      lapelR.rotation.z = 0.18;
+      const tie = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.33, 0.024), goldMetal);
+      tie.position.set(0, 0.31, 0.145);
+      const knot = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.058, 0.028), goldMetal);
+      knot.position.set(0, 0.505, 0.147);
+      const btn1 = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.014, 10), goldMetal);
+      btn1.rotation.x = Math.PI / 2;
+      btn1.position.set(0, 0.16, 0.138);
+      const btn2 = btn1.clone();
+      btn2.position.set(0, 0.09, 0.138);
+      const pocket = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.026, 0.018), goldMetal);
+      pocket.position.set(0.135, 0.43, 0.139);
+      const hem = new THREE.Mesh(new THREE.BoxGeometry(0.468, 0.022, 0.268), goldMetal);
+      hem.position.set(0, 0.018, 0);
+      torso.add(shirt, lapelL, lapelR, tie, knot, btn1, btn2, pocket, hem);
+    } else if (elGatoSpec.id === 'gala') {
+      // Luxury white VIP tuxedo blazer with golden lapels, dark inner shirt & bow tie
+      const shirtG = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.43, 0.018), whiteCloth);
+      shirtG.position.set(0, 0.34, 0.132);
+      const lapelL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.36, 0.022), goldMetal);
+      lapelL.position.set(-0.085, 0.38, 0.137);
+      lapelL.rotation.z = -0.18;
+      const lapelR = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.36, 0.022), goldMetal);
+      lapelR.position.set(0.085, 0.38, 0.137);
+      lapelR.rotation.z = 0.18;
+      const bow = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.048, 0.026), goldMetal);
+      bow.position.set(0, 0.515, 0.147);
+      const pocketG = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.024, 0.016), goldMetal);
+      pocketG.position.set(0.13, 0.43, 0.139);
+      torso.add(shirtG, lapelL, lapelR, bow, pocketG);
+    } else if (elGatoSpec.id === 'furia_claude') {
+      // Blazing armor shoulder trims + glowing Claude energy core emblem
+      [-0.24, 0.24].forEach((sx) => {
+        const pauldron = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.065, 0.27), goldMetal);
+        pauldron.position.set(sx, 0.555, 0);
+        pauldron.rotation.z = sx < 0 ? 0.22 : -0.22;
+        torso.add(pauldron);
+      });
+      const emblem = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.082, 0),
+        new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 1.25 })
+      );
+      emblem.position.set(0, 0.37, 0.146);
+      const trimF = new THREE.Mesh(new THREE.BoxGeometry(0.47, 0.032, 0.27), goldMetal);
+      trimF.position.set(0, 0.06, 0);
+      torso.add(emblem, trimF);
+    } else if (elGatoSpec.id === 'cyber') {
+      // Futuristic neon glowing jacket stripes
+      const stripeMat = new THREE.MeshStandardMaterial({
+        color: 0xe879f9,
+        emissive: 0xd946ef,
+        emissiveIntensity: 1.15,
+      });
+      [-0.14, 0.14].forEach((sx) => {
+        const st = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.46, 0.02), stripeMat);
+        st.position.set(sx, 0.31, 0.134);
+        torso.add(st);
+      });
+      const coreC = new THREE.Mesh(
+        new THREE.BoxGeometry(0.15, 0.042, 0.022),
+        cyanGlowMat
+      );
+      coreC.position.set(0, 0.42, 0.136);
+      torso.add(coreC);
+    } else {
+      // Exact Default El Gato dark charcoal V-neck shirt from screenshot (no cyan trim!)
+      const vNeck = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.22, 3), skinMat);
+      vNeck.rotation.z = Math.PI;
+      vNeck.scale.set(1.0, 1.0, 0.25);
+      vNeck.position.set(0, 0.45, 0.125);
+      torso.add(vNeck);
+    }
   } else if (characterId === 'kael') {
     const scarfTail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.34, 0.04), accentMat);
     scarfTail.position.set(-0.1, 0.4, -0.15);
@@ -1699,24 +1830,29 @@ export function createCharacterModel(
 
   // Head
   const head = new THREE.Group();
-  head.position.set(0, 0.62, 0);
+  head.position.set(0, isElGato ? 0.61 : 0.62, 0);
   if (characterId === 'kael') {
     head.scale.setScalar(1.12);
   }
   torso.add(head);
 
-  const cranium = new THREE.Mesh(new THREE.BoxGeometry(0.27, 0.29, 0.27), skinMat);
-  cranium.position.y = 0.16;
+  const cranium = new THREE.Mesh(
+    isElGato ? new THREE.BoxGeometry(0.25, 0.29, 0.26) : new THREE.BoxGeometry(0.27, 0.29, 0.27),
+    skinMat
+  );
+  cranium.position.y = isElGato ? 0.145 : 0.16;
   cranium.castShadow = true;
   head.add(cranium);
 
   const hairTop = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.11, 0.29), hairMat);
   hairTop.position.set(0, 0.29, -0.01);
+  hairTop.visible = !isElGato;
   head.add(hairTop);
 
   // Character signature headgear / visor
   const headband = new THREE.Mesh(new THREE.BoxGeometry(0.295, 0.07, 0.295), accentMat);
   headband.position.set(0, 0.23, 0.005);
+  headband.visible = !isElGato;
   head.add(headband);
 
   if (characterId === 'alok') {
@@ -1729,6 +1865,79 @@ export function createCharacterModel(
     const bandArc = new THREE.Mesh(new THREE.TorusGeometry(0.165, 0.018, 6, 16, Math.PI), accentMat);
     bandArc.position.set(0, 0.18, 0);
     head.add(bandArc);
+  } else if (characterId === 'elgato' && elGatoSpec) {
+    // EXACT elgatoScene.ts hair, sideburns, nose & G733 white headset from screenshot!
+    const egHairMat = new THREE.MeshStandardMaterial({ color: 0x1b1817, roughness: 0.9, metalness: 0.02 });
+    hairMaterials.push({
+      mat: egHairMat,
+      baseColor: egHairMat.color.getHex(),
+      baseEmissive: egHairMat.emissive.getHex(),
+      baseEmissiveIntensity: egHairMat.emissiveIntensity,
+    });
+
+    const nose = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.065, 0.045), skinMat);
+    nose.position.set(0, 0.135, 0.14);
+    head.add(nose);
+
+    const hairCrown = new THREE.Mesh(new THREE.BoxGeometry(0.27, 0.095, 0.27), egHairMat);
+    hairCrown.position.set(0, 0.305, -0.01);
+    head.add(hairCrown);
+    [
+      [-0.08, 0.355, 0.04, 0.11, 0.07],
+      [0.0, 0.365, 0.06, 0.13, 0.08],
+      [0.08, 0.35, 0.03, 0.1, 0.06],
+      [-0.04, 0.34, -0.06, 0.14, 0.07],
+    ].forEach(([hx, hy, hz, hw, hh]) => {
+      const tuft = new THREE.Mesh(new THREE.BoxGeometry(hw, hh, 0.11), egHairMat);
+      tuft.position.set(hx, hy, hz);
+      tuft.rotation.z = (hx - 0.01) * 1.1;
+      head.add(tuft);
+    });
+
+    // Sideburns matching screenshot
+    [-0.125, 0.125].forEach((sx) => {
+      const sb = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.12, 0.08), egHairMat);
+      sb.position.set(sx, 0.21, 0.02);
+      head.add(sb);
+    });
+
+    // Exact Logitech G733-style white headset with dark foam band & soft ice-blue glowing side bar
+    const hsMat = new THREE.MeshStandardMaterial({
+      color: elGatoSpec.headsetColor,
+      roughness: 0.28,
+      metalness: 0.18,
+    });
+    const hsGlowMat = new THREE.MeshStandardMaterial({
+      color: 0xa5f3fc,
+      emissive: elGatoSpec.headsetGlow,
+      emissiveIntensity: 2.0,
+      roughness: 0.15,
+    });
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.165, 0.019, 10, 24, Math.PI), hsMat);
+    band.position.set(0, 0.195, -0.01);
+    head.add(band);
+
+    const foamBand = new THREE.Mesh(
+      new THREE.TorusGeometry(0.145, 0.012, 8, 20, Math.PI),
+      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7 })
+    );
+    foamBand.position.set(0, 0.195, -0.01);
+    head.add(foamBand);
+
+    [-0.155, 0.155].forEach((cx) => {
+      const cup = new THREE.Group();
+      cup.position.set(cx, 0.155, -0.01);
+      const shell = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.16, 0.13), hsMat);
+      const pad = new THREE.Mesh(
+        new THREE.BoxGeometry(0.028, 0.14, 0.11),
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.8 })
+      );
+      pad.position.x = cx > 0 ? -0.036 : 0.036;
+      const glow = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.13, 0.022), hsGlowMat);
+      glow.position.set(cx > 0 ? 0.018 : -0.018, 0, 0.068);
+      cup.add(shell, pad, glow);
+      head.add(cup);
+    });
   } else if (characterId === 'kelly') {
     const ponytail = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.24, 0.09), hairMat);
     ponytail.position.set(0, 0.18, -0.18);
@@ -1924,6 +2133,72 @@ export function createCharacterModel(
     const tailL = buildTail(-0.025, 0.16);
     const tailR = buildTail(0.025, -0.16);
     bandanaTails = [tailL, tailR];
+  } else if (characterId === 'elgato' && elGatoSpec) {
+    // EXACT elgatoScene.ts deadpan eyes + thick slanted eyebrows + Kael's iconic default mini smile!
+    const egBrowMat = new THREE.MeshStandardMaterial({ color: 0x1b1817, roughness: 0.9 });
+    hairMaterials.push({
+      mat: egBrowMat,
+      baseColor: egBrowMat.color.getHex(),
+      baseEmissive: egBrowMat.emissive.getHex(),
+      baseEmissiveIntensity: egBrowMat.emissiveIntensity,
+    });
+    [-0.054, 0.054].forEach((ex) => {
+      const sclera = new THREE.Mesh(
+        new THREE.BoxGeometry(0.048, 0.032, 0.012),
+        new THREE.MeshBasicMaterial({ color: 0xf8fafc })
+      );
+      sclera.position.set(ex, 0.185, 0.131);
+      const pupil = new THREE.Mesh(
+        new THREE.BoxGeometry(0.024, 0.024, 0.015),
+        new THREE.MeshBasicMaterial({ color: 0x18100c })
+      );
+      pupil.position.set(ex, 0.185, 0.133);
+      // Slight upper eyelid matching screenshot's iconic deadpan expression
+      const lid = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.014, 0.018), skinMat);
+      lid.position.set(ex, 0.197, 0.134);
+      const brow = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.015, 0.02), egBrowMat);
+      brow.position.set(ex, 0.222, 0.134);
+      brow.rotation.z = ex < 0 ? 0.12 : -0.12;
+      head.add(sclera, pupil, lid, brow);
+    });
+
+    // Optional stylish shades/visor on El Empresário & Neon Cyber outfits (keeps smile visible!)
+    if (elGatoSpec.id === 'empresario') {
+      const shadeMat = new THREE.MeshStandardMaterial({ color: 0x09090b, metalness: 0.92, roughness: 0.1 });
+      const goldTrim = new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.9, roughness: 0.18 });
+      const glasses = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.05, 0.016), shadeMat);
+      glasses.position.set(0, 0.185, 0.14);
+      const rim = new THREE.Mesh(new THREE.BoxGeometry(0.23, 0.011, 0.02), goldTrim);
+      rim.position.set(0, 0.21, 0.141);
+      head.add(glasses, rim);
+    } else if (elGatoSpec.id === 'cyber') {
+      const visorCyber = new THREE.Mesh(
+        new THREE.BoxGeometry(0.22, 0.048, 0.02),
+        new THREE.MeshStandardMaterial({
+          color: 0x22d3ee,
+          emissive: 0x06b6d4,
+          emissiveIntensity: 0.9,
+          transparent: true,
+          opacity: 0.72,
+        })
+      );
+      visorCyber.position.set(0, 0.185, 0.139);
+      head.add(visorCyber);
+    }
+
+    // Kael's EXACT iconic default mini smile on El Gato, cleanly in front of cranium (z=0.134)
+    const smileMat = new THREE.MeshStandardMaterial({
+      color: 0x5c2b21,
+      roughness: 0.65,
+      metalness: 0.05,
+    });
+    const miniSmile = new THREE.Mesh(
+      new THREE.TorusGeometry(0.032, 0.0065, 6, 14, Math.PI * 0.72),
+      smileMat
+    );
+    miniSmile.position.set(0.006, 0.088, 0.134);
+    miniSmile.rotation.z = Math.PI + Math.PI * 0.14;
+    head.add(miniSmile);
   } else {
     const visorColor =
       characterId === 'krono' || characterId === 'alok'
@@ -1959,6 +2234,34 @@ export function createCharacterModel(
   // Left & Right Arms (with elbow pivot at y = -0.35 for realistic sprint pump & tactical carry)
   const buildArm = (side: -1 | 1) => {
     const armGroup = new THREE.Group();
+    if (isElGato) {
+      // Exact tailored sleeves matching ElGatoSkinRig (clean suit/shirt sleeves + crisp white cuffs + skin hands!)
+      armGroup.position.set(side * 0.29, 0.49, 0);
+      const upper = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.28, 0.12), jacketMat);
+      upper.position.y = -0.12;
+      const elbowGroup = new THREE.Group();
+      elbowGroup.position.set(0, -0.25, 0);
+      const fore = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.24, 0.105), jacketMat);
+      fore.position.y = -0.1;
+      elbowGroup.add(fore);
+      if (elGatoSpec?.id === 'empresario' || elGatoSpec?.id === 'gala') {
+        const cuff = new THREE.Mesh(
+          new THREE.BoxGeometry(0.11, 0.032, 0.11),
+          new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.55 })
+        );
+        cuff.position.y = -0.21;
+        elbowGroup.add(cuff);
+      }
+      const hand = new THREE.Mesh(new THREE.BoxGeometry(0.098, 0.098, 0.082), skinMat);
+      hand.position.y = -0.26;
+      elbowGroup.add(hand);
+      armGroup.add(upper, elbowGroup);
+      armGroup.traverse((c) => {
+        if ((c as THREE.Mesh).isMesh) c.castShadow = true;
+      });
+      torso.add(armGroup);
+      return { armGroup, elbowGroup };
+    }
     armGroup.position.set(side * 0.31, 0.48, 0);
     const shoulder = new THREE.Mesh(createRoundedBoxGeometry(0.154, 0.166, 0.164, 0.036, 5), accentMat);
     shoulder.position.y = -0.04;
@@ -2907,6 +3210,22 @@ function applyCharacterRigPose(
       rig.rightLeg.rotation.set(0.45 + lunge * 0.2, 0, 0.18);
       rig.leftKnee.rotation.set(0.88, 0, 0);
       rig.rightKnee.rotation.set(0.52, 0, 0);
+    } else if (cutsceneSkillId === 'elgato') {
+      // El Gato Fury Awakening ("CLAUDEEEEEEE!!"): arched roar stance, clenched fists bursting outward!
+      const blast = p > 0.4 ? Math.min(1, (p - 0.4) / 0.18) : 0;
+      const shake = Math.sin(time * 48) * 0.045;
+      rig.bodyPivot.position.y = -0.1 + Math.sin(p * Math.PI) * 0.14;
+      rig.bodyPivot.rotation.set(-0.18 - blast * 0.12 + shake, shake, 0);
+      rig.torso.rotation.set(-0.18, 0, 0);
+      rig.head.rotation.set(-0.32, 0, 0);
+      rig.leftArm.rotation.set(-0.38, 0.18, -0.92 - blast * 0.35 + shake);
+      rig.leftElbow.rotation.set(-1.35 + blast * 0.3, 0, 0);
+      rig.rightArm.rotation.set(-0.38, -0.18, 0.92 + blast * 0.35 - shake);
+      rig.rightElbow.rotation.set(-1.35 + blast * 0.3, 0, 0);
+      rig.leftLeg.rotation.set(-0.35, 0, -0.28);
+      rig.rightLeg.rotation.set(0.28, 0, 0.28);
+      rig.leftKnee.rotation.set(0.58, 0, 0);
+      rig.rightKnee.rotation.set(0.45, 0, 0);
     } else {
       // Sasuke Chidori / Kakashi Raikiri: low lightning dash stance, glowing arm tucked low then thrust forward!
       const strike = p > 0.48 ? Math.min(1, (p - 0.48) / 0.18) : 0;

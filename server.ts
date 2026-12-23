@@ -710,7 +710,7 @@ interface OnlineRoom {
   mode: ServerMatchMode;
   teamSize: ServerTeamSize;
   difficulty: 'recruta' | 'veterano' | 'mestre';
-  mapId: 'bermuda2' | 'bermuda' | 'inubia' | 'laguna';
+  mapId: 'bermuda2' | 'bermuda' | 'laguna';
   noBots?: boolean;
   status: 'waiting' | 'playing';
   isPublic: boolean;
@@ -866,24 +866,6 @@ function createPublicRooms() {
     teamSize: 'solo',
     difficulty: 'veterano',
     mapId: 'bermuda',
-    status: 'waiting',
-    isPublic: true,
-    hostUid: null,
-    planeAngle: Math.random() * Math.PI * 2,
-    zoneSeed: Math.floor(Math.random() * 100000),
-    matchStartedAt: 0,
-    players: new Map(),
-    chat: [],
-    ...createEmptyRoomMatchState(),
-  });
-  rooms.set('br-inubia-1', {
-    id: 'br-inubia-1',
-    code: 'INB001',
-    name: 'Inúbia Paulista 3D #1',
-    mode: 'classic',
-    teamSize: 'solo',
-    difficulty: 'veterano',
-    mapId: 'inubia',
     status: 'waiting',
     isPublic: true,
     hostUid: null,
@@ -1762,9 +1744,7 @@ async function startServer() {
     const mode = parseMatchMode(req.body?.mode);
     const teamSize = parseTeamSize(req.body?.teamSize);
     const mapId =
-      req.body?.mapId === 'inubia'
-        ? 'inubia'
-        : req.body?.mapId === 'bermuda'
+      req.body?.mapId === 'bermuda'
         ? 'bermuda'
         : req.body?.mapId === 'laguna'
         ? 'laguna'
@@ -1869,7 +1849,6 @@ async function startServer() {
           currentRoom.isPublic &&
           (currentRoom.id === 'br-bermuda2-1' ||
             currentRoom.id === 'br-bermuda-1' ||
-            currentRoom.id === 'br-inubia-1' ||
             currentRoom.id === 'br-laguna-1' ||
             currentRoom.id === 'br-blitz-1' ||
             currentRoom.id === 'br-glad-1' ||
@@ -2127,7 +2106,6 @@ async function startServer() {
         if (
           msg.mapId === 'bermuda2' ||
           msg.mapId === 'bermuda' ||
-          msg.mapId === 'inubia' ||
           msg.mapId === 'laguna'
         ) {
           currentRoom.mapId = msg.mapId;
@@ -3019,6 +2997,11 @@ async function startServer() {
     if (filePath.endsWith('.usdz')) {
       res.setHeader('Content-Type', 'model/vnd.usdz+zip');
       res.setHeader('Cache-Control', 'public, max-age=86400');
+    } else if (filePath.endsWith('.webmanifest')) {
+      res.setHeader('Content-Type', 'application/manifest+json');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+    } else if (filePath.endsWith('sw.js')) {
+      res.setHeader('Cache-Control', 'no-cache');
     } else if (filePath.endsWith('index.html')) {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     }

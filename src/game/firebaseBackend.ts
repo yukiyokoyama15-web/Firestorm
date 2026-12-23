@@ -659,16 +659,6 @@ const DEFAULT_PUBLIC_ROOMS: Array<{
     maxPlayers: 61,
   },
   {
-    id: 'br-inubia-1',
-    code: 'INB001',
-    name: 'Inúbia Paulista 3D #1',
-    mode: 'classic',
-    teamSize: 'solo',
-    difficulty: 'veterano',
-    mapId: 'inubia',
-    maxPlayers: 61,
-  },
-  {
     id: 'br-blitz-1',
     code: 'BLZ001',
     name: 'Blitz Rápido #1',

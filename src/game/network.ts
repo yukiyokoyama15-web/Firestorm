@@ -771,9 +771,7 @@ class OnlineNetworkClient {
             teamSize: (msg.teamSize as TeamSize) || 'solo',
             difficulty: msg.difficulty as BotDifficulty,
             mapId:
-              msg.mapId === 'inubia'
-                ? 'inubia'
-                : msg.mapId === 'bermuda'
+              msg.mapId === 'bermuda'
                 ? 'bermuda'
                 : msg.mapId === 'laguna'
                 ? 'laguna'

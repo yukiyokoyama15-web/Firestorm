@@ -304,86 +304,24 @@ export function getWeaponSkinTextures(skinId: WeaponSkinId): WeaponSkinTextureSe
   return result;
 }
 
-export function createInubiaSatelliteTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 1024;
-  canvas.height = 1024;
-  const ctx = canvas.getContext('2d')!;
-
-  // 1. Base Terra Roxa (Red Soil Paulista Countryside)
-  ctx.fillStyle = '#8c3b22';
-  ctx.fillRect(0, 0, 1024, 1024);
-
-  // 2. Sugarcane plantations & pastures (Green patchwork fields)
-  ctx.fillStyle = '#2f5233';
-  ctx.fillRect(0, 0, 480, 480);
-  ctx.fillStyle = '#3a6b3f';
-  ctx.fillRect(520, 0, 504, 460);
-  ctx.fillStyle = '#28462b';
-  ctx.fillRect(0, 520, 460, 504);
-  ctx.fillStyle = '#44784a';
-  ctx.fillRect(500, 500, 524, 524);
-
-  // Field furrow lines
-  ctx.strokeStyle = 'rgba(20, 35, 20, 0.35)';
-  ctx.lineWidth = 3;
-  for (let i = 0; i < 1024; i += 32) {
-    ctx.beginPath();
-    ctx.moveTo(i, 0);
-    ctx.lineTo(i, 480);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(520, i);
-    ctx.lineTo(1024, i);
-    ctx.stroke();
-  }
-
-  // 3. Central Urban Grid of Inúbia Paulista (Blocks, Praça da Matriz, Avenida Campos Sales)
-  ctx.fillStyle = '#d4d4d8'; // Streets
-  // Main avenues cross
-  ctx.fillRect(440, 0, 144, 1024);
-  ctx.fillRect(0, 440, 1024, 144);
-
-  // Urban block tiles with terracotta rooftops (#9a3412)
-  const blockSize = 88;
-  const gap = 24;
-  for (let bx = 48; bx < 976; bx += blockSize + gap) {
-    for (let bz = 48; bz < 976; bz += blockSize + gap) {
-      // Avoid center square
-      if (Math.abs(bx - 512) < 140 && Math.abs(bz - 512) < 140) continue;
-
-      ctx.fillStyle = '#9a3412';
-      ctx.fillRect(bx, bz, blockSize, blockSize);
-
-      // Houses inner courtyard / trees
-      ctx.fillStyle = '#3f6212';
-      ctx.fillRect(bx + 12, bz + 12, blockSize - 24, blockSize - 24);
-    }
-  }
-
-  // Praça da Matriz (Center Plaza at ~512, 512)
-  ctx.fillStyle = '#166534';
-  ctx.beginPath();
-  ctx.arc(512, 512, 65, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#fef3c7';
-  ctx.lineWidth = 6;
-  ctx.stroke();
-
-  // Avenida Campos Sales label marker line
-  ctx.strokeStyle = '#eab308';
-  ctx.lineWidth = 8;
-  ctx.beginPath();
-  ctx.moveTo(0, 512);
-  ctx.lineTo(1024, 512);
-  ctx.stroke();
-
-  const tex = new THREE.CanvasTexture(canvas);
-  return configureColorTexture(tex, maxAnisotropy, 1, 1);
-}
-
 export function createGrassTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  return createInubiaSatelliteTexture(maxAnisotropy);
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#3f6e2e';
+  ctx.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 4200; i++) {
+    const x = Math.random() * 512;
+    const y = Math.random() * 512;
+    const r = 1 + Math.random() * 4;
+    ctx.fillStyle = i % 3 === 0 ? '#4d8237' : i % 3 === 1 ? '#345d25' : '#58903d';
+    ctx.globalAlpha = 0.25 + Math.random() * 0.25;
+    ctx.fillRect(x, y, r, r * (1.2 + Math.random() * 0.8));
+  }
+  ctx.globalAlpha = 1;
+  const tex = new THREE.CanvasTexture(canvas);
+  return configureColorTexture(tex, maxAnisotropy, 16, 16);
 }
 
 export function createConcreteTexture(maxAnisotropy: number, baseHex = '#8d8c86'): THREE.CanvasTexture {

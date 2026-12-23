@@ -1,6 +1,8 @@
 import {
   CharacterConfig,
   CharacterId,
+  ElGatoOutfitId,
+  ElGatoOutfitSpec,
   EmoteSpec,
   GladiatorArenaId,
   GlooSkinId,
@@ -202,7 +204,112 @@ export const CHARACTERS: Record<CharacterId, CharacterConfig> = {
     skinTone: 0xe4b898,
     hairColor: 0xe2e8f0,
   },
+  elgato: {
+    id: 'elgato',
+    name: 'El Gato',
+    title: 'El Empresário · Streamer',
+    skillName: 'ULT: CLAUDEEE!',
+    skillDesc: 'Ativa [Q]: Solta a fúria "CLAUDEEEEEE!!" com aura dourada, explosão de 185 dano em área e bolinhas Grok & Claude.',
+    skillType: 'active',
+    skillCooldown: 16,
+    skillDuration: 2.2,
+    portraitUrl: makeAvatarSvg('EG', '#09090b', '#0891b2', '#facc15'),
+    primaryColor: 0x161920,
+    accentColor: 0x38bdf8,
+    skinTone: 0xc89572,
+    hairColor: 0x1b1817,
+  },
 };
+
+export const ELGATO_OUTFITS: ElGatoOutfitSpec[] = [
+  {
+    id: 'classic',
+    name: 'Padrão (28 Gigas)',
+    badge: 'PADRÃO',
+    primaryColor: 0x161920,
+    accentColor: 0xa5f3fc,
+    pantsColor: 0x161920,
+    bootColor: 0xf8fafc,
+    headsetColor: 0xe2e8f0,
+    headsetGlow: 0x38bdf8,
+    previewHex: '#161920',
+    previewAccentHex: '#e2e8f0',
+  },
+  {
+    id: 'empresario',
+    name: 'El Empresário',
+    badge: 'MEME R$10',
+    primaryColor: 0x0b0d12,
+    accentColor: 0xfacc15,
+    pantsColor: 0x0f172a,
+    bootColor: 0x18181b,
+    headsetColor: 0xe2e8f0,
+    headsetGlow: 0x38bdf8,
+    previewHex: '#0b0d12',
+    previewAccentHex: '#facc15',
+  },
+  {
+    id: 'furia_claude',
+    name: 'Fúria Claude',
+    badge: 'LENDÁRIA',
+    primaryColor: 0xc2410c,
+    accentColor: 0xfde047,
+    pantsColor: 0x1c1917,
+    bootColor: 0xea580c,
+    headsetColor: 0x18181b,
+    headsetGlow: 0xf97316,
+    previewHex: '#c2410c',
+    previewAccentHex: '#fde047',
+  },
+  {
+    id: 'cyber',
+    name: 'Neon Cyber',
+    badge: 'ÉPICA',
+    primaryColor: 0x3b0764,
+    accentColor: 0x22d3ee,
+    pantsColor: 0x1e1b4b,
+    bootColor: 0xec4899,
+    headsetColor: 0x0f172a,
+    headsetGlow: 0xe879f9,
+    previewHex: '#3b0764',
+    previewAccentHex: '#e879f9',
+  },
+  {
+    id: 'gala',
+    name: 'Gala Dourado',
+    badge: 'VIP',
+    primaryColor: 0xf8fafc,
+    accentColor: 0xf59e0b,
+    pantsColor: 0xe2e8f0,
+    bootColor: 0xd97706,
+    headsetColor: 0xf8fafc,
+    headsetGlow: 0xfacc15,
+    previewHex: '#f8fafc',
+    previewAccentHex: '#f59e0b',
+  },
+];
+
+const ELGATO_OUTFIT_STORAGE_KEY = 'fsr_elgato_outfit_v2';
+
+export function loadElGatoOutfit(): ElGatoOutfitId {
+  try {
+    const raw = localStorage.getItem(ELGATO_OUTFIT_STORAGE_KEY);
+    if (raw && ELGATO_OUTFITS.some((o) => o.id === raw)) {
+      return raw as ElGatoOutfitId;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'classic';
+}
+
+export function saveElGatoOutfit(outfit: ElGatoOutfitId): void {
+  try {
+    localStorage.setItem(ELGATO_OUTFIT_STORAGE_KEY, outfit);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export const WEAPONS: Record<WeaponId, WeaponSpec> = {
   m4a1: {
@@ -736,17 +843,6 @@ export const POIS: POIInfo[] = [
   { name: 'Rim Nam Village', x: -880, z: -420 },
 ];
 
-export const INUBIA_POIS: POIInfo[] = [
-  { name: 'Praça da Matriz', x: 0, z: 4 },
-  { name: 'Prefeitura Municipal', x: -28, z: -34 },
-  { name: 'Casa de Esquina Minhashita nº 645', x: 38, z: -18 },
-  { name: 'Mercearia São Bento & Bar do Bainga', x: 42, z: -22 },
-  { name: 'Av. Kenji Muramatsu', x: 56, z: -30 },
-  { name: 'Posto e Barracão', x: 52, z: 46 },
-  { name: 'Campo Municipal', x: -68, z: 46 },
-  { name: 'Bairro Residencial', x: -46, z: -68 },
-];
-
 export const BERMUDA2_POIS: POIInfo[] = [
   { name: 'Vila Central (Pochinok)', x: -49, z: 103 },
   { name: 'Usina (Power Plant)', x: -18, z: -225 },
@@ -771,10 +867,9 @@ export const LAGUNA_POIS: POIInfo[] = [
   { name: 'Costa Esmeralda', x: 420, z: 20 },
 ];
 
-export const MAP_LABELS: Record<'bermuda2' | 'bermuda' | 'inubia' | 'laguna', string> = {
+export const MAP_LABELS: Record<'bermuda2' | 'bermuda' | 'laguna', string> = {
   bermuda2: 'Bermuda #2',
   bermuda: 'Ilha Bermudas',
-  inubia: 'Inúbia Paulista 3D',
   laguna: 'Lagoa Paraíso (Pranchas)',
 };
 
@@ -844,49 +939,6 @@ export interface WorldCityPoint {
 }
 
 export const WORLD_CITIES: WorldCityPoint[] = [
-  {
-    id: 'inubia',
-    name: 'Inúbia Paulista',
-    region: 'São Paulo',
-    country: 'Brasil',
-    lat: -21.7695,
-    lng: -50.9620,
-    mapX: 35.8,
-    mapY: 62.1,
-    active: true,
-    description:
-      'Cidade real completa em 3D: Casa de Esquina da Av. Minhashita nº 645, Mercearia São Bento, Bar do Bainga, Praça e Igreja Matriz, Prefeitura (Av. Campos Sales, 213) e comércio local 100% acessível por dentro.',
-    streetViewSpots: [
-      {
-        label: 'Casa de Esquina · Av. Minhashita, 645',
-        address: 'Esquina Comercial · Inúbia Paulista - SP',
-        lat: -21.7691,
-        lng: -50.9602,
-        heading: 90,
-      },
-      {
-        label: 'Mercearia São Bento & Bar do Bainga',
-        address: 'Centro Comercial · Inúbia Paulista',
-        lat: -21.7693,
-        lng: -50.9605,
-        heading: 135,
-      },
-      {
-        label: 'Prefeitura · Av. Campos Sales, 213',
-        address: 'Centro, Inúbia Paulista - SP',
-        lat: -21.7692,
-        lng: -50.9624,
-        heading: 180,
-      },
-      {
-        label: 'Praça e Igreja Matriz',
-        address: 'Av. Indústria e Comércio, Centro',
-        lat: -21.7698,
-        lng: -50.9617,
-        heading: 45,
-      },
-    ],
-  },
   {
     id: 'saopaulo',
     name: 'São Paulo',
