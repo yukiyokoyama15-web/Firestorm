@@ -1,0 +1,91 @@
+name: Build Windows EXE LITE (Compacto)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - scripts/prepare-lite-desktop.cjs
+      - .github/workflows/build-exe-lite.yml
+
+concurrency:
+  group: build-windows-exe-lite-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-exe-lite:
+    runs-on: windows-latest
+    steps:
+      - name: Baixar código do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Instalar ffmpeg (compressão de mídia sem perda de recursos)
+        uses: FedericoCarboni/setup-ffmpeg@v3
+        continue-on-error: true
+
+      - name: Cache de downloads (npm e Electron)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/AppData/Local/npm-cache
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: win-exe-lite-${{ hashFiles('package.json') }}
+          restore-keys: |
+            win-exe-lite-
+            win-exe-
+
+      - name: Instalar dependências do jogo
+        run: npm install --legacy-peer-deps --prefer-offline --no-audit --no-fund
+
+      - name: Instalar Electron e empacotador
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: npm install --legacy-peer-deps --no-save --prefer-offline --no-audit --no-fund electron electron-builder
+
+      - name: Gerar build do jogo (Vite)
+        run: npm run build
+
+      - name: Gerar manifesto de atualização
+        run: node scripts/generate-manifest.cjs
+
+      - name: Preparar versão LITE compactada (todos os recursos preservados)
+        run: node scripts/prepare-lite-desktop.cjs
+
+      - name: Gerar EXE portátil LITE (compressão máxima LZMA)
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          $configPath = (Resolve-Path "desktop-lite-dist/electron-builder.json").Path
+          npx electron-builder --projectDir desktop-lite-dist --config "$configPath" --win portable --x64 --publish never
+
+      - name: Conferir tamanho do EXE LITE gerado
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem -Path "desktop-lite-dist/release/Firestorm-Royale-Lite-*.exe", "release/Firestorm-Royale-Lite-*.exe" -ErrorAction SilentlyContinue)
+          if ($files.Count -eq 0) {
+            Write-Error "Nenhum EXE LITE encontrado."
+            exit 1
+          }
+          foreach ($f in $files) {
+            $mb = [math]::Round($f.Length / 1MB, 1)
+            Write-Host "EXE LITE pronto: $($f.FullName) ($mb MB)"
+          }
+
+      - name: Disponibilizar EXE LITE para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: Firestorm-Royale-Windows-EXE-LITE
+          path: |
+            desktop-lite-dist/release/Firestorm-Royale-Lite-*.exe
+            release/Firestorm-Royale-Lite-*.exe
+          if-no-files-found: error
+          retention-days: 30

@@ -9,4 +9,10 @@ Dentro do `.zip` vão estar:
 - **Portátil** (`Firestorm-Royale-*.exe`): só extrair e dar dois cliques para jogar.
 - **Instalador** (`Firestorm-Royale-*-Setup.exe` / instalador NSIS): cria atalho na área de trabalho.
 
+## Versão LITE compactada (~100–130 MB, mesmos recursos e qualidade)
+
+1. Na mesma aba **Actions**, escolha **Build Windows EXE LITE (Compacto)** na esquerda.
+2. Clique em **Run workflow** e espere ficar verde (✅).
+3. Baixe **Firestorm-Royale-Windows-EXE-LITE** — vem o `Firestorm-Royale-Lite-*.exe` portátil com todas as skins, mapas, modos, áudios e códigos (`elgato`, `trailer`, `2015`, `25112015`), sem arquivos duplicados/sobrando e com compressão máxima LZMA.
+
 > **Dica (Login Google/Firebase no EXE):** Se aparecer aviso de domínio não autorizado ao entrar com Google, abra o Firebase Console → **Authentication** → **Settings** → **Authorized domains** e adicione `127.0.0.1`.
