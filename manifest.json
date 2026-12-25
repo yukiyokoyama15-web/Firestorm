@@ -1,0 +1,425 @@
+{
+  "buildId": "20261225201952-db8d4b1b",
+  "commitSha": "db8d4b1b3edfd1cca7b553b9abfc84347c54ee64",
+  "version": "1.0.0",
+  "createdAt": "2026-12-25T20:19:52.061Z",
+  "updateUrls": [
+    "https://yukiyokoyama15-web.github.io/Firestorm",
+    "https://raw.githubusercontent.com/yukiyokoyama15-web/Firestorm/gh-pages"
+  ],
+  "fileCount": 103,
+  "files": {
+    "AAA/HAIR.png": {
+      "hash": "a0da906a9c80731b",
+      "size": 24987
+    },
+    "AAA/MASK.png": {
+      "hash": "fdd1af70507450bb",
+      "size": 54705
+    },
+    "AAA/PAINT.png": {
+      "hash": "b5ba19d55e48739c",
+      "size": 40969
+    },
+    "AAA/SHIRT.png": {
+      "hash": "56dbdcc756131935",
+      "size": 314005
+    },
+    "AAA/SHOE.png": {
+      "hash": "f3bb4668c149796d",
+      "size": 66602
+    },
+    "AAA/SKIN.png": {
+      "hash": "66f7ac13abea3848",
+      "size": 357741
+    },
+    "apple-touch-icon-120x120.png": {
+      "hash": "2b6cc69f0f986fcf",
+      "size": 30271
+    },
+    "apple-touch-icon-152x152.png": {
+      "hash": "8c070856bef38388",
+      "size": 43020
+    },
+    "apple-touch-icon.png": {
+      "hash": "0c5e0f52fbfb06d3",
+      "size": 56471
+    },
+    "assets/02 - Free Fire Lobby_ Electronic Guitar-Iifzsvpu.mp3": {
+      "hash": "e4b8cfbbeca909e7",
+      "size": 3519966
+    },
+    "assets/08 - Free Fire_ Booyah-Tsz2olWt.mp3": {
+      "hash": "92cadf1e84d8e20f",
+      "size": 1263278
+    },
+    "assets/2-02 - Battle Bus-DWkqowmR.mp3": {
+      "hash": "011391dd4683deeb",
+      "size": 255589
+    },
+    "assets/aistudio/Bad_Apple___-_4K___60fps___Lyrics_bad9fca9.mp4": {
+      "hash": "bad9fca9b98fd443",
+      "size": 37541920
+    },
+    "assets/aistudio/image_084ef6cb.png": {
+      "hash": "084ef6cb04e80b5c",
+      "size": 202755
+    },
+    "assets/aistudio/image_1070591c.png": {
+      "hash": "1070591cdaa1b8dd",
+      "size": 299910
+    },
+    "assets/aistudio/image_12604bc6.png": {
+      "hash": "12604bc681eb0389",
+      "size": 90696
+    },
+    "assets/aistudio/image_19e20316.png": {
+      "hash": "19e2031678f71097",
+      "size": 17951
+    },
+    "assets/aistudio/image_1aa17019.png": {
+      "hash": "1aa1701953005a39",
+      "size": 82513
+    },
+    "assets/aistudio/image_2664ce17.png": {
+      "hash": "2664ce1783875e87",
+      "size": 1020641
+    },
+    "assets/aistudio/image_341ef4e8.png": {
+      "hash": "341ef4e861da4b40",
+      "size": 165147
+    },
+    "assets/aistudio/image_37f72c29.png": {
+      "hash": "37f72c2970d88547",
+      "size": 729161
+    },
+    "assets/aistudio/image_412a2f7c.png": {
+      "hash": "412a2f7cec445ed0",
+      "size": 252013
+    },
+    "assets/aistudio/image_458c3a8f.png": {
+      "hash": "458c3a8fb5c3bb70",
+      "size": 130250
+    },
+    "assets/aistudio/image_67b3f2af.png": {
+      "hash": "67b3f2af9d1a722f",
+      "size": 32008
+    },
+    "assets/aistudio/image_6a609052.png": {
+      "hash": "6a609052b5356bda",
+      "size": 702231
+    },
+    "assets/aistudio/image_6c478de8.png": {
+      "hash": "6c478de8d42f0d92",
+      "size": 50484
+    },
+    "assets/aistudio/image_7c0637ec.png": {
+      "hash": "7c0637ecfae6f029",
+      "size": 27876
+    },
+    "assets/aistudio/image_8089d82e.png": {
+      "hash": "8089d82e655c89f7",
+      "size": 14136
+    },
+    "assets/aistudio/image_8f231530.png": {
+      "hash": "8f2315303537c20d",
+      "size": 82871
+    },
+    "assets/aistudio/image_989c654b.png": {
+      "hash": "989c654b3338c66e",
+      "size": 88396
+    },
+    "assets/aistudio/image_a3d621bc.png": {
+      "hash": "a3d621bc3011cc1e",
+      "size": 100295
+    },
+    "assets/aistudio/image_a7bb0f18.png": {
+      "hash": "a7bb0f1884e87b75",
+      "size": 180515
+    },
+    "assets/aistudio/image_ad9f9cf2.png": {
+      "hash": "ad9f9cf21380e37c",
+      "size": 91720
+    },
+    "assets/aistudio/image_af3ad163.png": {
+      "hash": "af3ad1630e8e7f72",
+      "size": 5496
+    },
+    "assets/aistudio/image_bb38f036.png": {
+      "hash": "bb38f036a4d7477f",
+      "size": 3816
+    },
+    "assets/aistudio/image_bba10a46.png": {
+      "hash": "bba10a460f924f52",
+      "size": 270139
+    },
+    "assets/aistudio/image_c05349b5.png": {
+      "hash": "c05349b5bb49a495",
+      "size": 106496
+    },
+    "assets/aistudio/image_c1dba998.png": {
+      "hash": "c1dba998bca7c2de",
+      "size": 644897
+    },
+    "assets/aistudio/image_c3d7a4ee.png": {
+      "hash": "c3d7a4ee1c6f5159",
+      "size": 335122
+    },
+    "assets/aistudio/image_d7fdc617.png": {
+      "hash": "d7fdc6175ecac477",
+      "size": 326373
+    },
+    "assets/aistudio/image_d8ee6206.png": {
+      "hash": "d8ee6206630b9866",
+      "size": 26825
+    },
+    "assets/aistudio/image_d9e98273.png": {
+      "hash": "d9e982737e57310d",
+      "size": 83270
+    },
+    "assets/aistudio/image_ee7f0033.png": {
+      "hash": "ee7f00330046c24a",
+      "size": 70800
+    },
+    "assets/aistudio/image_f4b2aa7c.png": {
+      "hash": "f4b2aa7cf84a9b71",
+      "size": 102689
+    },
+    "assets/aistudio/image_fe4c2cb1.png": {
+      "hash": "fe4c2cb181eb8af3",
+      "size": 7219
+    },
+    "assets/aistudio/videoplayback_f378d3f6.mp4": {
+      "hash": "f378d3f68a9da77f",
+      "size": 3068063
+    },
+    "assets/audio/elgato_claude_ult.mp3": {
+      "hash": "c289a8fc490d0384",
+      "size": 13303
+    },
+    "assets/audio/lobby_guitar_loop.mp3": {
+      "hash": "7ac3453a0a9b172d",
+      "size": 870862
+    },
+    "assets/awp-shoot-sound-effect-cs_go_NQCbb6C-CgQckc6t.mp3": {
+      "hash": "c30693a45ddc4c6d",
+      "size": 67637
+    },
+    "assets/Bad Apple__ - 4K _ 60fps _ Lyrics _0n3jW9vlH70_-CpdsNJZ4.mp3": {
+      "hash": "f2bea9bec61af329",
+      "size": 3221142
+    },
+    "assets/Captura de tela 2026-12-07 182520-dDoBW9Uq.png": {
+      "hash": "421b1fdb79d9492b",
+      "size": 46575
+    },
+    "assets/Free_Fire_Old_Bermuda_Three_3D_Places-CXcUIvKD.usdz": {
+      "hash": "61b245384f1b4a61",
+      "size": 21602058
+    },
+    "assets/images-BTeuR7kp.png": {
+      "hash": "3daa4673b2c1eb21",
+      "size": 166879
+    },
+    "assets/index-B0D1jKUg.js": {
+      "hash": "a26d3f900565e269",
+      "size": 3045434
+    },
+    "assets/index-DrKRa8Ni.css": {
+      "hash": "b131a805a3684339",
+      "size": 163776
+    },
+    "assets/recarregando-espingarda-FSXQKpGc.mp3": {
+      "hash": "c6bce92d0a799a02",
+      "size": 15875
+    },
+    "assets/Squad_Standby-BLHpRTux.mp3": {
+      "hash": "e363f8172a57e4cb",
+      "size": 3586335
+    },
+    "assets/video/trailer.mp4": {
+      "hash": "e7ae4749b605a2d5",
+      "size": 8426587
+    },
+    "favicon-32x32.png": {
+      "hash": "6166db680afa1c9a",
+      "size": 9329
+    },
+    "index.html": {
+      "hash": "ea1ce7136cfb8787",
+      "size": 2241
+    },
+    "manifest.webmanifest": {
+      "hash": "3ecbdfd0e9e466ce",
+      "size": 885
+    },
+    "models/season1.fbx": {
+      "hash": "4979d777d26d303a",
+      "size": 344732
+    },
+    "pwa-192x192.png": {
+      "hash": "e5d162cd4d62bc56",
+      "size": 62970
+    },
+    "pwa-512x512.png": {
+      "hash": "c2144a449cf5bd9c",
+      "size": 363719
+    },
+    "pwa-maskable-512x512.png": {
+      "hash": "35cd2f6a02ff7784",
+      "size": 220615
+    },
+    "sounds/announcer/dominating.mp3": {
+      "hash": "8fa9052de021522c",
+      "size": 40168
+    },
+    "sounds/announcer/double_kill.mp3": {
+      "hash": "46658c15b0912b61",
+      "size": 36406
+    },
+    "sounds/announcer/first_blood.mp3": {
+      "hash": "1b5902d37705f9d9",
+      "size": 23240
+    },
+    "sounds/announcer/godlike.mp3": {
+      "hash": "64dfeed51075aaf0",
+      "size": 51453
+    },
+    "sounds/announcer/headshot.mp3": {
+      "hash": "693631129db43610",
+      "size": 27629
+    },
+    "sounds/announcer/hexa_kill.mp3": {
+      "hash": "f2d33c520d43e5d7",
+      "size": 40168
+    },
+    "sounds/announcer/killing_spree.mp3": {
+      "hash": "551abd2a5fafc007",
+      "size": 33271
+    },
+    "sounds/announcer/legendary.mp3": {
+      "hash": "3d8c7bd4d070f9a4",
+      "size": 80919
+    },
+    "sounds/announcer/monster_kill.mp3": {
+      "hash": "af349b0c33361643",
+      "size": 27002
+    },
+    "sounds/announcer/penta_kill.mp3": {
+      "hash": "5e4572375f700a0c",
+      "size": 65245
+    },
+    "sounds/announcer/quadra_kill.mp3": {
+      "hash": "e01e264e1fb7dabc",
+      "size": 51453
+    },
+    "sounds/announcer/rampage.mp3": {
+      "hash": "b89c64c02b01568d",
+      "size": 30137
+    },
+    "sounds/announcer/triple_kill.mp3": {
+      "hash": "269380de2cd9a744",
+      "size": 47691
+    },
+    "sounds/announcer/ultra_kill.mp3": {
+      "hash": "5e711abeeaf576fc",
+      "size": 30764
+    },
+    "sounds/announcer/unstoppable.mp3": {
+      "hash": "0679b86ddd53011d",
+      "size": 33898
+    },
+    "sounds/firestorm-natal-sinfonia.mp3": {
+      "hash": "7fd408737d8e0893",
+      "size": 2382538
+    },
+    "src/assets/Free_Fire_Old_Bermuda_Three_3D_Places.usdz": {
+      "hash": "61b245384f1b4a61",
+      "size": 21602058
+    },
+    "src/assets/images/awm_sniper_kill_1796683289949.jpg": {
+      "hash": "d0d7d131358ba14a",
+      "size": 758853
+    },
+    "src/assets/images/char_kael_1796580792138.jpg": {
+      "hash": "bc34f60f004ef017",
+      "size": 767487
+    },
+    "src/assets/images/char_krono_1796580793317.jpg": {
+      "hash": "d5b393166daffe58",
+      "size": 814622
+    },
+    "src/assets/images/char_valk_1796580792776.jpg": {
+      "hash": "09f3b2989eaf0569",
+      "size": 741510
+    },
+    "src/assets/images/firestorm_app_icon_1798041965017.jpg": {
+      "hash": "bbe6f0ed454dc240",
+      "size": 587140
+    },
+    "src/assets/images/gustavo_studio_intro_1796683250111.jpg": {
+      "hash": "33758663624020d3",
+      "size": 867211
+    },
+    "src/assets/images/inubia_paulina_satellite_map_1796594361720.jpg": {
+      "hash": "994dac85d8be1d02",
+      "size": 1190785
+    },
+    "src/assets/images/inubia_paulis_aerial_texture_1796594061978.jpg": {
+      "hash": "df845d621e623ed5",
+      "size": 1292085
+    },
+    "src/assets/images/minhashita_corner_house_inubia_1796594606038.jpg": {
+      "hash": "2c10ee23ec094ba1",
+      "size": 1096400
+    },
+    "src/assets/images/official_trailer_cover_1796682086649.jpg": {
+      "hash": "66e000da94029ec0",
+      "size": 1015689
+    },
+    "src/assets/images/skydiver_falling_fast_1796683262027.jpg": {
+      "hash": "9bf7b834d7b3eec7",
+      "size": 823445
+    },
+    "src/assets/images/tactical_firefight_3d_1796683276098.jpg": {
+      "hash": "6f41f027eb0194d1",
+      "size": 919420
+    },
+    "src/assets/images/training_ground_3d_1796683306829.jpg": {
+      "hash": "37e295608a14038c",
+      "size": 1130537
+    },
+    "sw.js": {
+      "hash": "a0e2256e682af88e",
+      "size": 2738
+    },
+    "textures/rino/HAIR.png": {
+      "hash": "a0da906a9c80731b",
+      "size": 24987
+    },
+    "textures/rino/MASK.png": {
+      "hash": "fdd1af70507450bb",
+      "size": 54705
+    },
+    "textures/rino/PAINT.png": {
+      "hash": "b5ba19d55e48739c",
+      "size": 40969
+    },
+    "textures/rino/SHIRT.png": {
+      "hash": "56dbdcc756131935",
+      "size": 314005
+    },
+    "textures/rino/SHOE.png": {
+      "hash": "f3bb4668c149796d",
+      "size": 66602
+    },
+    "textures/rino/SKIN.png": {
+      "hash": "66f7ac13abea3848",
+      "size": 357741
+    },
+    "trailer.mp4": {
+      "hash": "e7ae4749b605a2d5",
+      "size": 8426587
+    }
+  }
+}
