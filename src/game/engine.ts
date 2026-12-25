@@ -24,9 +24,11 @@ import {
 import {
   animateCharacterRig,
   animateNineTails,
+  attachSantaHatToRig,
   CharacterRig,
   createAirdropModel,
   createBirthdayCakeModel,
+  createC4Model,
   createCharacterModel,
   createGlooWallModel,
   createMotorcycleModel,
@@ -42,11 +44,33 @@ import {
 import { OnlineMatchBridge } from './network';
 import { createSeededRandom } from './rng';
 import {
+  applyChristmasThemeToWorld,
+  ChristmasOrnamentRef,
+  createChristmasTreeProp,
+  createSnowmanProp,
+} from './christmasMapDecorator';
+import {
   createContactShadowTexture,
   createGlooHexTexture,
-  createLobbyFloorTexture,
 } from './textures';
+import {
+  BUILD_COST,
+  BuildMaterial,
+  BuildPieceType,
+  FortniteBuildSystem,
+} from './fortniteBuildSystem';
 import { buildLagunaWorld, lagunaGroundHeightAt } from './lagunaWorld';
+import {
+  buildMetropoleWorld,
+  buildRuinaWorld,
+  buildSandboxWorld,
+  METROPOLE_RADIUS,
+  metropoleGroundHeightAt,
+  RUINA_RADIUS,
+  ruinaGroundHeightAt,
+  SANDBOX_RADIUS,
+  sandboxGroundHeightAt,
+} from './destructionWorld';
 import {
   BotDifficulty,
   CharacterId,
@@ -77,7 +101,15 @@ import {
   WeaponId,
   WeaponSkinId,
 } from './types';
-import { sampleWaterWaveHeight, updateWaterMeshUniforms } from './waterShader';
+import { InteractiveGrassField } from './grassSystem';
+import { PhysicsVfxSystem } from './physicsVfx';
+import { updateAllSkinShaderUniforms } from './skinShaders';
+import {
+  clearWaterRipples,
+  emitWaterRipple,
+  sampleWaterWaveHeight,
+  updateWaterMeshUniforms,
+} from './waterShader';
 import {
   buildGladiadoresWorld,
   buildIslandWorld,
@@ -210,6 +242,14 @@ interface BotActor {
   stepTimer?: number;
   isDowned?: boolean;
   downedHp?: number;
+  deathAnimTimer?: number;
+  deathKind?: 'body' | 'headshot' | 'explosion';
+  blastAnimTimer?: number;
+  blastDuration?: number;
+  blastVx?: number;
+  blastVy?: number;
+  blastVz?: number;
+  blastImpactDone?: boolean;
 }
 
 interface RemotePlayerActor {
@@ -252,6 +292,8 @@ interface RemotePlayerActor {
   cabinY: number;
   cabinZ: number;
   stepTimer?: number;
+  deathAnimTimer?: number;
+  deathKind?: 'body' | 'headshot' | 'explosion';
 }
 
 interface LobbyPartyActor {
@@ -363,6 +405,23 @@ interface ActiveGrenade {
   ownerIsPlayer: boolean;
 }
 
+interface ActiveC4 {
+  mesh: THREE.Group;
+  ledMat: THREE.MeshBasicMaterial;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  stuck: boolean;
+  blinkPhase: number;
+  detonateTimer: number; // -1 when armed waiting for remote detonator, >=0 countdown to boom
+  stuckPartId?: string;
+  stuckTowerPillarId?: string;
+  stuckOnTower?: boolean;
+}
+
 interface ActiveAirdrop {
   id: string;
   x: number;
@@ -458,8 +517,11 @@ export class FirestormEngine {
   private onboardingClouds: Array<{ mesh: THREE.Mesh; baseX: number; baseY: number; speed: number }> = [];
   private onboardingJumpDoneNotified = false;
 
-  // Splash Bermuda skydiving showcase state
+  // Splash showcase state (Christmas Interactive Snow + Classic Bermuda Skydiving)
   private splashGroup = new THREE.Group();
+  private classicSplashGroup = new THREE.Group();
+  private christmasSplashGroup = new THREE.Group();
+  private splashTheme: 'christmas' | 'classic' = 'christmas';
   private splashBuilt = false;
   private splashJumpers: Array<{
     rig: CharacterRig;
@@ -473,6 +535,35 @@ export class FirestormEngine {
   private splashPlane: { group: THREE.Group; propellers: THREE.Object3D[] } | null = null;
   private splashClouds: Array<{ mesh: THREE.Mesh; baseX: number; speedZ: number }> = [];
 
+  // Interactive Christmas Snow Splash state
+  private xmasOrbitYaw = 0.08;
+  private xmasOrbitPitch = 0.08;
+  private xmasDragging = false;
+  private xmasMovedPx = 0;
+  private xmasDownX = 0;
+  private xmasDownY = 0;
+  private xmasLastX = 0;
+  private xmasLastY = 0;
+  private xmasGroundMesh: THREE.Mesh | null = null;
+  private xmasTreeGroup: THREE.Group | null = null;
+  private xmasTreeSparkleTimer = 0;
+  private xmasPartyTimer = 0;
+  private xmasOrnaments: Array<{ mesh: THREE.Mesh; baseHex: number; phase: number }> = [];
+  private xmasGiftMeshes: THREE.Object3D[] = [];
+  private xmasCharacters: Array<{
+    rig: CharacterRig;
+    id: CharacterId;
+    basePos: THREE.Vector3;
+    baseYaw: number;
+    cheerTimer: number;
+    phase: number;
+  }> = [];
+  private xmasSnowParticles: THREE.Points | null = null;
+  private xmasSnowVel: Float32Array | null = null;
+  private xmasBonfireEmbers: Array<{ mesh: THREE.Mesh; baseX: number; baseZ: number; speedY: number; phase: number }> = [];
+  private xmasSnowballs: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; life: number }> = [];
+  private xmasSnowBursts: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; life: number }> = [];
+
   // Lobby showcase state
   private lobbyGroup = new THREE.Group();
   private lobbyActors: LobbyPartyActor[] = [];
@@ -482,6 +573,9 @@ export class FirestormEngine {
   private lobbyLocalUid: string | null = null;
   private lobbyHostUid: string | null = null;
   private lobbyEmbers: Array<{ mesh: THREE.Mesh; baseX: number; baseZ: number; speedY: number; phase: number }> = [];
+  private lobbyXmasOrnaments: ChristmasOrnamentRef[] = [];
+  private lobbySnowParticles: THREE.Points | null = null;
+  private lobbySnowVel: Float32Array | null = null;
   private lobbyCharacterId: CharacterId = 'kael';
   private lobbyWeaponId: WeaponId = 'm4a1';
   private lobbySkinId: WeaponSkinId = 'default';
@@ -511,11 +605,13 @@ export class FirestormEngine {
   private localPlayerName = 'Sobrevivente';
   private glooWalls: ActiveGlooWall[] = [];
   private grenades: ActiveGrenade[] = [];
+  private c4Charges: ActiveC4[] = [];
   private airdrops: ActiveAirdrop[] = [];
   private tracers: TracerFX[] = [];
   private explosions: ExplosionFX[] = [];
   private rainParticles: THREE.Points | null = null;
   private rainPositions: Float32Array | null = null;
+  private matchXmasOrnaments: ChristmasOrnamentRef[] = [];
   private puddlesGroup: THREE.Group | null = null;
   private lootChests: ActiveLootChest[] = [];
   private lastChestRewardBanner: { id: string; title: string; rewards: string[] } | null = null;
@@ -525,6 +621,12 @@ export class FirestormEngine {
   private mapId: MapId = 'bermuda2';
   private matchRng: () => number = Math.random;
   private isStreetView = false;
+  private isRidingCollapse = false;
+  private buildSystem: FortniteBuildSystem | null = null;
+  private buildModeActive = false;
+  private buildPiece: BuildPieceType = 'wall';
+  private buildMaterial: BuildMaterial = 'wood';
+  private buildMats: Record<BuildMaterial, number> = { wood: 400, iron: 250, steel: 150 };
   private gold = 500;
   private phase: MatchPhase = 'plane';
   private difficulty: BotDifficulty = 'veterano';
@@ -574,6 +676,11 @@ export class FirestormEngine {
   private medkits = 1;
   private glooWallsCount = 2;
   private grenadesCount = 1;
+  private c4Count = 4;
+  private tremorIntensity = 0;
+  private tremorTimer = 0;
+  private collapseBanner: string | null = null;
+  private collapseBannerTimer = 0;
   private weapons: [EquippedWeapon | null, EquippedWeapon | null, EquippedWeapon] = [
     null,
     null,
@@ -663,6 +770,9 @@ export class FirestormEngine {
   private maxChances = 2;
   private novoFuturoCount = 0;
   private isVendingOpen = false;
+  private isElevatorMenuOpen = false;
+  private lastNearbyDoorLabel: string | null = null;
+  private lastNearbyElevatorLabel: string | null = null;
 
   // Finisher ("Finalizar") execution & white pulse state
   private finisherTimer = 0;
@@ -694,6 +804,25 @@ export class FirestormEngine {
   private planeSmokeTimer = 0;
   private smokeParticles: Array<{ mesh: THREE.Mesh; vx: number; vy: number; vz: number; life: number; maxLife: number }> = [];
   private waterBubbles: Array<{ mesh: THREE.Mesh; vy: number; life: number; maxLife: number }> = [];
+  private grassField: InteractiveGrassField | null = null;
+  private physicsVfx: PhysicsVfxSystem | null = null;
+  private playerDeathAnimTimer = -1;
+  private playerDeathKind: 'body' | 'headshot' | 'explosion' = 'body';
+  private playerBlastTimer = 0;
+  private playerBlastDuration = 1.25;
+  private playerBlastVx = 0;
+  private playerBlastVy = 0;
+  private playerBlastVz = 0;
+  private playerBlastImpactDone = false;
+  private camShakeAmount = 0;
+  private waterRippleTimer = 0;
+  private tireDustTimer = 0;
+  private playerKnockVx = 0;
+  private playerKnockVz = 0;
+  private prevPlayerPosX = 0;
+  private prevPlayerPosZ = 0;
+  private playerVelX = 0;
+  private playerVelZ = 0;
   private skillCutsceneTimer = 0;
   private skillCutsceneDuration = 0;
   private skillCutsceneChar: CharacterId | null = null;
@@ -837,6 +966,15 @@ export class FirestormEngine {
   }
 
   private onCanvasTouchStart = (e: TouchEvent) => {
+    if (this.mode === 'splash' && this.splashTheme === 'christmas' && e.touches.length > 0) {
+      this.xmasDragging = true;
+      this.xmasMovedPx = 0;
+      this.xmasDownX = e.touches[0].clientX;
+      this.xmasDownY = e.touches[0].clientY;
+      this.xmasLastX = e.touches[0].clientX;
+      this.xmasLastY = e.touches[0].clientY;
+      return;
+    }
     if (this.mode === 'lobby' && e.touches.length > 0) {
       this.lobbyDragging = true;
       this.lobbyLastX = e.touches[0].clientX;
@@ -844,6 +982,18 @@ export class FirestormEngine {
   };
 
   private onCanvasTouchMove = (e: TouchEvent) => {
+    if (this.mode === 'splash' && this.splashTheme === 'christmas' && this.xmasDragging && e.touches.length > 0) {
+      const tx = e.touches[0].clientX;
+      const ty = e.touches[0].clientY;
+      const dx = tx - this.xmasLastX;
+      const dy = ty - this.xmasLastY;
+      this.xmasMovedPx += Math.hypot(dx, dy);
+      this.xmasLastX = tx;
+      this.xmasLastY = ty;
+      this.xmasOrbitYaw = THREE.MathUtils.clamp(this.xmasOrbitYaw - dx * 0.006, -0.88, 0.88);
+      this.xmasOrbitPitch = THREE.MathUtils.clamp(this.xmasOrbitPitch + dy * 0.004, -0.15, 0.42);
+      return;
+    }
     if (this.mode === 'lobby' && this.lobbyDragging && e.touches.length > 0) {
       const dx = e.touches[0].clientX - this.lobbyLastX;
       this.lobbyLastX = e.touches[0].clientX;
@@ -852,6 +1002,14 @@ export class FirestormEngine {
   };
 
   private onCanvasTouchEnd = () => {
+    if (this.mode === 'splash' && this.splashTheme === 'christmas' && this.xmasDragging) {
+      const wasTap = this.xmasMovedPx < 10;
+      this.xmasDragging = false;
+      if (wasTap) {
+        this.handleChristmasCanvasInteract(this.xmasDownX, this.xmasDownY);
+      }
+      return;
+    }
     this.lobbyDragging = false;
   };
 
@@ -1009,6 +1167,7 @@ export class FirestormEngine {
       this.phase !== 'ended' &&
       !this.isDowned &&
       !this.isVendingOpen &&
+      !this.isElevatorMenuOpen &&
       !this.settings.showTouchControls
     ) {
       this.requestPointerLock();
@@ -1016,6 +1175,18 @@ export class FirestormEngine {
   };
 
   private onMouseDown = (e: MouseEvent) => {
+    if (this.mode === 'splash' && this.splashTheme === 'christmas') {
+      if (e.target === this.renderer.domElement && e.button === 0) {
+        this.xmasDragging = true;
+        this.xmasMovedPx = 0;
+        this.xmasDownX = e.clientX;
+        this.xmasDownY = e.clientY;
+        this.xmasLastX = e.clientX;
+        this.xmasLastY = e.clientY;
+      }
+      return;
+    }
+
     if (this.mode === 'lobby') {
       if (e.target === this.renderer.domElement && e.button === 0) {
         this.lobbyDragging = true;
@@ -1025,7 +1196,17 @@ export class FirestormEngine {
     }
 
     if (this.mode === 'match') {
-      if (this.isDowned || this.isVendingOpen) return;
+      if (this.isDowned || this.isVendingOpen || this.isElevatorMenuOpen) return;
+      if (this.phase === 'combat' && this.buildModeActive) {
+        if (e.button === 0) {
+          this.placeActiveBuild();
+          return;
+        }
+        if (e.button === 2) {
+          this.cycleBuildMaterial();
+          return;
+        }
+      }
       if (e.button === 0) this.mouseDownLeft = true;
       if (e.button === 2) {
         this.mouseDownRight = true;
@@ -1040,6 +1221,15 @@ export class FirestormEngine {
 
   private onMouseUp = (e: MouseEvent) => {
     if (e.button === 0) {
+      if (this.mode === 'splash' && this.splashTheme === 'christmas' && this.xmasDragging) {
+        const wasClick = this.xmasMovedPx < 8;
+        this.xmasDragging = false;
+        if (wasClick) {
+          this.handleChristmasCanvasInteract(e.clientX, e.clientY);
+        }
+      } else {
+        this.xmasDragging = false;
+      }
       this.lobbyDragging = false;
       this.mouseDownLeft = false;
     }
@@ -1053,6 +1243,19 @@ export class FirestormEngine {
   };
 
   private onMouseMove = (e: MouseEvent) => {
+    if (this.mode === 'splash' && this.splashTheme === 'christmas') {
+      if (this.xmasDragging) {
+        const dx = e.clientX - this.xmasLastX;
+        const dy = e.clientY - this.xmasLastY;
+        this.xmasMovedPx += Math.hypot(dx, dy);
+        this.xmasLastX = e.clientX;
+        this.xmasLastY = e.clientY;
+        this.xmasOrbitYaw = THREE.MathUtils.clamp(this.xmasOrbitYaw - dx * 0.006, -0.88, 0.88);
+        this.xmasOrbitPitch = THREE.MathUtils.clamp(this.xmasOrbitPitch + dy * 0.004, -0.15, 0.42);
+      }
+      return;
+    }
+
     if (this.mode === 'lobby') {
       if (this.lobbyDragging) {
         const dx = e.clientX - this.lobbyLastX;
@@ -1114,6 +1317,7 @@ export class FirestormEngine {
     if (this.phase === 'skydiving' && e.code === 'Space') {
       if (this.playerY - this.getTerrainHeight(this.playerX, this.playerZ) < 130) {
         this.phase = 'parachute';
+        gameAudio.playParachuteDeploy();
       }
       return;
     }
@@ -1126,12 +1330,31 @@ export class FirestormEngine {
       return;
     }
 
+    if (this.isElevatorMenuOpen) {
+      if (e.code === 'Escape' || e.code === 'KeyF') {
+        this.closeElevatorMenu();
+      }
+      return;
+    }
+
     if (this.isDowned) {
       if (e.code === 'KeyR') this.requestSquadHelp();
       if (e.code === 'KeyH' || e.code === 'KeyF') this.useNovoFuturo();
       return;
     }
 
+    if (e.code === 'KeyG') {
+      this.toggleBuildMode();
+      return;
+    }
+    if (this.buildModeActive) {
+      if (e.code === 'Digit1') { this.setBuildPiece('wall'); return; }
+      if (e.code === 'Digit2') { this.setBuildPiece('floor'); return; }
+      if (e.code === 'Digit3') { this.setBuildPiece('ramp'); return; }
+      if (e.code === 'Digit4') { this.setBuildPiece('roof'); return; }
+      if (e.code === 'KeyM') { this.cycleBuildMaterial(); return; }
+      if (e.code === 'Escape') { this.toggleBuildMode(false); return; }
+    }
     if (e.code === 'Digit1') this.switchWeaponSlot(0);
     if (e.code === 'Digit2') this.switchWeaponSlot(1);
     if (e.code === 'Digit3') this.switchWeaponSlot(2);
@@ -1155,6 +1378,9 @@ export class FirestormEngine {
     if (e.code === 'KeyG') this.deployGlooWall();
     if (e.code === 'Digit4' || e.code === 'KeyH') this.startHealing();
     if (e.code === 'Digit5') this.throwGrenade();
+    if (e.code === 'Digit6' || e.code === 'KeyB') this.throwC4();
+    if (e.code === 'KeyX') this.detonateAllC4();
+    if (e.code === 'KeyY' && this.mapId === 'sandbox') this.resetSandboxBuildings();
     if (e.code === 'KeyQ') this.activateCharacterSkill();
     if (e.code === 'KeyV') this.toggleStreetView();
   };
@@ -1181,7 +1407,90 @@ export class FirestormEngine {
   }
 
   public triggerFire(active: boolean) {
+    if (active && this.buildModeActive && this.phase === 'combat') {
+      this.placeActiveBuild();
+      return;
+    }
     this.mouseDownLeft = active;
+  }
+
+  public toggleBuildMode(force?: boolean) {
+    if (this.phase !== 'combat' || this.activeVehicle) return;
+    this.buildModeActive = force !== undefined ? force : !this.buildModeActive;
+    if (this.buildModeActive) {
+      this.isAiming = false;
+      this.mouseDownLeft = false;
+    }
+    this.publishHud();
+  }
+
+  public setBuildPiece(piece: BuildPieceType) {
+    this.buildPiece = piece;
+    if (!this.buildModeActive && this.phase === 'combat') this.buildModeActive = true;
+    this.publishHud();
+  }
+
+  public setBuildMaterial(material: BuildMaterial) {
+    this.buildMaterial = material;
+    this.publishHud();
+  }
+
+  public cycleBuildMaterial() {
+    const order: BuildMaterial[] = ['wood', 'iron', 'steel'];
+    const idx = order.indexOf(this.buildMaterial);
+    this.buildMaterial = order[(idx + 1) % order.length];
+    gameAudio.playPickup();
+    this.publishHud();
+  }
+
+  private getBuildCallbacks() {
+    return {
+      onTremor: (intensity: number, duration = 0.7) => {
+        this.tremorIntensity = Math.max(this.tremorIntensity, intensity);
+        this.tremorTimer = Math.max(this.tremorTimer, duration);
+      },
+      onPartBreak: (x: number, y: number, z: number) => {
+        const dist = Math.hypot(x - this.playerX, y - this.playerY, z - this.playerZ);
+        if (dist < 75) gameAudio.playPartBreak(dist, this.getSpatialAudioPan(x, z));
+      },
+      onCollapse: (x: number, _y: number, z: number, count: number) => {
+        const dist = Math.hypot(x - this.playerX, z - this.playerZ);
+        gameAudio.playBuildingCollapseRumble(Math.min(1.6, 0.7 + count * 0.1), dist, this.getSpatialAudioPan(x, z));
+        this.collapseBanner = `ESTRUTURA DESMORONOU! (${count} PEÇAS)`;
+        this.collapseBannerTimer = 2.0;
+        this.publishHud();
+      },
+    };
+  }
+
+  public placeActiveBuild() {
+    if (!this.buildSystem || this.phase !== 'combat' || this.activeVehicle) return;
+    const isInf = this.mapId === 'sandbox';
+    if (!isInf && this.buildMats[this.buildMaterial] < BUILD_COST) {
+      gameAudio.playEmptyMag();
+      return;
+    }
+    const placement = this.buildSystem.computePlacement(
+      this.playerX,
+      this.playerY,
+      this.playerZ,
+      this.camYaw,
+      this.camPitch,
+      this.buildPiece
+    );
+    if (!this.buildSystem.canPlaceAt(placement.key)) return;
+    const placed = this.buildSystem.placePiece(
+      this.buildPiece,
+      this.buildMaterial,
+      placement,
+      (x, z, refY) => this.getTerrainHeight(x, z, refY),
+      this.getBuildCallbacks()
+    );
+    if (placed) {
+      if (!isInf) this.buildMats[this.buildMaterial] -= BUILD_COST;
+      gameAudio.playEquip(this.buildMaterial === 'wood' ? 'katana' : 'marreta');
+      this.publishHud();
+    }
   }
 
   public toggleAim() {
@@ -1202,7 +1511,10 @@ export class FirestormEngine {
       } else {
         this.jumpFromPlane();
       }
-    } else if (this.phase === 'skydiving') this.phase = 'parachute';
+    } else if (this.phase === 'skydiving') {
+      this.phase = 'parachute';
+      gameAudio.playParachuteDeploy();
+    }
     else if (this.phase === 'combat' && !this.activeVehicle) {
       const gy = this.getTerrainHeight(this.playerX, this.playerZ, this.playerY);
       if (this.isGrounded || this.playerY <= gy + 0.35) {
@@ -1262,7 +1574,7 @@ export class FirestormEngine {
     this.isReloading = false;
     this.reloadTimer = 0;
     this.equipWeaponMeshOnPlayer();
-    gameAudio.playEquip();
+    gameAudio.playEquip(weaponId);
     this.publishHud();
   }
 
@@ -1427,6 +1739,12 @@ export class FirestormEngine {
       baseY = fastGridOnly ? bermuda2GridHeightAt(x, z) : bermuda2GroundHeightAt(x, z, currentY);
     } else if (this.mapId === 'laguna') {
       baseY = lagunaGroundHeightAt(x, z);
+    } else if (this.mapId === 'metropole') {
+      baseY = metropoleGroundHeightAt(x, z);
+    } else if (this.mapId === 'ruina') {
+      baseY = ruinaGroundHeightAt(x, z);
+    } else if (this.mapId === 'sandbox') {
+      baseY = sandboxGroundHeightAt(x, z);
     } else {
       baseY = groundHeightAt(x, z);
     }
@@ -1512,6 +1830,8 @@ export class FirestormEngine {
   // --- ONBOARDING 3D ACCOUNT CREATION & PLANE JUMP ---
   public enterOnboarding(step: OnboardingStep = 'name') {
     gameAudio.stopBooyah();
+    gameAudio.stopAirborneWind();
+    gameAudio.setChristmasMusic(false);
     this.releasePointerLock();
     this.unlockGameKeys();
     this.mode = 'onboarding';
@@ -1727,9 +2047,157 @@ export class FirestormEngine {
     return this.renderer.domElement;
   }
 
-  // --- BERMUDA SKYDIVING SPLASH SHOWCASE ---
+  // --- SPLASH SHOWCASES (INTERACTIVE CHRISTMAS SNOW + CLASSIC BERMUDA SKYDIVING) ---
+  public setSplashTheme(theme: 'christmas' | 'classic') {
+    this.splashTheme = theme;
+    this.applySplashThemeVisuals();
+  }
+
+  public getSplashTheme(): 'christmas' | 'classic' {
+    return this.splashTheme;
+  }
+
+  private applySplashThemeVisuals() {
+    const isXmas = this.splashTheme === 'christmas';
+    this.christmasSplashGroup.visible = isXmas;
+    this.classicSplashGroup.visible = !isXmas;
+
+    if (this.mode !== 'splash') return;
+    if (isXmas) {
+      this.camera.fov = 56;
+      this.camera.updateProjectionMatrix();
+      this.scene.background = new THREE.Color(0x0b1630);
+      this.scene.fog = new THREE.FogExp2(0x162a4f, 0.018);
+    } else {
+      this.camera.fov = 64;
+      this.camera.updateProjectionMatrix();
+      this.scene.background = new THREE.Color(0x7dd3fc);
+      this.scene.fog = new THREE.FogExp2(0xbae6fd, 0.0038);
+    }
+  }
+
+  public triggerChristmasAction(action: 'snowball' | 'party' | 'tree') {
+    if (this.mode !== 'splash' || this.splashTheme !== 'christmas') return;
+    gameAudio.unlock();
+    if (action === 'tree') {
+      this.xmasTreeSparkleTimer = 4.5;
+      gameAudio.playChristmasChime();
+      this.spawnSnowBurst(new THREE.Vector3(0, 3.8, -1.6), 24, 0xfef08a);
+      return;
+    }
+    if (action === 'party') {
+      this.xmasPartyTimer = 5.0;
+      for (const ch of this.xmasCharacters) {
+        ch.cheerTimer = 4.5;
+      }
+      this.xmasTreeSparkleTimer = 4.5;
+      gameAudio.playChristmasChime();
+      gameAudio.playPlayerVoice('christmas_cheer');
+      this.spawnSnowBurst(new THREE.Vector3(0, 2.2, 0.6), 22, 0xffffff);
+      return;
+    }
+    // Snowball barrage toward a random character or snowman
+    const targetPool = this.xmasCharacters.filter((c) => c.id !== 'kael');
+    const chosen = targetPool[Math.floor(Math.random() * Math.max(1, targetPool.length))];
+    const dest = chosen ? chosen.basePos.clone().add(new THREE.Vector3(0, 1.15, 0)) : new THREE.Vector3(2.8, 1.1, 0.5);
+    this.launchChristmasSnowball(dest);
+  }
+
+  private launchChristmasSnowball(target: THREE.Vector3) {
+    if (!this.splashBuilt) return;
+    const kaelChar = this.xmasCharacters.find((c) => c.id === 'kael') ?? this.xmasCharacters[0];
+    if (kaelChar) {
+      kaelChar.cheerTimer = Math.max(kaelChar.cheerTimer, 1.1);
+    }
+    const start = kaelChar
+      ? kaelChar.basePos.clone().add(new THREE.Vector3(0.28, 1.38, 0.3))
+      : new THREE.Vector3(0, 1.4, 1.0);
+    const ball = new THREE.Mesh(
+      new THREE.SphereGeometry(0.11, 10, 10),
+      new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.9 })
+    );
+    ball.position.copy(start);
+    ball.castShadow = true;
+    this.christmasSplashGroup.add(ball);
+
+    const flightTime = 0.58;
+    const vel = new THREE.Vector3(
+      (target.x - start.x) / flightTime,
+      (target.y - start.y + 0.5 * 14 * flightTime * flightTime) / flightTime,
+      (target.z - start.z) / flightTime
+    );
+    this.xmasSnowballs.push({ mesh: ball, vel, life: flightTime + 0.25 });
+    gameAudio.playSnowballThrow();
+  }
+
+  private spawnSnowBurst(origin: THREE.Vector3, count: number, colorHex = 0xf8fafc) {
+    const geo = new THREE.SphereGeometry(0.055, 6, 6);
+    const mat = new THREE.MeshBasicMaterial({ color: colorHex });
+    for (let i = 0; i < count; i++) {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.copy(origin);
+      this.christmasSplashGroup.add(m);
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 1.4 + Math.random() * 2.8;
+      this.xmasSnowBursts.push({
+        mesh: m,
+        vel: new THREE.Vector3(Math.cos(ang) * spd, 1.8 + Math.random() * 2.8, Math.sin(ang) * spd),
+        life: 0.55 + Math.random() * 0.4,
+      });
+    }
+  }
+
+  private handleChristmasCanvasInteract(clientX: number, clientY: number) {
+    if (this.mode !== 'splash' || this.splashTheme !== 'christmas') return;
+    gameAudio.unlock();
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndcX = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    const ndcY = -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+    _raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+
+    // 1. Check Characters first (cheer / emote / Christmas voice)
+    for (const ch of this.xmasCharacters) {
+      const hits = _raycaster.intersectObject(ch.rig.root, true);
+      if (hits.length > 0) {
+        ch.cheerTimer = 3.2;
+        gameAudio.playChristmasChime();
+        if (ch.id === 'kael') {
+          gameAudio.playPlayerVoice('christmas_cheer');
+        }
+        this.spawnSnowBurst(ch.basePos.clone().add(new THREE.Vector3(0, 1.4, 0)), 14, 0xfef08a);
+        return;
+      }
+    }
+
+    // 2. Check Christmas Tree or Gifts -> sparkle lights + chime
+    if (this.xmasTreeGroup && _raycaster.intersectObject(this.xmasTreeGroup, true).length > 0) {
+      this.triggerChristmasAction('tree');
+      return;
+    }
+    for (const gift of this.xmasGiftMeshes) {
+      if (_raycaster.intersectObject(gift, true).length > 0) {
+        this.triggerChristmasAction('tree');
+        this.spawnSnowBurst(gift.position.clone().add(new THREE.Vector3(0, 0.4, 0)), 12, 0xfbbf24);
+        return;
+      }
+    }
+
+    // 3. Click snow ground or sky -> throw interactive snowball!
+    if (this.xmasGroundMesh) {
+      const groundHits = _raycaster.intersectObject(this.xmasGroundMesh, false);
+      if (groundHits.length > 0) {
+        const pt = groundHits[0].point.clone();
+        pt.y = Math.max(0.15, pt.y + 0.12);
+        this.launchChristmasSnowball(pt);
+        return;
+      }
+    }
+    this.launchChristmasSnowball(new THREE.Vector3(ndcX * 4.5, 1.2 + Math.max(0, ndcY) * 2.5, -1.5));
+  }
+
   public enterSplash() {
     gameAudio.setBattleBusMusic(false, true);
+    gameAudio.stopAirborneWind();
     this.releasePointerLock();
     this.unlockGameKeys();
     this.mode = 'splash';
@@ -1737,38 +2205,46 @@ export class FirestormEngine {
     this.isAiming = false;
     this.mouseDownLeft = false;
     this.mouseDownRight = false;
-    this.camera.fov = 64;
-    this.camera.updateProjectionMatrix();
     this.clearMatchObjects();
     this.matchGroup.visible = false;
     this.lobbyGroup.visible = false;
     this.onboardingGroup.visible = false;
     this.splashGroup.visible = true;
 
-    this.scene.background = new THREE.Color(0x7dd3fc);
-    this.scene.fog = new THREE.FogExp2(0xbae6fd, 0.0038);
-
     if (!this.splashBuilt) {
       this.buildSplashScene();
       this.splashBuilt = true;
     }
+    this.applySplashThemeVisuals();
   }
 
   private buildSplashScene() {
     while (this.splashGroup.children.length > 0) {
       this.splashGroup.remove(this.splashGroup.children[0]);
     }
+    while (this.classicSplashGroup.children.length > 0) {
+      this.classicSplashGroup.remove(this.classicSplashGroup.children[0]);
+    }
+    while (this.christmasSplashGroup.children.length > 0) {
+      this.christmasSplashGroup.remove(this.christmasSplashGroup.children[0]);
+    }
+    this.splashGroup.add(this.classicSplashGroup, this.christmasSplashGroup);
     this.splashJumpers = [];
     this.splashClouds = [];
     this.splashPlane = null;
 
+    this.buildClassicSplashScene();
+    this.buildChristmasSplashScene();
+  }
+
+  private buildClassicSplashScene() {
     // Bright tropical high-altitude sunlight
     const hemi = new THREE.HemisphereLight(0xe0f2fe, 0x365314, 1.05);
     const sun = new THREE.DirectionalLight(0xfff7ed, 2.3);
     sun.position.set(35, 70, 25);
     const rim = new THREE.DirectionalLight(0x38bdf8, 0.9);
     rim.position.set(-25, 20, -40);
-    this.splashGroup.add(hemi, sun, rim);
+    this.classicSplashGroup.add(hemi, sun, rim);
 
     // Distant Sunlit Ocean
     const ocean = new THREE.Mesh(
@@ -1777,7 +2253,7 @@ export class FirestormEngine {
     );
     ocean.rotation.x = -Math.PI / 2;
     ocean.position.set(0, -108, -90);
-    this.splashGroup.add(ocean);
+    this.classicSplashGroup.add(ocean);
 
     // Bermuda Island Aerial Silhouette Below
     const beach = new THREE.Mesh(
@@ -1785,14 +2261,14 @@ export class FirestormEngine {
       new THREE.MeshStandardMaterial({ color: 0xd6c08d, roughness: 0.9 })
     );
     beach.position.set(0, -106.5, -90);
-    this.splashGroup.add(beach);
+    this.classicSplashGroup.add(beach);
 
     const island = new THREE.Mesh(
       new THREE.CylinderGeometry(152, 160, 5, 48),
       new THREE.MeshStandardMaterial({ color: 0x4d7c0f, roughness: 0.88 })
     );
     island.position.set(0, -105.5, -90);
-    this.splashGroup.add(island);
+    this.classicSplashGroup.add(island);
 
     // Winding River across Bermuda
     const riverMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.25, metalness: 0.2 });
@@ -1800,7 +2276,7 @@ export class FirestormEngine {
       const seg = new THREE.Mesh(new THREE.BoxGeometry(16, 0.8, 32), riverMat);
       seg.position.set(-26 + Math.sin(i * 0.55) * 18, -102.7, -90 + i * 24);
       seg.rotation.y = Math.cos(i * 0.55) * 0.35;
-      this.splashGroup.add(seg);
+      this.classicSplashGroup.add(seg);
     }
 
     // Aerial Road Strips & Compound Rooftops (Clock Tower / Pochinok / Factory look)
@@ -1811,7 +2287,7 @@ export class FirestormEngine {
     const roadB = new THREE.Mesh(new THREE.BoxGeometry(200, 0.5, 5.5), roadMat);
     roadB.position.set(5, -102.7, -85);
     roadB.rotation.y = -0.18;
-    this.splashGroup.add(roadA, roadB);
+    this.classicSplashGroup.add(roadA, roadB);
 
     const roofColors = [0xd97706, 0xb91c1c, 0x71717a, 0xe4e4e7];
     for (let i = 0; i < 36; i++) {
@@ -1829,7 +2305,7 @@ export class FirestormEngine {
       );
       bldg.position.set(Math.cos(ang) * dist, -103 + bh / 2, -90 + Math.sin(ang) * dist);
       bldg.rotation.y = ang * 0.5;
-      this.splashGroup.add(bldg);
+      this.classicSplashGroup.add(bldg);
     }
 
     // Drifting High-Altitude Clouds
@@ -1846,7 +2322,7 @@ export class FirestormEngine {
       const by = -48 - (i % 5) * 9;
       const bz = -14 - (i * 11) % 95;
       cloud.position.set(bx, by, bz);
-      this.splashGroup.add(cloud);
+      this.classicSplashGroup.add(cloud);
       this.splashClouds.push({ mesh: cloud, baseX: bx, speedZ: 0.8 + (i % 3) * 0.35 });
     }
 
@@ -1855,7 +2331,7 @@ export class FirestormEngine {
     this.splashPlane.group.position.set(16, 12, -28);
     this.splashPlane.group.rotation.set(0.08, -0.68, -0.14);
     this.splashPlane.group.scale.setScalar(0.55);
-    this.splashGroup.add(this.splashPlane.group);
+    this.classicSplashGroup.add(this.splashPlane.group);
 
     // Hero Left-Foreground Skydiver (inspired by screenshot drop pose)
     const heroRig = createCharacterModel('kael');
@@ -1863,7 +2339,7 @@ export class FirestormEngine {
     heroRig.root.position.set(-2.3, 1.4, 3.8);
     heroRig.root.rotation.set(0.32, 2.35, -0.18);
     heroRig.root.scale.setScalar(1.12);
-    this.splashGroup.add(heroRig.root);
+    this.classicSplashGroup.add(heroRig.root);
     this.splashJumpers.push({
       rig: heroRig,
       baseX: -2.3,
@@ -1898,7 +2374,7 @@ export class FirestormEngine {
       rig.root.position.set(sx, sy, sz);
       rig.root.scale.setScalar(sc);
       rig.root.rotation.y = (idx % 2 === 0 ? 1 : -1) * 0.45;
-      this.splashGroup.add(rig.root);
+      this.classicSplashGroup.add(rig.root);
       this.splashJumpers.push({
         rig,
         baseX: sx,
@@ -1911,9 +2387,332 @@ export class FirestormEngine {
     });
   }
 
-  // --- LOBBY SHOWCASE SETUP ---
+  private buildChristmasSplashScene() {
+    this.xmasCharacters = [];
+    this.xmasOrnaments = [];
+    this.xmasGiftMeshes = [];
+    this.xmasBonfireEmbers = [];
+    this.xmasSnowballs = [];
+    this.xmasSnowBursts = [];
+    this.xmasTreeGroup = null;
+    this.xmasGroundMesh = null;
+    this.xmasSnowParticles = null;
+
+    // Cozy Starlit Winter Lighting + Warm Hearth Glow
+    const hemi = new THREE.HemisphereLight(0x93c5fd, 0xcbd5e1, 1.0);
+    const moon = new THREE.DirectionalLight(0xe0f2fe, 1.4);
+    moon.position.set(-16, 26, 14);
+    moon.castShadow = true;
+    const warmTreeLight = new THREE.PointLight(0xfbbf24, 3.8, 16);
+    warmTreeLight.position.set(0, 3.4, -1.6);
+    const hearthLight = new THREE.PointLight(0xf97316, 3.4, 14);
+    hearthLight.position.set(-2.9, 1.2, 1.4);
+    this.christmasSplashGroup.add(hemi, moon, warmTreeLight, hearthLight);
+
+    // Night Sky Stars
+    const starCount = 240;
+    const starPos = new Float32Array(starCount * 3);
+    for (let i = 0; i < starCount; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const dist = 35 + Math.random() * 55;
+      starPos[i * 3] = Math.cos(ang) * dist;
+      starPos[i * 3 + 1] = 10 + Math.random() * 34;
+      starPos[i * 3 + 2] = Math.sin(ang) * dist - 15;
+    }
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+    const stars = new THREE.Points(
+      starGeo,
+      new THREE.PointsMaterial({ color: 0xe0f2fe, size: 0.28, transparent: true, opacity: 0.85 })
+    );
+    this.christmasSplashGroup.add(stars);
+
+    // Rolling Snowy Clearing Ground
+    const snowGeo = new THREE.CircleGeometry(65, 48, 0, Math.PI * 2);
+    const snowMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.92, metalness: 0.02 });
+    const ground = new THREE.Mesh(snowGeo, snowMat);
+    ground.rotation.x = -Math.PI / 2;
+    ground.receiveShadow = true;
+    this.christmasSplashGroup.add(ground);
+    this.xmasGroundMesh = ground;
+
+    // Gentle Snow Drifts around perimeter
+    for (let i = 0; i < 16; i++) {
+      const ang = (i / 16) * Math.PI * 2;
+      const r = 14 + (i % 3) * 6;
+      const hill = new THREE.Mesh(
+        new THREE.SphereGeometry(4.2 + (i % 3) * 1.6, 14, 10),
+        snowMat
+      );
+      hill.scale.set(1.7, 0.36, 1.3);
+      hill.position.set(Math.cos(ang) * r, -0.35, Math.sin(ang) * r - 2);
+      hill.receiveShadow = true;
+      this.christmasSplashGroup.add(hill);
+    }
+
+    // Ring of Snow-Dusted Pine Trees
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.9 });
+    const pineMat = new THREE.MeshStandardMaterial({ color: 0x14532d, roughness: 0.85 });
+    const snowCapMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.92 });
+    for (let i = 0; i < 20; i++) {
+      const ang = (i / 20) * Math.PI * 2;
+      if (Math.sin(ang) > 0.65 && Math.abs(Math.cos(ang)) < 0.55) continue; // Keep camera view open
+      const dist = 10.5 + (i % 3) * 3.4;
+      const px = Math.cos(ang) * dist;
+      const pz = Math.sin(ang) * dist - 1.5;
+      const pine = new THREE.Group();
+      pine.position.set(px, 0, pz);
+      const scale = 0.82 + (i % 4) * 0.24;
+      pine.scale.setScalar(scale);
+
+      const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.3, 1.2, 8), trunkMat);
+      tr.position.y = 0.6;
+      pine.add(tr);
+      for (let tier = 0; tier < 3; tier++) {
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(1.5 - tier * 0.32, 1.9 - tier * 0.2, 9), pineMat);
+        cone.position.y = 1.65 + tier * 1.1;
+        cone.castShadow = true;
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(1.18 - tier * 0.24, 0.55, 9), snowCapMat);
+        cap.position.y = cone.position.y + 0.68;
+        pine.add(cone, cap);
+      }
+      this.christmasSplashGroup.add(pine);
+    }
+
+    // Cozy Alpine Log Cabin in left-background with warm glowing windows
+    const cabin = new THREE.Group();
+    cabin.position.set(-7.4, 0, -6.4);
+    cabin.rotation.y = 0.52;
+    const cabinWalls = new THREE.Mesh(
+      new THREE.BoxGeometry(3.8, 2.4, 3.0),
+      new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.85 })
+    );
+    cabinWalls.position.y = 1.2;
+    cabinWalls.castShadow = true;
+    const roofL = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.22, 3.45), snowCapMat);
+    roofL.position.set(-0.98, 2.86, 0);
+    roofL.rotation.z = 0.56;
+    const roofR = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.22, 3.45), snowCapMat);
+    roofR.position.set(0.98, 2.86, 0);
+    roofR.rotation.z = -0.56;
+    const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.4, 0.55), new THREE.MeshStandardMaterial({ color: 0x44403c }));
+    chimney.position.set(1.0, 3.4, -0.6);
+    const glowWinMat = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 1.8,
+    });
+    [-0.95, 0.95].forEach((wx) => {
+      const win = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.72, 0.08), glowWinMat);
+      win.position.set(wx, 1.35, 1.52);
+      cabin.add(win);
+    });
+    cabin.add(cabinWalls, roofL, roofR, chimney);
+    this.christmasSplashGroup.add(cabin);
+
+    // Grand Glowing Christmas Tree (clickable!)
+    const tree = new THREE.Group();
+    tree.position.set(0, 0, -1.6);
+    const treeTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.42, 1.1, 10), trunkMat);
+    treeTrunk.position.y = 0.55;
+    tree.add(treeTrunk);
+    const treeGreen = new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.75 });
+    for (let t = 0; t < 4; t++) {
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(2.25 - t * 0.42, 1.9 - t * 0.15, 14), treeGreen);
+      cone.position.y = 1.65 + t * 1.12;
+      cone.castShadow = true;
+      tree.add(cone);
+    }
+    // Glowing Golden Star Topper
+    const starMat = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xfacc15,
+      emissiveIntensity: 2.2,
+      roughness: 0.2,
+    });
+    const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.42, 0), starMat);
+    star.position.y = 6.15;
+    tree.add(star);
+    this.xmasOrnaments.push({ mesh: star, baseHex: 0xfacc15, phase: 0 });
+
+    // Glowing Baubles & String Bulbs Spiraling the Tree
+    const ornamentColors = [0xef4444, 0xfacc15, 0x38bdf8, 0xa855f7, 0x22c55e];
+    for (let b = 0; b < 32; b++) {
+      const frac = b / 32;
+      const h = 1.2 + frac * 4.4;
+      const rad = THREE.MathUtils.lerp(1.98, 0.48, frac);
+      const ang = frac * Math.PI * 10;
+      const hex = ornamentColors[b % ornamentColors.length];
+      const bMat = new THREE.MeshStandardMaterial({
+        color: hex,
+        emissive: hex,
+        emissiveIntensity: 1.1,
+        roughness: 0.25,
+      });
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 10), bMat);
+      bulb.position.set(Math.cos(ang) * rad, h, Math.sin(ang) * rad);
+      tree.add(bulb);
+      this.xmasOrnaments.push({ mesh: bulb, baseHex: hex, phase: b * 0.45 });
+    }
+    this.christmasSplashGroup.add(tree);
+    this.xmasTreeGroup = tree;
+
+    // Wrapped Christmas Gift Boxes under the Tree
+    const giftSpecs: Array<[number, number, number, number, number, number]> = [
+      [-1.15, 0.28, -0.55, 0.62, 0xdc2626, 0xfacc15],
+      [1.2, 0.24, -0.7, 0.54, 0x2563eb, 0xf8fafc],
+      [-0.4, 0.22, -0.15, 0.48, 0x16a34a, 0xfbbf24],
+      [0.65, 0.32, -0.25, 0.68, 0x9333ea, 0xfde047],
+      [-1.55, 0.2, -1.5, 0.45, 0xf59e0b, 0xdc2626],
+      [1.65, 0.22, -1.45, 0.5, 0x0ea5e9, 0xfef08a],
+    ];
+    giftSpecs.forEach(([gx, gy, gz, gs, boxCol, ribCol]) => {
+      const gift = new THREE.Group();
+      gift.position.set(gx, gy, gz);
+      gift.rotation.y = gx * 0.7;
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(gs, gs * 0.85, gs),
+        new THREE.MeshStandardMaterial({ color: boxCol, roughness: 0.55 })
+      );
+      box.castShadow = true;
+      const ribA = new THREE.Mesh(
+        new THREE.BoxGeometry(gs + 0.03, gs * 0.88, gs * 0.2),
+        new THREE.MeshStandardMaterial({ color: ribCol, roughness: 0.35 })
+      );
+      const ribB = new THREE.Mesh(
+        new THREE.BoxGeometry(gs * 0.2, gs * 0.88, gs + 0.03),
+        new THREE.MeshStandardMaterial({ color: ribCol, roughness: 0.35 })
+      );
+      gift.add(box, ribA, ribB);
+      this.christmasSplashGroup.add(gift);
+      this.xmasGiftMeshes.push(gift);
+    });
+
+    // Cheerful Snowman on the Right Side
+    const snowman = new THREE.Group();
+    snowman.position.set(3.45, 0, -0.35);
+    snowman.rotation.y = -0.48;
+    const sBot = new THREE.Mesh(new THREE.SphereGeometry(0.55, 14, 12), snowMat);
+    sBot.position.y = 0.5;
+    const sMid = new THREE.Mesh(new THREE.SphereGeometry(0.4, 14, 12), snowMat);
+    sMid.position.y = 1.25;
+    const sHead = new THREE.Mesh(new THREE.SphereGeometry(0.28, 14, 12), snowMat);
+    sHead.position.y = 1.82;
+    const nose = new THREE.Mesh(
+      new THREE.ConeGeometry(0.05, 0.24, 8),
+      new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.7 })
+    );
+    nose.rotation.x = Math.PI / 2;
+    nose.position.set(0, 1.82, 0.34);
+    const scarf = new THREE.Mesh(
+      new THREE.TorusGeometry(0.28, 0.055, 8, 16),
+      new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.7 })
+    );
+    scarf.rotation.x = Math.PI / 2;
+    scarf.position.y = 1.56;
+    const topHatBrim = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.32, 0.32, 0.04, 14),
+      new THREE.MeshStandardMaterial({ color: 0x18181b })
+    );
+    topHatBrim.position.y = 2.06;
+    const topHatTop = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.2, 0.22, 0.32, 14),
+      new THREE.MeshStandardMaterial({ color: 0x18181b })
+    );
+    topHatTop.position.y = 2.22;
+    snowman.add(sBot, sMid, sHead, nose, scarf, topHatBrim, topHatTop);
+    this.christmasSplashGroup.add(snowman);
+
+    // Crackling Campfire on the Left Snow Clearing
+    const campfire = new THREE.Group();
+    campfire.position.set(-2.9, 0, 1.4);
+    const logMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.92 });
+    for (let li = 0; li < 4; li++) {
+      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.1, 0.85, 8), logMat);
+      log.rotation.z = Math.PI / 2 - 0.16;
+      log.rotation.y = (li / 4) * Math.PI;
+      log.position.y = 0.14;
+      campfire.add(log);
+    }
+    const fireCore = new THREE.Mesh(
+      new THREE.ConeGeometry(0.34, 0.78, 8),
+      new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.88 })
+    );
+    fireCore.position.y = 0.45;
+    campfire.add(fireCore);
+    for (let ei = 0; ei < 14; ei++) {
+      const ember = new THREE.Mesh(
+        new THREE.BoxGeometry(0.05, 0.05, 0.05),
+        new THREE.MeshBasicMaterial({ color: ei % 2 === 0 ? 0xfef08a : 0xf97316 })
+      );
+      const ex = -2.9 + (Math.random() - 0.5) * 0.45;
+      const ez = 1.4 + (Math.random() - 0.5) * 0.45;
+      ember.position.set(ex, 0.35 + Math.random() * 1.4, ez);
+      this.christmasSplashGroup.add(ember);
+      this.xmasBonfireEmbers.push({
+        mesh: ember,
+        baseX: ex,
+        baseZ: ez,
+        speedY: 0.8 + Math.random() * 1.1,
+        phase: ei * 0.7,
+      });
+    }
+    this.christmasSplashGroup.add(campfire);
+
+    // Kael + Squad Celebrating in the Snow (all wearing festive 3D Santa hats!)
+    const lineup: Array<{ id: CharacterId; x: number; z: number; yaw: number; scale: number; phase: number }> = [
+      { id: 'kael', x: -0.25, z: 1.55, yaw: 0.12, scale: 1.08, phase: 0 },
+      { id: 'kelly', x: 1.45, z: 0.85, yaw: -0.34, scale: 1.0, phase: 1.2 },
+      { id: 'hayato', x: -1.75, z: 0.35, yaw: 0.46, scale: 1.0, phase: 2.3 },
+      { id: 'kakashi', x: 2.45, z: -0.75, yaw: -0.62, scale: 0.98, phase: 3.1 },
+      { id: 'elgato', x: -1.1, z: 2.15, yaw: 0.32, scale: 0.96, phase: 4.0 },
+    ];
+    lineup.forEach((entry) => {
+      const rig = createCharacterModel(entry.id);
+      if (entry.id === 'kael') {
+        updateGearVisuals(rig, 1, 0, 1);
+      }
+      attachSantaHatToRig(rig);
+      rig.root.position.set(entry.x, 0, entry.z);
+      rig.root.rotation.y = entry.yaw;
+      rig.root.scale.setScalar(entry.scale);
+      this.christmasSplashGroup.add(rig.root);
+      this.xmasCharacters.push({
+        rig,
+        id: entry.id,
+        basePos: new THREE.Vector3(entry.x, 0, entry.z),
+        baseYaw: entry.yaw,
+        cheerTimer: 0,
+        phase: entry.phase,
+      });
+    });
+
+    // Continuous Falling Snow Particles
+    const flakeCount = 700;
+    const flakePos = new Float32Array(flakeCount * 3);
+    const flakeVel = new Float32Array(flakeCount * 2);
+    for (let i = 0; i < flakeCount; i++) {
+      flakePos[i * 3] = (Math.random() - 0.5) * 30;
+      flakePos[i * 3 + 1] = Math.random() * 16;
+      flakePos[i * 3 + 2] = (Math.random() - 0.5) * 26 - 2;
+      flakeVel[i * 2] = 1.6 + Math.random() * 2.1; // fall speed
+      flakeVel[i * 2 + 1] = (Math.random() - 0.5) * 1.4; // drift phase
+    }
+    const snowPGeo = new THREE.BufferGeometry();
+    snowPGeo.setAttribute('position', new THREE.BufferAttribute(flakePos, 3));
+    const snowPts = new THREE.Points(
+      snowPGeo,
+      new THREE.PointsMaterial({ color: 0xffffff, size: 0.14, transparent: true, opacity: 0.9 })
+    );
+    this.christmasSplashGroup.add(snowPts);
+    this.xmasSnowParticles = snowPts;
+    this.xmasSnowVel = flakeVel;
+  }
+
+  // --- LOBBY SHOWCASE SETUP (CHRISTMAS WINTER EDITION) ---
   public enterLobby() {
     gameAudio.stopBooyah();
+    gameAudio.stopAirborneWind();
     gameAudio.setBattleBusMusic(false, true);
     this.releasePointerLock();
     this.unlockGameKeys();
@@ -1930,8 +2729,8 @@ export class FirestormEngine {
     this.matchGroup.visible = false;
     this.lobbyGroup.visible = true;
 
-    this.scene.background = new THREE.Color(0x0f172a);
-    this.scene.fog = new THREE.FogExp2(0x0f172a, 0.032);
+    this.scene.background = new THREE.Color(0x0b162d);
+    this.scene.fog = new THREE.FogExp2(0x0b162d, 0.025);
 
     this.buildLobbyScene();
   }
@@ -1963,6 +2762,7 @@ export class FirestormEngine {
     this.lobbyCharacterId = characterId;
     this.lobbyWeaponId = weaponId;
     this.lobbySkinId = skinId;
+    gameAudio.setPlayerPersona(characterId);
     if (this.mode === 'lobby') {
       this.rebuildLobbyAvatar();
     }
@@ -2023,54 +2823,109 @@ export class FirestormEngine {
       this.lobbyGroup.remove(this.lobbyGroup.children[0]);
     }
     this.lobbyEmbers = [];
+    this.lobbyXmasOrnaments = [];
+    this.lobbySnowParticles = null;
+    this.lobbySnowVel = null;
 
-    // Dramatic 3-point Cyber-Arena Squad Lighting
-    const hemi = new THREE.HemisphereLight(0x93c5fd, 0x0f172a, 0.9);
-    const keyLight = new THREE.DirectionalLight(0xfff1d6, 2.35);
+    // Cozy Starlit Christmas Lobby Lighting + Warm Hearth & Tree Glow
+    const hemi = new THREE.HemisphereLight(0xbae6fd, 0xcbd5e1, 1.12);
+    const keyLight = new THREE.DirectionalLight(0xfff1d6, 2.1);
     keyLight.position.set(4.5, 8.5, 6);
     keyLight.castShadow = !this.isSoftwareGl && !this.settings.showTouchControls;
     keyLight.shadow.mapSize.set(1024, 1024);
     keyLight.shadow.bias = -0.0005;
 
-    const rimLight = new THREE.DirectionalLight(0xf59e0b, 1.65);
-    rimLight.position.set(-5, 4.5, -4.5);
+    const treeLight = new THREE.PointLight(0xfbbf24, 4.2, 16);
+    treeLight.position.set(0, 3.6, -4.1);
 
-    const cyanFill = new THREE.DirectionalLight(0x38bdf8, 1.15);
-    cyanFill.position.set(5.5, 3.2, -3.5);
+    const hearthLight = new THREE.PointLight(0xf97316, 3.6, 14);
+    hearthLight.position.set(-4.1, 1.3, -1.5);
 
-    this.lobbyGroup.add(hemi, keyLight, rimLight, cyanFill);
+    const rimLight = new THREE.DirectionalLight(0x7dd3fc, 1.25);
+    rimLight.position.set(-5, 4.5, -5.5);
 
-    // Tactical Arena Floor
-    const floorTex = createLobbyFloorTexture(this.maxAnisotropy);
-    const floor = new THREE.Mesh(
-      new THREE.CircleGeometry(18, 64),
-      new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.55, metalness: 0.35 })
+    this.lobbyGroup.add(hemi, keyLight, treeLight, hearthLight, rimLight);
+
+    // Starry Winter Sky Stars
+    const starCount = 180;
+    const starPos = new Float32Array(starCount * 3);
+    for (let i = 0; i < starCount; i++) {
+      const ang = ((i * 137.5) % 360) * (Math.PI / 180);
+      const dist = 24 + (i % 14) * 2.2;
+      starPos[i * 3] = Math.cos(ang) * dist;
+      starPos[i * 3 + 1] = 6 + (i % 18) * 1.2;
+      starPos[i * 3 + 2] = -Math.abs(Math.sin(ang) * dist) - 4;
+    }
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+    this.lobbyGroup.add(
+      new THREE.Points(
+        starGeo,
+        new THREE.PointsMaterial({ color: 0xe0f2fe, size: 0.22, transparent: true, opacity: 0.85 })
+      )
     );
+
+    // Snowy Clearing Ground & Perimeter Snow Drifts
+    const snowMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.9, metalness: 0.02 });
+    const floor = new THREE.Mesh(new THREE.CircleGeometry(28, 64), snowMat);
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     this.lobbyGroup.add(floor);
 
-    // Outer & inner neon deck rings
+    for (let i = 0; i < 12; i++) {
+      const ang = (i / 12) * Math.PI * 2;
+      const dist = 12.5 + (i % 3) * 2.5;
+      const drift = new THREE.Mesh(new THREE.SphereGeometry(2.6 + (i % 3) * 0.9, 12, 10), snowMat);
+      drift.scale.set(1.6, 0.34, 1.2);
+      drift.position.set(Math.cos(ang) * dist, -0.22, Math.sin(ang) * dist - 1);
+      this.lobbyGroup.add(drift);
+    }
+
+    // Ring of Snow-Dusted Pine Trees in Lobby Background
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.9 });
+    const pineMat = new THREE.MeshStandardMaterial({ color: 0x14532d, roughness: 0.84 });
+    const snowCapMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.92 });
+    for (let i = 0; i < 14; i++) {
+      const ang = (i / 14) * Math.PI * 2;
+      if (Math.sin(ang) > 0.35 && Math.abs(Math.cos(ang)) < 0.72) continue;
+      const dist = 8.8 + (i % 3) * 2.4;
+      const pine = new THREE.Group();
+      pine.position.set(Math.cos(ang) * dist, 0, Math.sin(ang) * dist - 1.5);
+      pine.scale.setScalar(0.8 + (i % 3) * 0.22);
+      const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.26, 1.1, 8), trunkMat);
+      tr.position.y = 0.55;
+      pine.add(tr);
+      for (let tier = 0; tier < 3; tier++) {
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(1.35 - tier * 0.28, 1.75 - tier * 0.16, 9), pineMat);
+        cone.position.y = 1.5 + tier * 1.02;
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(1.06 - tier * 0.22, 0.48, 9), snowCapMat);
+        cap.position.y = cone.position.y + 0.62;
+        pine.add(cone, cap);
+      }
+      this.lobbyGroup.add(pine);
+    }
+
+    // Festive Crimson & Gold Holiday Rings around Squad Stage
     const outerRing = new THREE.Mesh(
-      new THREE.TorusGeometry(6.8, 0.04, 8, 64),
-      new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.38 })
+      new THREE.TorusGeometry(6.8, 0.045, 8, 64),
+      new THREE.MeshBasicMaterial({ color: 0xdc2626, transparent: true, opacity: 0.5 })
     );
     outerRing.rotation.x = Math.PI / 2;
     outerRing.position.y = 0.02;
     this.lobbyGroup.add(outerRing);
 
     const midRing = new THREE.Mesh(
-      new THREE.TorusGeometry(3.85, 0.025, 8, 64),
-      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45 })
+      new THREE.TorusGeometry(3.85, 0.03, 8, 64),
+      new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.55 })
     );
     midRing.rotation.x = Math.PI / 2;
     midRing.position.y = 0.03;
     this.lobbyGroup.add(midRing);
 
-    // Wide Main Squad Stage Platform (fits 1 to 4+ friends together!)
+    // Wide Main Squad Stage Platform (Frosted Holiday Podium)
     const podiumBase = new THREE.Mesh(
       new THREE.CylinderGeometry(3.1, 3.4, 0.28, 48),
-      new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.28, metalness: 0.85 })
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.38, metalness: 0.65 })
     );
     podiumBase.position.y = 0.14;
     podiumBase.receiveShadow = true;
@@ -2078,73 +2933,57 @@ export class FirestormEngine {
 
     const podiumRing = new THREE.Mesh(
       new THREE.TorusGeometry(3.16, 0.045, 10, 64),
-      new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xf59e0b, emissiveIntensity: 1.0 })
+      new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0xdc2626, emissiveIntensity: 0.85 })
     );
     podiumRing.rotation.x = Math.PI / 2;
     podiumRing.position.y = 0.28;
     this.lobbyGroup.add(podiumRing);
 
-    // Holographic Backdrop Cyber-Arch behind Squad
-    const archMat = new THREE.MeshStandardMaterial({
-      color: 0x27272a,
-      roughness: 0.3,
-      metalness: 0.85,
-    });
-    const archRing = new THREE.Mesh(new THREE.TorusGeometry(3.9, 0.09, 10, 56, Math.PI), archMat);
-    archRing.position.set(0, 0.2, -3.9);
-    const archGlow = new THREE.Mesh(
-      new THREE.TorusGeometry(3.75, 0.032, 8, 56, Math.PI),
-      new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.72 })
-    );
-    archGlow.position.set(0, 0.2, -3.86);
-    this.lobbyGroup.add(archRing, archGlow);
+    // Grand Glowing 3D Christmas Tree & Gifts centered behind the Squad Podium!
+    const { group: lobbyTree, ornaments: lobbyOrns } = createChristmasTreeProp(1.12);
+    lobbyTree.position.set(0, 0, -4.35);
+    this.lobbyGroup.add(lobbyTree);
+    this.lobbyXmasOrnaments.push(...lobbyOrns);
 
-    // 4 Flanking Illuminated Neon Pillars
-    const pillarSpots: Array<[number, number, number]> = [
-      [-4.1, -3.3, 0xf59e0b],
-      [4.1, -3.3, 0xf59e0b],
-      [-5.4, -1.3, 0x38bdf8],
-      [5.4, -1.3, 0x38bdf8],
-    ];
-    for (const [px, pz, neonCol] of pillarSpots) {
-      const colMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(0.44, 4.6, 0.44),
-        new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.35, metalness: 0.8 })
-      );
-      colMesh.position.set(px, 2.3, pz);
-      const strip = new THREE.Mesh(
-        new THREE.BoxGeometry(0.1, 4.1, 0.48),
-        new THREE.MeshBasicMaterial({ color: neonCol })
-      );
-      strip.position.set(px, 2.3, pz);
-      this.lobbyGroup.add(colMesh, strip);
+    // Cozy Campfire on the Left & Cheerful Snowman on the Right
+    const campfire = new THREE.Group();
+    campfire.position.set(-4.1, 0, -1.5);
+    const logMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.92 });
+    for (let li = 0; li < 4; li++) {
+      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.8, 8), logMat);
+      log.rotation.z = Math.PI / 2 - 0.16;
+      log.rotation.y = (li / 4) * Math.PI;
+      log.position.y = 0.14;
+      campfire.add(log);
     }
+    const fireCore = new THREE.Mesh(
+      new THREE.ConeGeometry(0.32, 0.72, 8),
+      new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.9 })
+    );
+    fireCore.position.y = 0.42;
+    campfire.add(fireCore);
+    this.lobbyGroup.add(campfire);
 
-    // Tactical Gloo Wall Showcase & Airdrop Supply Crate
+    const lobbySnowman = createSnowmanProp(1.0);
+    lobbySnowman.position.set(4.0, 0, -1.5);
+    lobbySnowman.rotation.y = -0.55;
+    this.lobbyGroup.add(lobbySnowman);
+
+    // Tactical Gloo Wall Showcase & Airdrop Supply Crate flanking rear corners
     const glooShowcase = createGlooWallModel(this.glooTex, this.glooSkinId);
-    glooShowcase.position.set(-4.6, 0, -4.4);
+    glooShowcase.position.set(-5.2, 0, -4.8);
     glooShowcase.rotation.y = 0.52;
     this.lobbyGroup.add(glooShowcase);
 
     const crate = createAirdropModel();
-    crate.position.set(4.5, 0, -4.4);
+    crate.position.set(5.1, 0, -4.8);
     crate.rotation.y = -0.45;
     if (crate.children[2]) crate.children[2].visible = false;
     this.lobbyGroup.add(crate);
 
-    // Tactical Supply Boxes flanking the stage
-    const boxMat = new THREE.MeshStandardMaterial({ color: 0x27272a, roughness: 0.65, metalness: 0.4 });
-    const box1 = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.55, 0.65), boxMat);
-    box1.position.set(-3.1, 0.275, -2.6);
-    box1.rotation.y = 0.4;
-    const box2 = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.48, 0.65), boxMat);
-    box2.position.set(3.2, 0.24, -2.5);
-    box2.rotation.y = -0.35;
-    this.lobbyGroup.add(box1, box2);
-
-    // Floating Amber Arena Embers
+    // Floating Golden Holiday Sparkles
     const emberGeo = new THREE.OctahedronGeometry(0.045, 0);
-    const emberMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.8 });
+    const emberMat = new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.82 });
     for (let i = 0; i < 22; i++) {
       const em = new THREE.Mesh(emberGeo, emberMat);
       const ang = (i / 22) * Math.PI * 2;
@@ -2161,6 +3000,27 @@ export class FirestormEngine {
         phase: i * 0.7,
       });
     }
+
+    // Continuous Falling 3D Snow in Lobby
+    const lFlakes = 420;
+    const lPos = new Float32Array(lFlakes * 3);
+    const lVel = new Float32Array(lFlakes * 2);
+    for (let i = 0; i < lFlakes; i++) {
+      lPos[i * 3] = (Math.random() - 0.5) * 24;
+      lPos[i * 3 + 1] = Math.random() * 14;
+      lPos[i * 3 + 2] = (Math.random() - 0.5) * 20 - 2;
+      lVel[i * 2] = 1.4 + Math.random() * 1.8;
+      lVel[i * 2 + 1] = (Math.random() - 0.5) * 1.4;
+    }
+    const lSnowGeo = new THREE.BufferGeometry();
+    lSnowGeo.setAttribute('position', new THREE.BufferAttribute(lPos, 3));
+    const lSnowPts = new THREE.Points(
+      lSnowGeo,
+      new THREE.PointsMaterial({ color: 0xffffff, size: 0.12, transparent: true, opacity: 0.88 })
+    );
+    this.lobbyGroup.add(lSnowPts);
+    this.lobbySnowParticles = lSnowPts;
+    this.lobbySnowVel = lVel;
 
     this.rebuildLobbyAvatar();
   }
@@ -2262,6 +3122,7 @@ export class FirestormEngine {
       rig.root.rotation.y = slot.rotY;
       rig.root.scale.setScalar(slot.scale);
       updateGearVisuals(rig, 2, 0, 2);
+      attachSantaHatToRig(rig);
 
       const wModel = createWeaponModel(entry.weaponId, entry.skinId);
       rig.weaponMount.add(wModel);
@@ -2354,6 +3215,7 @@ export class FirestormEngine {
     gameAudio.stopBooyah();
     gameAudio.stopAnnouncer();
     gameAudio.unlock();
+    gameAudio.setPlayerPersona(characterId);
     this.lobbyCharacterId = characterId;
     this.lobbySkinId = skinId;
     this.difficulty = difficulty;
@@ -2376,6 +3238,8 @@ export class FirestormEngine {
     this.isTouchSprinting = false;
 
     this.splashGroup.visible = false;
+    gameAudio.setChristmasMusic(false);
+    gameAudio.stopAirborneWind();
     this.onboardingGroup.visible = false;
     this.lobbyGroup.visible = false;
     this.matchGroup.visible = true;
@@ -2441,9 +3305,19 @@ export class FirestormEngine {
         : this.gladiatorArenaId === 'fabrica'
         ? 0x334155
         : 0x1e293b;
-    this.scene.background = new THREE.Color(matchMode === 'gladiadores' ? gladSky : 0x93c5fd);
+    const bgHex =
+      matchMode === 'gladiadores'
+        ? gladSky
+        : this.mapId === 'ruina'
+        ? 0xd97706
+        : this.mapId === 'metropole'
+        ? 0x7dd3fc
+        : this.mapId === 'sandbox'
+        ? 0x60a5fa
+        : 0x93c5fd;
+    this.scene.background = new THREE.Color(bgHex);
     this.scene.fog = new THREE.FogExp2(
-      matchMode === 'gladiadores' ? gladSky : 0x93c5fd,
+      bgHex,
       matchMode === 'gladiadores' || matchMode === 'treinamento'
         ? isUltra
           ? 0.0014
@@ -2478,7 +3352,7 @@ export class FirestormEngine {
     this.sunLight = sun;
     this.matchGroup.add(hemi, sun, sun.target);
 
-    // Build 3D World (Arena Gladiadores, Ilha de Treinamento, or Selected Battle Royale Map)
+    // Build 3D World (Arena Gladiadores, Ilha de Treinamento, or Selected Battle Royale Map) -> Christmas Snow Edition!
     this.world =
       matchMode === 'gladiadores'
         ? buildGladiadoresWorld(this.maxAnisotropy, this.gladiatorArenaId)
@@ -2486,11 +3360,90 @@ export class FirestormEngine {
         ? buildTreinamentoWorld(this.maxAnisotropy)
         : this.mapId === 'laguna'
         ? buildLagunaWorld(this.maxAnisotropy, worldSeed)
+        : this.mapId === 'metropole'
+        ? buildMetropoleWorld(this.maxAnisotropy, worldSeed)
+        : this.mapId === 'ruina'
+        ? buildRuinaWorld(this.maxAnisotropy, worldSeed)
+        : this.mapId === 'sandbox'
+        ? buildSandboxWorld(this.maxAnisotropy, worldSeed)
         : this.mapId === 'bermuda2'
         ? buildBermuda2World(this.maxAnisotropy, worldSeed)
         : buildIslandWorld(this.maxAnisotropy, worldSeed);
+
+    if (this.mapId !== 'metropole' && this.mapId !== 'ruina' && this.mapId !== 'sandbox') {
+      const xmasDecor = applyChristmasThemeToWorld(this.world, {
+        mapId: this.mapId,
+        matchMode,
+        getHeight: (gx, gz) => this.getTerrainHeight(gx, gz, undefined, true),
+        waterLevel: this.getWaterLevel(),
+      });
+      this.matchXmasOrnaments = xmasDecor.ornaments;
+    } else {
+      this.matchXmasOrnaments = [];
+    }
+
     this.matchGroup.add(this.world.group);
-    this.setupBermudaWeather(matchMode !== 'gladiadores' && matchMode !== 'treinamento' && (this.mapId === 'bermuda' || this.mapId === 'bermuda2'));
+    if (!this.world.ramps) this.world.ramps = [];
+    if (!this.world.walkableDecks) this.world.walkableDecks = [];
+    this.buildSystem = new FortniteBuildSystem(this.maxAnisotropy);
+    this.buildSystem.bindWorldArrays(
+      this.world.colliders,
+      this.world.ramps,
+      this.world.walkableDecks,
+      this.world.shootableMeshes
+    );
+    this.matchGroup.add(this.buildSystem.group);
+    this.buildModeActive = false;
+    this.buildMats = { wood: 400, iron: 250, steel: 150 };
+    this.setupBermudaWeather(true);
+
+    // Reset & mount interactive 3D grass field on snowy outdoor maps (frosted snow-tipped meadow!)
+    clearWaterRipples();
+    this.camShakeAmount = 0;
+    this.playerKnockVx = 0;
+    this.playerKnockVz = 0;
+    this.physicsVfx = new PhysicsVfxSystem();
+    this.matchGroup.add(this.physicsVfx.group);
+    this.playerDeathAnimTimer = -1;
+    this.playerDeathKind = 'body';
+    this.playerBlastTimer = 0;
+    this.playerBlastImpactDone = false;
+
+    const hasGrass = matchMode !== 'gladiadores';
+    if (hasGrass) {
+      const q = this.settings.graphicsQuality;
+      const grassCount = q === 'ultra' ? 12000 : q === 'suave' ? 3500 : 7500;
+      const grassRadius = q === 'ultra' ? 44 : q === 'suave' ? 28 : 36;
+      const wLvl = this.getWaterLevel();
+      const minGroundY =
+        matchMode === 'treinamento'
+          ? -0.08
+          : this.mapId === 'bermuda2'
+          ? wLvl + 2.0
+          : wLvl > -500
+          ? wLvl + 0.65
+          : -10;
+      const maxGroundY = 95.0;
+      const exclusions = [
+        ...this.world.colliders,
+        ...(this.world.walkableDecks ?? []),
+      ];
+      this.grassField = new InteractiveGrassField({
+        radius: grassRadius,
+        count: grassCount,
+        waterLevel: wLvl,
+        minGroundY,
+        maxGroundY,
+        exclusions,
+        snowy: true,
+        canPlace:
+          matchMode === 'treinamento'
+            ? (gx, gz) => gx >= -22.5 && gx <= 30.5 && gz >= -37.5 && gz <= -14.5
+            : undefined,
+        getHeight: (gx, gz) => this.getTerrainHeight(gx, gz, undefined, true),
+      });
+      this.matchGroup.add(this.grassField.mesh);
+    }
 
     // Safe Zone Glowing Energy Cylinder
     const zoneH = 380;
@@ -2504,29 +3457,42 @@ export class FirestormEngine {
     });
     this.safeZoneMesh = new THREE.Mesh(zoneGeo, zoneMat);
     this.safeZoneMesh.position.y = zoneH / 2;
-    this.safeZoneMesh.visible = matchMode !== 'gladiadores' && matchMode !== 'treinamento';
+    this.safeZoneMesh.visible =
+      matchMode !== 'gladiadores' && matchMode !== 'treinamento' && this.mapId !== 'sandbox';
     this.matchGroup.add(this.safeZoneMesh);
 
     this.spawnWorldSupplyChests();
 
-    const isInstantGroundMode = matchMode === 'gladiadores' || matchMode === 'treinamento';
+    const isInstantGroundMode =
+      matchMode === 'gladiadores' || matchMode === 'treinamento' || this.mapId === 'sandbox';
 
     // Reset Player Stats
     this.hp = 200;
     this.maxHp = 200;
-    this.ep = 50;
-    this.vestLv = 0;
-    this.vestDur = 0;
-    this.helmetLv = 0;
-    this.helmetDur = 0;
-    this.backpackLv = 0;
-    this.medkits = 1;
-    this.glooWallsCount = 2;
-    this.grenadesCount = 1;
+    this.ep = this.mapId === 'sandbox' ? 200 : 50;
+    this.vestLv = this.mapId === 'sandbox' ? 3 : 0;
+    this.vestDur = this.mapId === 'sandbox' ? 200 : 0;
+    this.helmetLv = this.mapId === 'sandbox' ? 3 : 0;
+    this.helmetDur = this.mapId === 'sandbox' ? 200 : 0;
+    this.backpackLv = this.mapId === 'sandbox' ? 3 : 0;
+    this.medkits = this.mapId === 'sandbox' ? 999 : 1;
+    this.glooWallsCount = this.mapId === 'sandbox' ? 999 : 2;
+    this.grenadesCount =
+      this.mapId === 'sandbox' ? 999 : this.mapId === 'metropole' || this.mapId === 'ruina' ? 3 : 1;
+    this.c4Count =
+      this.mapId === 'sandbox' ? 999 : this.mapId === 'metropole' || this.mapId === 'ruina' ? 8 : 4;
+    this.tremorIntensity = 0;
+    this.tremorTimer = 0;
+    this.collapseBanner = null;
+    this.collapseBannerTimer = 0;
+    const defaultMelee =
+      this.mapId === 'metropole' || this.mapId === 'ruina' || this.mapId === 'sandbox'
+        ? 'marreta'
+        : 'katana';
     this.weapons = [
       { id: 'g18', ammoInMag: WEAPONS.g18.magSize, reserveAmmo: 54 },
       null,
-      { id: 'katana', ammoInMag: 0, reserveAmmo: 0 },
+      { id: defaultMelee, ammoInMag: 0, reserveAmmo: 0 },
     ];
     this.activeSlot = 0;
     this.isReloading = false;
@@ -2567,6 +3533,7 @@ export class FirestormEngine {
     this.maxChances = isInstantGroundMode ? 1 : 2;
     this.novoFuturoCount = 0;
     this.isVendingOpen = false;
+    this.isElevatorMenuOpen = false;
     this.finisherTimer = 0;
     this.finisherDuration = 1.45;
     this.finisherTargetBotId = null;
@@ -2618,6 +3585,12 @@ export class FirestormEngine {
         ? 450
         : this.mapId === 'laguna'
         ? LAGUNA_ISLAND_RADIUS
+        : this.mapId === 'metropole'
+        ? METROPOLE_RADIUS
+        : this.mapId === 'ruina'
+        ? RUINA_RADIUS
+        : this.mapId === 'sandbox'
+        ? SANDBOX_RADIUS
         : this.mapId === 'bermuda2'
         ? BERMUDA2_ISLAND_RADIUS
         : 1550;
@@ -2625,15 +3598,22 @@ export class FirestormEngine {
     this.zoneCurrentZ = 0;
     this.zoneCurrentR = initialZoneR;
     this.zoneStartR = initialZoneR;
-    const maxOffset = this.mapId === 'laguna' ? 140 : 220;
+    const maxOffset =
+      this.mapId === 'laguna' ||
+      this.mapId === 'metropole' ||
+      this.mapId === 'ruina' ||
+      this.mapId === 'sandbox'
+        ? 140
+        : 220;
     this.zoneTargetX = isInstantGroundMode ? 0 : (this.matchRng() - 0.5) * maxOffset;
     this.zoneTargetZ = isInstantGroundMode ? 0 : (this.matchRng() - 0.5) * maxOffset;
     this.zoneTargetR = isInstantGroundMode ? 450 : SAFE_ZONE_PHASES[0].targetRadius;
     this.airdropSpawned1 = isInstantGroundMode;
     this.airdropSpawned2 = isInstantGroundMode;
 
-    // Player 3D Rig
+    // Player 3D Rig (with festive Christmas Santa Hat!)
     this.playerRig = createCharacterModel(characterId);
+    attachSantaHatToRig(this.playerRig);
     this.playerRig.root.rotation.order = 'YXZ';
     this.playerRig.root.visible = true;
     this.matchGroup.add(this.playerRig.root);
@@ -2655,7 +3635,28 @@ export class FirestormEngine {
       this.lastCakeRewardBanner = null;
       this.isGrounded = true;
 
-      if (matchMode === 'treinamento') {
+      if (this.mapId === 'sandbox') {
+        this.playerX = 0;
+        this.playerY = 0;
+        this.playerZ = 22;
+        this.playerVy = 0;
+        this.camYaw = Math.PI;
+        this.playerYaw = Math.PI;
+        this.camPitch = 0.08;
+        this.hasJetpack = true;
+        this.jetpackFuel = 100;
+        this.weapons = [
+          { id: 'groza', ammoInMag: WEAPONS.groza.magSize, reserveAmmo: 999 },
+          { id: 'awm', ammoInMag: WEAPONS.awm.magSize, reserveAmmo: 999 },
+          { id: 'marreta', ammoInMag: 0, reserveAmmo: 0 },
+        ];
+        this.activeSlot = 0;
+        updateGearVisuals(this.playerRig, this.vestLv, this.helmetLv, this.backpackLv);
+        this.equipWeaponMeshOnPlayer();
+        this.collapseBanner = 'SANDBOX: [3] MARRETA · [6] C4 · [X] DETONAR · [Y] RECONSTRUIR';
+        this.collapseBannerTimer = 5.0;
+        this.spawnBots(6);
+      } else if (matchMode === 'treinamento') {
         this.playerX = 0;
         this.playerY = 0;
         this.playerZ = -11;
@@ -2687,7 +3688,15 @@ export class FirestormEngine {
       }
     } else {
       // Plane trajectory (synced across all online room players)
-      const planeDist = activeMapId === 'laguna' ? 880 : activeMapId === 'bermuda2' ? 1050 : 1450;
+      const planeDist =
+        activeMapId === 'laguna' ||
+        activeMapId === 'metropole' ||
+        activeMapId === 'ruina' ||
+        activeMapId === 'sandbox'
+          ? 720
+          : activeMapId === 'bermuda2'
+          ? 1050
+          : 1450;
       const planeAlt = 220;
       const angle = onlineBridge?.planeAngle !== undefined ? onlineBridge.planeAngle : this.matchRng() * Math.PI * 2;
       this.planeStart.set(Math.cos(angle) * -planeDist, planeAlt, Math.sin(angle) * -planeDist);
@@ -2829,14 +3838,21 @@ export class FirestormEngine {
     while (this.matchGroup.children.length > 0) {
       this.matchGroup.remove(this.matchGroup.children[0]);
     }
+    this.world?.destructibleSystem?.dispose();
     this.world = null;
     this.sunLight = null;
     this.rainParticles = null;
     this.rainPositions = null;
+    this.matchXmasOrnaments = [];
     this.puddlesGroup = null;
     this.bots = [];
     this.glooWalls = [];
     this.grenades = [];
+    this.c4Charges = [];
+    this.tremorIntensity = 0;
+    this.tremorTimer = 0;
+    this.collapseBanner = null;
+    this.collapseBannerTimer = 0;
     this.airdrops = [];
     this.lootChests = [];
     this.lastChestRewardBanner = null;
@@ -2845,6 +3861,29 @@ export class FirestormEngine {
     this.explosions = [];
     this.smokeParticles = [];
     this.waterBubbles = [];
+    if (this.grassField) {
+      this.matchGroup.remove(this.grassField.mesh);
+      this.grassField.dispose();
+      this.grassField = null;
+    }
+    if (this.physicsVfx) {
+      this.matchGroup.remove(this.physicsVfx.group);
+      this.physicsVfx.dispose();
+      this.physicsVfx = null;
+    }
+    if (this.buildSystem) {
+      this.matchGroup.remove(this.buildSystem.group);
+      this.buildSystem.dispose();
+      this.buildSystem = null;
+    }
+    this.buildModeActive = false;
+    this.playerDeathAnimTimer = -1;
+    this.playerBlastTimer = 0;
+    this.playerBlastImpactDone = false;
+    clearWaterRipples();
+    this.camShakeAmount = 0;
+    this.playerKnockVx = 0;
+    this.playerKnockVz = 0;
     this.skillVfxMeshes = [];
     this.kuramaRig = null;
     this.playerRig = null;
@@ -2889,6 +3928,7 @@ export class FirestormEngine {
       skinId || this.onlineBridge?.initialPlayers.find((p) => p.uid === uid)?.skinId || 'default';
     const isAlly = this.isRemoteUidAlly(uid);
     const rig = createCharacterModel(validChar);
+    attachSantaHatToRig(rig);
     rig.root.rotation.order = 'YXZ';
     rig.weaponMount.add(createWeaponModel(validWeapon, initialSkin));
     updateGearVisuals(rig, 0, 0, 0);
@@ -2967,7 +4007,15 @@ export class FirestormEngine {
     actor.downed = Boolean(st.downed);
     actor.aiming = st.aiming;
     actor.speed = st.speed;
+    const wasAlive = actor.alive;
     actor.alive = st.alive;
+    if (wasAlive && !st.alive && actor.phase !== 'plane') {
+      actor.deathAnimTimer = 0;
+      actor.deathKind = 'body';
+    } else if (!wasAlive && st.alive) {
+      actor.deathAnimTimer = -1;
+      actor.rig.root.visible = true;
+    }
     if (Number.isFinite(st.hp)) {
       actor.hp = Math.max(0, Math.min(250, st.hp));
     }
@@ -3041,6 +4089,9 @@ export class FirestormEngine {
       );
     }
     this.spawnTracer(_v1.set(data.sx, data.sy, data.sz), _v2.set(data.ex, data.ey, data.ez), 0x38bdf8);
+    if (!actor?.isAlly) {
+      this.maybePlayBulletWhiz(data.sx, data.sy, data.sz, data.ex, data.ey, data.ez);
+    }
   }
 
   private handleBotsSync(syncedBots: SyncedBotState[]) {
@@ -3076,8 +4127,9 @@ export class FirestormEngine {
         bot.alive = false;
         bot.hp = 0;
         this.setBotDownedState(bot, false);
-        bot.rig.root.visible = false;
+        this.startBotDeathAnim(bot, false, false);
       } else if (!bot.alive && sb.al) {
+        this.resetBotAnimState(bot);
         bot.alive = true;
         bot.hp = sb.hp;
         this.setBotDownedState(bot, Boolean(sb.d));
@@ -3133,16 +4185,45 @@ export class FirestormEngine {
       _v2.set(data.ex, data.ey, data.ez),
       bot?.isAlly ? 0x34d399 : 0xfca5a5
     );
+    if (!bot?.isAlly) {
+      this.maybePlayBulletWhiz(data.sx, data.sy, data.sz, data.ex, data.ey, data.ez);
+    }
   }
 
-  private handleBotDamaged(data: { botId: string; hp: number; downed?: boolean }) {
+  private handleBotDamaged(data: {
+    botId: string;
+    hp: number;
+    downed?: boolean;
+    attackerUid?: string;
+    isHeadshot?: boolean;
+    botName?: string;
+    weaponName?: string;
+  }) {
     const bot = this.bots.find((b) => b.id === data.botId);
     if (bot && bot.alive) {
       if (data.downed && !bot.isDowned) {
         this.setBotDownedState(bot, true);
         bot.downedHp = Math.max(1, data.hp);
         bot.hp = 1;
-        gameAudio.playDownedSfx();
+        const dBot = Math.hypot(bot.x - this.playerX, bot.z - this.playerZ);
+        const panBot = this.getSpatialAudioPan(bot.x, bot.z);
+        if (bot.isAlly) {
+          gameAudio.playDownedSfx(this.teamSize !== 'solo', dBot, panBot, bot.rig.characterId);
+        } else {
+          gameAudio.playEnemyDownedSfx(dBot, panBot, bot.rig.characterId);
+        }
+        if (this.onlineBridge && data.attackerUid === this.onlineBridge.myUid) {
+          this.callbacks.onKillBanner?.({
+            id: `down_${Date.now()}_${Math.random()}`,
+            kind: 'down',
+            title: 'DEITOU!',
+            subtitle: data.isHeadshot
+              ? `CAPA! · ${bot.name} · FINALIZE!`
+              : `${bot.name} DE QUATRO · FINALIZE!`,
+            streak: 0,
+            isHeadshot: Boolean(data.isHeadshot),
+          });
+        }
       } else if (bot.isDowned) {
         bot.downedHp = Math.max(0, data.hp);
       } else {
@@ -3168,7 +4249,9 @@ export class FirestormEngine {
     bot.alive = false;
     bot.hp = 0;
     this.setBotDownedState(bot, false);
-    bot.rig.root.visible = false;
+    const isExp =
+      ev.weaponName === 'Explosão' || ev.weaponName === 'Barril' || ev.weaponName === 'Granada';
+    this.startBotDeathAnim(bot, ev.isHeadshot, isExp);
     if (this.matchMode === 'treinamento') {
       bot.respawnTimer = bot.isTrainingDummy ? 1.5 : 2.5;
     }
@@ -3220,6 +4303,7 @@ export class FirestormEngine {
   }) {
     const bot = this.bots.find((b) => b.id === ev.botId);
     if (!bot) return;
+    this.resetBotAnimState(bot);
     bot.alive = true;
     bot.hp = Math.max(1, ev.hp);
     bot.maxHp = Math.max(1, ev.maxHp);
@@ -3365,8 +4449,18 @@ export class FirestormEngine {
   }) {
     const victimActor = this.remotePlayers.get(ev.victimUid);
     if (victimActor) {
+      const wasAlive = victimActor.alive;
       victimActor.alive = false;
-      victimActor.rig.root.visible = false;
+      if (wasAlive) {
+        const killerActor = this.remotePlayers.get(ev.killerUid);
+        const srcX = ev.killerUid === this.onlineBridge?.myUid ? this.playerX : killerActor?.x;
+        const srcZ = ev.killerUid === this.onlineBridge?.myUid ? this.playerZ : killerActor?.z;
+        const isExp =
+          ev.weaponName === 'Explosão' || ev.weaponName === 'Barril' || ev.weaponName === 'Granada';
+        victimActor.deathAnimTimer = 0;
+        victimActor.deathKind = isExp ? 'explosion' : ev.isHeadshot ? 'headshot' : 'body';
+        victimActor.rig.root.visible = true;
+      }
     }
     const amKiller = this.onlineBridge?.myUid === ev.killerUid;
     const amVictim = this.onlineBridge?.myUid === ev.victimUid;
@@ -3447,6 +4541,12 @@ export class FirestormEngine {
         ? 30
         : this.mapId === 'laguna'
         ? LAGUNA_ISLAND_RADIUS - 140
+        : this.mapId === 'metropole'
+        ? METROPOLE_RADIUS - 90
+        : this.mapId === 'ruina'
+        ? RUINA_RADIUS - 80
+        : this.mapId === 'sandbox'
+        ? SANDBOX_RADIUS - 110
         : this.mapId === 'bermuda2'
         ? BERMUDA2_ISLAND_RADIUS - 160
         : ISLAND_RADIUS - 80;
@@ -3511,6 +4611,7 @@ export class FirestormEngine {
       const vestLv = this.matchMode === 'gladiadores' ? 3 : isTrainingDummy ? 1 : rng() > 0.6 ? 2 : 1;
       const helmetLv = this.matchMode === 'gladiadores' ? 3 : isTrainingDummy ? 1 : rng() > 0.65 ? 2 : 1;
       updateGearVisuals(rig, vestLv, helmetLv, 1);
+      attachSantaHatToRig(rig);
 
       const hitboxMesh = new THREE.Mesh(
         new THREE.BoxGeometry(0.85, 1.85, 0.85),
@@ -3755,14 +4856,18 @@ export class FirestormEngine {
   }
 
   public switchWeaponSlot(slot: 0 | 1 | 2) {
-    if (slot === this.activeSlot) return;
+    this.buildModeActive = false;
+    if (slot === this.activeSlot) {
+      this.publishHud();
+      return;
+    }
     if (slot < 2 && !this.weapons[slot]) return;
     this.activeSlot = slot;
     this.isReloading = false;
     this.reloadTimer = 0;
     this.isAiming = false;
     this.equipWeaponMeshOnPlayer();
-    gameAudio.playEquip();
+    gameAudio.playEquip(this.getActiveWeapon().id);
     this.publishHud();
   }
 
@@ -3786,6 +4891,16 @@ export class FirestormEngine {
 
   public requestSquadHelp() {
     if (!this.isDowned || this.phase === 'ended') return;
+    if (this.teamSize === 'solo') {
+      this.squadHelpStatus =
+        this.novoFuturoCount > 0
+          ? 'Sem squad no modo Solo — use NOVO FUTURO para levantar agora!'
+          : this.chancesLeft > 1
+          ? 'Modo Solo sem squad — clique DESISTIR para usar sua 2ª Chance!'
+          : 'Modo Solo sem aliados.';
+      this.publishHud();
+      return;
+    }
     this.squadHelpRequested = true;
     gameAudio.playSquadHelpPing();
     const aliveAllyBots = this.bots.some((b) => b.alive && b.isAlly);
@@ -3797,7 +4912,7 @@ export class FirestormEngine {
     } else if (this.novoFuturoCount > 0) {
       this.squadHelpStatus = 'Sem squad viva — use NOVO FUTURO para levantar agora!';
     } else if (this.chancesLeft > 1) {
-      this.squadHelpStatus = 'Modo Solo sem squad — clique DESISTIR para usar sua 2ª Chance!';
+      this.squadHelpStatus = 'Sem aliados vivos — clique DESISTIR para usar sua 2ª Chance!';
     } else {
       this.squadHelpStatus = 'Sem aliados vivos e sem Novo Futuro restante.';
     }
@@ -3807,7 +4922,7 @@ export class FirestormEngine {
   public useNovoFuturo() {
     if (!this.isDowned || this.novoFuturoCount <= 0) return;
     this.novoFuturoCount -= 1;
-    this.completePlayerRevive(145, 'NOVO FUTURO');
+    this.completePlayerRevive(145, 'NOVO FUTURO', false);
   }
 
   public giveUpDowned() {
@@ -3833,6 +4948,36 @@ export class FirestormEngine {
     if (!this.settings.showTouchControls) {
       this.requestPointerLock();
     }
+    this.publishHud();
+  }
+
+  public openElevatorMenu() {
+    if (this.phase !== 'combat' || this.isDowned || !this.world?.megaTower) return;
+    this.isElevatorMenuOpen = true;
+    this.isAiming = false;
+    this.mouseDownLeft = false;
+    this.mouseDownRight = false;
+    this.releasePointerLock();
+    this.publishHud();
+  }
+
+  public closeElevatorMenu() {
+    if (!this.isElevatorMenuOpen) return;
+    this.isElevatorMenuOpen = false;
+    if (!this.settings.showTouchControls) {
+      this.requestPointerLock();
+    }
+    this.publishHud();
+  }
+
+  public selectElevatorFloor(floorNumber: number) {
+    const mt = this.world?.megaTower;
+    if (!mt) return;
+    mt.goToFloor(floorNumber);
+    gameAudio.playPickup();
+    this.collapseBanner = `ELEVADOR INDO PARA O ${floorNumber}º ANDAR (${(floorNumber - 1) * 4}m)!`;
+    this.collapseBannerTimer = 2.6;
+    this.closeElevatorMenu();
     this.publishHud();
   }
 
@@ -3868,6 +5013,7 @@ export class FirestormEngine {
     } else if (itemId === 'revive_ally') {
       const deadAlly = this.bots.find((b) => !b.alive && b.isAlly);
       if (deadAlly) {
+        this.resetBotAnimState(deadAlly);
         deadAlly.alive = true;
         deadAlly.hp = deadAlly.maxHp;
         deadAlly.x = this.playerX + (Math.random() - 0.5) * 10;
@@ -3965,7 +5111,7 @@ export class FirestormEngine {
     return null;
   }
 
-  private completePlayerRevive(restoredHp: number, sourceLabel: string) {
+  private completePlayerRevive(restoredHp: number, sourceLabel: string, thankAlly = true) {
     this.isDowned = false;
     this.downedHp = this.downedMaxHp;
     this.reviveProgress = 0;
@@ -3973,7 +5119,7 @@ export class FirestormEngine {
     this.squadHelpStatus = null;
     this.hp = Math.min(this.maxHp, restoredHp);
     this.ep = Math.min(this.maxEp, this.ep + 35);
-    gameAudio.playReviveSfx();
+    gameAudio.playReviveSfx(thankAlly);
     this.lastCakeRewardBanner = {
       id: `revive_${Date.now()}`,
       rewards: [`REANIMADO (${sourceLabel})!`, `+${Math.round(this.hp)} HP`],
@@ -4047,8 +5193,9 @@ export class FirestormEngine {
     this.playerVy = -6;
     this.isGrounded = false;
     this.phase = 'parachute';
+    gameAudio.playParachuteDeploy();
 
-    gameAudio.playReviveSfx();
+    gameAudio.playReviveSfx(false);
     this.lastCakeRewardBanner = {
       id: `redeploy_${Date.now()}`,
       rewards: [bannerTitle, `Chances: ${this.chancesLeft}/${this.maxChances}`],
@@ -4150,7 +5297,7 @@ export class FirestormEngine {
     const speedFactor = this.lobbyCharacterId === 'kael' ? 0.75 : 1.0;
     this.reloadTotal = spec.reloadTime * speedFactor;
     this.reloadTimer = this.reloadTotal;
-    gameAudio.playReload();
+    gameAudio.playReload(eq.id);
   }
 
   public startHealing() {
@@ -4162,7 +5309,7 @@ export class FirestormEngine {
 
   public deployGlooWall() {
     if (this.phase !== 'combat' || this.glooWallsCount <= 0 || this.activeVehicle) return;
-    this.glooWallsCount--;
+    if (this.mapId !== 'sandbox') this.glooWallsCount--;
     const dist = 3.5;
     const gx = this.playerX + Math.sin(this.camYaw) * dist;
     const gz = this.playerZ + Math.cos(this.camYaw) * dist;
@@ -4176,7 +5323,7 @@ export class FirestormEngine {
 
   public throwGrenade() {
     if (this.phase !== 'combat' || this.grenadesCount <= 0 || this.activeVehicle) return;
-    this.grenadesCount--;
+    if (this.mapId !== 'sandbox') this.grenadesCount--;
     const mesh = new THREE.Mesh(
       new THREE.SphereGeometry(0.18, 10, 10),
       new THREE.MeshStandardMaterial({ color: 0x3f6212, roughness: 0.4, metalness: 0.5 })
@@ -4212,6 +5359,114 @@ export class FirestormEngine {
       vz: dirZ * speed,
       fuse: 2.2,
     });
+    this.publishHud();
+  }
+
+  public throwC4() {
+    if (this.phase !== 'combat' || this.c4Count <= 0 || this.activeVehicle) return;
+    if (this.mapId !== 'sandbox') this.c4Count--;
+    const { group, ledMat } = createC4Model();
+    const ox = this.playerX;
+    const oy = this.playerY + 1.4;
+    const oz = this.playerZ;
+    const sx = ox + Math.sin(this.camYaw) * 0.38;
+    const sy = oy;
+    const sz = oz + Math.cos(this.camYaw) * 0.38;
+    group.position.set(sx, sy, sz);
+    group.rotation.y = this.camYaw;
+    this.matchGroup.add(group);
+
+    const speed = 13.5;
+    const dirX = Math.sin(this.camYaw) * Math.cos(this.camPitch);
+    const dirY = Math.sin(-this.camPitch) + 0.28;
+    const dirZ = Math.cos(this.camYaw) * Math.cos(this.camPitch);
+
+    // Check immediately if player is standing right against a 100-story tower pillar/wall/floor!
+    const immediateHit = this.world?.megaTower?.findC4SurfaceHit(ox, oy, oz, sx, sy, sz, 0.22);
+    if (immediateHit) {
+      group.position.set(immediateHit.x, immediateHit.y, immediateHit.z);
+      const q = new THREE.Quaternion().setFromUnitVectors(
+        new THREE.Vector3(0, 1, 0),
+        new THREE.Vector3(immediateHit.nx, immediateHit.ny, immediateHit.nz)
+      );
+      group.quaternion.copy(q);
+      this.c4Charges.push({
+        mesh: group,
+        ledMat,
+        x: immediateHit.x,
+        y: immediateHit.y,
+        z: immediateHit.z,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        stuck: true,
+        blinkPhase: 0,
+        detonateTimer: -1,
+        stuckTowerPillarId: immediateHit.pillarId,
+        stuckOnTower: true,
+      });
+      gameAudio.playC4Plant();
+      this.publishHud();
+      return;
+    }
+
+    this.c4Charges.push({
+      mesh: group,
+      ledMat,
+      x: sx,
+      y: sy,
+      z: sz,
+      vx: dirX * speed,
+      vy: dirY * speed,
+      vz: dirZ * speed,
+      stuck: false,
+      blinkPhase: 0,
+      detonateTimer: -1,
+    });
+    gameAudio.playC4Plant();
+    this.publishHud();
+  }
+
+  public detonateAllC4() {
+    if (this.phase !== 'combat') return;
+    const armed = this.c4Charges.filter((c) => c.detonateTimer < 0);
+    if (armed.length === 0) return;
+    gameAudio.playC4DetonateTrigger();
+    armed.forEach((c, idx) => {
+      // Staggered chain-reaction detonation!
+      c.detonateTimer = 0.2 + idx * 0.14;
+    });
+    this.publishHud();
+  }
+
+  public resetSandboxBuildings() {
+    if (this.mapId !== 'sandbox') return;
+    const seed = Math.floor(Math.random() * 100000);
+    if (this.world) {
+      this.world.destructibleSystem?.dispose();
+      this.world.megaTower?.dispose();
+      this.matchGroup.remove(this.world.group);
+    }
+    for (const c of this.c4Charges) this.matchGroup.remove(c.mesh);
+    this.c4Charges = [];
+    this.world = buildSandboxWorld(this.maxAnisotropy, seed);
+    this.matchGroup.add(this.world.group);
+    if (!this.world.ramps) this.world.ramps = [];
+    if (!this.world.walkableDecks) this.world.walkableDecks = [];
+    if (this.buildSystem) {
+      this.buildSystem.clearAll();
+      this.buildSystem.bindWorldArrays(
+        this.world.colliders,
+        this.world.ramps,
+        this.world.walkableDecks,
+        this.world.shootableMeshes
+      );
+    }
+    this.isElevatorMenuOpen = false;
+    this.tremorIntensity = 0;
+    this.tremorTimer = 0;
+    this.collapseBanner = 'PRÉDIOS E TORRE 100 ANDARES RECONSTRUÍDOS!';
+    this.collapseBannerTimer = 2.8;
     this.publishHud();
   }
 
@@ -4467,7 +5722,7 @@ export class FirestormEngine {
     if (downedAlly) {
       downedAlly.hp = 120;
       this.setBotDownedState(downedAlly, false);
-      gameAudio.playReviveSfx();
+      gameAudio.playReviveSfx(true);
       this.publishHud();
       return;
     }
@@ -4477,6 +5732,37 @@ export class FirestormEngine {
     if (downedEnemy) {
       this.startFinisher(downedEnemy);
       return;
+    }
+
+    // Check 100-Story Mega Tower Doors & Panoramic Elevator!
+    const mt = this.world?.megaTower;
+    if (mt) {
+      const nearDoor = mt.findNearbyDoor(this.playerX, this.playerY, this.playerZ);
+      if (nearDoor) {
+        const opened = mt.toggleDoor(nearDoor);
+        gameAudio.playPickup();
+        this.collapseBanner = `${nearDoor.label}: ${opened ? 'ABERTA' : 'FECHADA'}`;
+        this.collapseBannerTimer = 1.6;
+        this.publishHud();
+        return;
+      }
+      if (
+        mt.isPlayerInsideCab(this.playerX, this.playerY, this.playerZ) ||
+        mt.isPlayerNearElevatorCall(this.playerX, this.playerY, this.playerZ)
+      ) {
+        const st = mt.getElevatorState();
+        const playerFloor = Math.max(1, Math.min(mt.floors, Math.round((this.playerY - mt.baseY) / mt.floorHeight) + 1));
+        if (!mt.isPlayerInsideCab(this.playerX, this.playerY, this.playerZ) && st.currentFloor !== playerFloor) {
+          mt.goToFloor(playerFloor);
+          gameAudio.playPickup();
+          this.collapseBanner = `CHAMANDO ELEVADOR PARA O ${playerFloor}º ANDAR...`;
+          this.collapseBannerTimer = 2.2;
+          this.publishHud();
+          return;
+        }
+        this.openElevatorMenu();
+        return;
+      }
     }
 
     // Check Lojinha (Vending Machine)
@@ -4570,6 +5856,7 @@ export class FirestormEngine {
       this.glooWallsCount += loot.amount;
     } else if (loot.category === 'grenade') {
       this.grenadesCount++;
+      this.c4Count++;
     } else if (loot.category === 'mushroom') {
       this.ep = Math.min(this.maxEp, this.ep + loot.amount);
     } else if (loot.category === 'vest') {
@@ -4677,6 +5964,7 @@ export class FirestormEngine {
           }
         }
 
+        updateAllSkinShaderUniforms(elapsed);
         if (this.mode === 'splash') {
           this.updateSplash(dt, elapsed);
         } else if (this.mode === 'onboarding') {
@@ -4859,7 +6147,12 @@ export class FirestormEngine {
   }
 
   private updateSplash(dt: number, elapsed: number) {
-    // High-altitude camera looking down past foreground skydiver & parachutes onto Bermuda
+    if (this.splashTheme === 'christmas') {
+      this.updateChristmasSplash(dt, elapsed);
+      return;
+    }
+
+    // Classic Bermuda Skydiving Scene
     this.camera.position.set(
       Math.sin(elapsed * 0.35) * 0.55,
       3.4 + Math.cos(elapsed * 0.5) * 0.25,
@@ -4906,6 +6199,118 @@ export class FirestormEngine {
     }
   }
 
+  private updateChristmasSplash(dt: number, elapsed: number) {
+    const autoYaw = this.xmasDragging ? 0 : Math.sin(elapsed * 0.25) * 0.08;
+    const yaw = this.xmasOrbitYaw + autoYaw;
+    const camDist = 7.4;
+    const camY = THREE.MathUtils.clamp(2.45 + this.xmasOrbitPitch * 4.2, 1.35, 4.8);
+    this.camera.position.set(
+      Math.sin(yaw) * camDist,
+      camY + Math.sin(elapsed * 0.6) * 0.04,
+      Math.cos(yaw) * camDist + 0.35
+    );
+    this.camera.lookAt(0, 1.45, -0.5);
+
+    if (this.xmasTreeSparkleTimer > 0) {
+      this.xmasTreeSparkleTimer = Math.max(0, this.xmasTreeSparkleTimer - dt);
+    }
+    if (this.xmasPartyTimer > 0) {
+      this.xmasPartyTimer = Math.max(0, this.xmasPartyTimer - dt);
+    }
+
+    // Twinkling Christmas tree ornaments & star
+    const boost = this.xmasTreeSparkleTimer > 0 ? 2.6 : 1.0;
+    const fast = this.xmasTreeSparkleTimer > 0 ? 8.5 : 2.8;
+    for (let i = 0; i < this.xmasOrnaments.length; i++) {
+      const orn = this.xmasOrnaments[i];
+      const mat = orn.mesh.material as THREE.MeshStandardMaterial;
+      const pulse = 0.65 + 0.55 * Math.sin(elapsed * fast + orn.phase);
+      mat.emissiveIntensity = pulse * boost;
+      if (i === 0) {
+        orn.mesh.rotation.y += dt * (this.xmasTreeSparkleTimer > 0 ? 4.2 : 1.1);
+      }
+    }
+
+    // Snowfall particles
+    if (this.xmasSnowParticles && this.xmasSnowVel) {
+      const pos = this.xmasSnowParticles.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = pos.array as Float32Array;
+      for (let i = 0; i < arr.length / 3; i++) {
+        const fall = this.xmasSnowVel[i * 2];
+        const drift = this.xmasSnowVel[i * 2 + 1];
+        arr[i * 3 + 1] -= fall * dt;
+        arr[i * 3] += Math.sin(elapsed * 0.9 + drift + i) * 0.42 * dt;
+        if (arr[i * 3 + 1] < 0) {
+          arr[i * 3 + 1] = 15 + Math.random() * 2;
+          arr[i * 3] = (Math.random() - 0.5) * 30;
+          arr[i * 3 + 2] = (Math.random() - 0.5) * 26 - 2;
+        }
+      }
+      pos.needsUpdate = true;
+    }
+
+    // Bonfire embers
+    for (const em of this.xmasBonfireEmbers) {
+      em.mesh.position.y += em.speedY * dt;
+      if (em.mesh.position.y > 2.4) em.mesh.position.y = 0.35;
+      em.mesh.position.x = em.baseX + Math.sin(elapsed * 2.2 + em.phase) * 0.14;
+      em.mesh.position.z = em.baseZ + Math.cos(elapsed * 1.9 + em.phase) * 0.14;
+    }
+
+    // Characters animating / cheering / dancing in snow
+    const partyEmotes: EmoteId[] = ['wave', 'booyah_dance', 'applause', 'laugh', 'spin_jump'];
+    for (let i = 0; i < this.xmasCharacters.length; i++) {
+      const ch = this.xmasCharacters[i];
+      if (ch.cheerTimer > 0) {
+        ch.cheerTimer = Math.max(0, ch.cheerTimer - dt);
+      }
+      const isCheering = ch.cheerTimer > 0 || this.xmasPartyTimer > 0;
+      ch.rig.root.position.copy(ch.basePos);
+      if (isCheering) {
+        ch.rig.root.position.y = Math.abs(Math.sin(elapsed * 5.2 + ch.phase)) * 0.16;
+      }
+      const activeEmote: EmoteId | null = isCheering
+        ? partyEmotes[i % partyEmotes.length]
+        : ch.id === 'kael'
+        ? 'wave'
+        : null;
+      animateCharacterRig(ch.rig, elapsed + ch.phase, 0, {
+        emoteId: activeEmote,
+        emoteTime: elapsed + ch.phase,
+        hasWeapon: false,
+      });
+    }
+
+    // Flying interactive snowballs
+    for (let i = this.xmasSnowballs.length - 1; i >= 0; i--) {
+      const sb = this.xmasSnowballs[i];
+      sb.vel.y -= 14 * dt;
+      sb.mesh.position.addScaledVector(sb.vel, dt);
+      sb.life -= dt;
+      if (sb.mesh.position.y <= 0.1 || sb.life <= 0) {
+        this.spawnSnowBurst(sb.mesh.position.clone(), 16, 0xf8fafc);
+        gameAudio.playChristmasChime();
+        this.christmasSplashGroup.remove(sb.mesh);
+        sb.mesh.geometry.dispose();
+        (sb.mesh.material as THREE.Material).dispose();
+        this.xmasSnowballs.splice(i, 1);
+      }
+    }
+
+    // Snow impact puff bursts
+    for (let i = this.xmasSnowBursts.length - 1; i >= 0; i--) {
+      const bp = this.xmasSnowBursts[i];
+      bp.vel.y -= 9.5 * dt;
+      bp.mesh.position.addScaledVector(bp.vel, dt);
+      bp.life -= dt;
+      bp.mesh.scale.setScalar(Math.max(0.05, bp.life * 1.4));
+      if (bp.life <= 0 || bp.mesh.position.y < 0) {
+        this.christmasSplashGroup.remove(bp.mesh);
+        this.xmasSnowBursts.splice(i, 1);
+      }
+    }
+  }
+
   private updateLobby(dt: number, elapsed: number) {
     const sway = this.lobbyDragging ? 0 : Math.sin(elapsed * 0.45) * 0.08;
     const actorCount = this.lobbyActors.length;
@@ -4921,6 +6326,30 @@ export class FirestormEngine {
       if (em.mesh.position.y > 4.2) em.mesh.position.y = 0.35;
       em.mesh.position.x = em.baseX + Math.sin(elapsed * 1.4 + em.phase) * 0.16;
       em.mesh.rotation.y += dt * 1.8;
+    }
+
+    // Twinkling Christmas tree ornaments in Lobby
+    for (let i = 0; i < this.lobbyXmasOrnaments.length; i++) {
+      const orn = this.lobbyXmasOrnaments[i];
+      const mat = orn.mesh.material as THREE.MeshStandardMaterial;
+      mat.emissiveIntensity = 0.8 + 0.65 * Math.sin(elapsed * 3.1 + orn.phase);
+      if (i === 0) orn.mesh.rotation.y += dt * 1.2;
+    }
+
+    // Falling 3D snowflakes in Lobby
+    if (this.lobbySnowParticles && this.lobbySnowVel) {
+      const pos = this.lobbySnowParticles.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = pos.array as Float32Array;
+      for (let i = 0; i < arr.length / 3; i++) {
+        arr[i * 3 + 1] -= this.lobbySnowVel[i * 2] * dt;
+        arr[i * 3] += Math.sin(elapsed * 0.9 + this.lobbySnowVel[i * 2 + 1] + i) * 0.35 * dt;
+        if (arr[i * 3 + 1] < 0) {
+          arr[i * 3 + 1] = 13 + Math.random() * 1.5;
+          arr[i * 3] = (Math.random() - 0.5) * 24;
+          arr[i * 3 + 2] = (Math.random() - 0.5) * 20 - 2;
+        }
+      }
+      pos.needsUpdate = true;
     }
 
     for (const actor of this.lobbyActors) {
@@ -4950,38 +6379,125 @@ export class FirestormEngine {
   }
 
   private updateMatch(dt: number, elapsed: number) {
+    const safeDt = Math.max(0.001, dt);
+    const rawVx = (this.playerX - this.prevPlayerPosX) / safeDt;
+    const rawVz = (this.playerZ - this.prevPlayerPosZ) / safeDt;
+    this.playerVelX = Math.abs(rawVx) < 40 ? rawVx : 0;
+    this.playerVelZ = Math.abs(rawVz) < 40 ? rawVz : 0;
+    this.prevPlayerPosX = this.playerX;
+    this.prevPlayerPosZ = this.playerZ;
+
+    if (this.phase === 'combat' && this.hp > 0 && this.hp < 45 && !this.isDowned) {
+      gameAudio.playLowHpHeartbeat(this.hp / this.maxHp);
+    }
+    if (this.physicsVfx) {
+      this.physicsVfx.update(
+        dt,
+        elapsed,
+        this.playerX,
+        this.playerY,
+        this.playerZ,
+        (gx, gz) => Math.max(this.getTerrainHeight(gx, gz), this.getWaterLevel())
+      );
+    }
     if (this.phase === 'ended') {
-      // Smoothly reset zoom FOV back to normal 3rd-person view & frame standing hero
+      updateWaterMeshUniforms(
+        this.world?.oceanMesh,
+        elapsed,
+        this.settings.graphicsQuality === 'ultra'
+      );
       if (Math.abs(this.camera.fov - 62) > 0.1) {
         this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 62, 1 - Math.exp(-10 * dt));
         this.camera.updateProjectionMatrix();
+      }
+      const isDeadPose = this.playerDeathAnimTimer >= 0;
+      if (isDeadPose) {
+        this.playerDeathAnimTimer = Math.min(1.15, this.playerDeathAnimTimer + dt);
       }
       if (this.playerRig) {
         this.playerRig.root.visible = true;
         this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
         this.playerRig.root.rotation.y = this.playerYaw;
-        animateCharacterRig(this.playerRig, elapsed, 0, { aiming: false });
+        if (isDeadPose) {
+          animateCharacterRig(this.playerRig, elapsed, 0, {
+            aiming: false,
+            deathProgress: Math.min(1, this.playerDeathAnimTimer / 1.05),
+            deathKind: this.playerDeathKind,
+          });
+        } else {
+          animateCharacterRig(this.playerRig, elapsed, 0, { aiming: false });
+        }
       }
-      this.camYaw += dt * 0.14;
-      const dist = 4.35;
-      this.camera.position.set(
-        this.playerX - Math.sin(this.camYaw) * dist,
-        this.playerY + 1.95,
-        this.playerZ - Math.cos(this.camYaw) * dist
-      );
-      this.camera.lookAt(this.playerX, this.playerY + 1.05, this.playerZ);
+      // Keep dead bots animated cleanly during ended screen too
+      for (let i = 0; i < this.bots.length; i++) {
+        const b = this.bots[i];
+        if (!b.alive && b.deathAnimTimer !== undefined && b.deathAnimTimer >= 0 && b.deathAnimTimer < 1.2) {
+          b.deathAnimTimer = Math.min(1.2, b.deathAnimTimer + dt);
+          b.rig.root.position.set(b.x, b.y, b.z);
+          b.rig.root.rotation.y = b.yaw;
+          animateCharacterRig(b.rig, elapsed, 0, {
+            deathProgress: Math.min(1, b.deathAnimTimer / 1.05),
+            deathKind: b.deathKind ?? 'body',
+          });
+        }
+      }
+      this.camYaw += dt * (isDeadPose ? 0.22 : 0.14);
+      if (isDeadPose) {
+        const dist = 3.65;
+        this.camera.position.set(
+          this.playerX - Math.sin(this.camYaw) * dist,
+          this.playerY + 1.65,
+          this.playerZ - Math.cos(this.camYaw) * dist
+        );
+        this.camera.lookAt(this.playerX, this.playerY + 0.35, this.playerZ);
+      } else {
+        const dist = 4.35;
+        this.camera.position.set(
+          this.playerX - Math.sin(this.camYaw) * dist,
+          this.playerY + 1.95,
+          this.playerZ - Math.cos(this.camYaw) * dist
+        );
+        this.camera.lookAt(this.playerX, this.playerY + 1.05, this.playerZ);
+      }
       return;
     }
 
     this.matchDuration += dt;
     this.damageFlash = Math.max(0, this.damageFlash - dt * 2.2);
     this.recoilAmount = Math.max(0, this.recoilAmount - dt * 6);
+    this.camShakeAmount = Math.max(0, this.camShakeAmount - dt * 2.8);
+    if (this.tremorTimer > 0) {
+      this.tremorTimer = Math.max(0, this.tremorTimer - dt);
+      if (this.tremorTimer === 0) this.tremorIntensity = 0;
+    } else {
+      this.tremorIntensity = Math.max(0, this.tremorIntensity - dt * 1.4);
+    }
+    if (this.collapseBannerTimer > 0) {
+      this.collapseBannerTimer = Math.max(0, this.collapseBannerTimer - dt);
+      if (this.collapseBannerTimer === 0) this.collapseBanner = null;
+    }
     this.updateRain(dt);
+    for (let i = 0; i < this.matchXmasOrnaments.length; i++) {
+      const orn = this.matchXmasOrnaments[i];
+      const mat = orn.mesh.material as THREE.MeshStandardMaterial;
+      mat.emissiveIntensity = 0.85 + 0.6 * Math.sin(elapsed * 3.0 + orn.phase);
+      if (i % 23 === 0) orn.mesh.rotation.y += dt * 1.1;
+    }
     updateWaterMeshUniforms(
       this.world?.oceanMesh,
       elapsed,
       this.settings.graphicsQuality === 'ultra'
     );
+    if (this.grassField) {
+      const veh = this.activeVehicle;
+      this.grassField.update(
+        elapsed,
+        this.playerX,
+        this.playerY,
+        this.playerZ,
+        veh ? { x: veh.x, y: veh.y, z: veh.z, radius: veh.kind === 'motorcycle' ? 2.1 : 3.4 } : null
+      );
+    }
     if (this.trainingDamageWindow.length > 0) {
       const cutoff = this.matchDuration - 3.0;
       this.trainingDamageWindow = this.trainingDamageWindow.filter((e) => e.t >= cutoff);
@@ -5419,6 +6935,8 @@ export class FirestormEngine {
     this.updateBots(dt, elapsed);
     this.updateRemotePlayers(dt, elapsed);
     this.updateGrenades(dt);
+    this.updateC4Charges(dt);
+    this.updateDestructibleBuildings(dt);
     this.updateFX(dt);
 
     // Track directional sun shadow frustum smoothly around player
@@ -5566,6 +7084,17 @@ export class FirestormEngine {
 
     for (const rp of this.remotePlayers.values()) {
       if (!rp.alive || rp.phase === 'ended') {
+        if (rp.deathAnimTimer !== undefined && rp.deathAnimTimer >= 0) {
+          rp.deathAnimTimer = Math.min(1.2, rp.deathAnimTimer + dt);
+          rp.rig.root.visible = true;
+          rp.rig.root.position.set(rp.x, rp.y, rp.z);
+          rp.rig.root.rotation.y = rp.yaw;
+          animateCharacterRig(rp.rig, elapsed, 0, {
+            deathProgress: Math.min(1, rp.deathAnimTimer / 1.05),
+            deathKind: rp.deathKind ?? 'body',
+          });
+          continue;
+        }
         rp.rig.root.visible = false;
         continue;
       }
@@ -5719,38 +7248,68 @@ export class FirestormEngine {
     const islandBound =
       this.mapId === 'laguna'
         ? LAGUNA_ISLAND_RADIUS - 8
+        : this.mapId === 'metropole'
+        ? METROPOLE_RADIUS - 8
+        : this.mapId === 'ruina'
+        ? RUINA_RADIUS - 8
+        : this.mapId === 'sandbox'
+        ? SANDBOX_RADIUS - 8
         : this.mapId === 'bermuda2'
         ? BERMUDA2_ISLAND_RADIUS - 8
         : ISLAND_RADIUS - 8;
-    this.playerX = THREE.MathUtils.clamp(this.playerX + vx * dt, -islandBound, islandBound);
-    this.playerZ = THREE.MathUtils.clamp(this.playerZ + vz * dt, -islandBound, islandBound);
+    const prevAirY = this.playerY;
+    const resolvedAir = this.resolveCollisions(
+      THREE.MathUtils.clamp(this.playerX + vx * dt, -islandBound, islandBound),
+      THREE.MathUtils.clamp(this.playerZ + vz * dt, -islandBound, islandBound),
+      0.45,
+      this.playerY
+    );
+    this.playerX = resolvedAir.x;
+    this.playerZ = resolvedAir.z;
     this.playerY += fallSpeed * dt;
     this.playerYaw = this.camYaw;
 
-    const gy = this.getTerrainHeight(this.playerX, this.playerZ);
+    // Sample TRUE 3D surface directly beneath player so you can land on ANY rooftop, 100-story tower, deck, or rubble!
+    const gy = this.getTerrainHeight(this.playerX, this.playerZ, Math.max(prevAirY, this.playerY));
     const waterLvl = this.getWaterLevel();
     const alt = this.playerY - gy;
     if (this.phase === 'skydiving' && alt < 38) {
       this.phase = 'parachute';
+      gameAudio.playParachuteDeploy();
     }
+    const stillAirborne = this.phase === 'skydiving' || this.phase === 'parachute';
+    gameAudio.updateAirborneWind(stillAirborne, Math.abs(fallSpeed), this.phase === 'parachute');
+
     if (gy < waterLvl - 0.55 && this.playerY <= waterLvl - 0.95) {
       this.playerY = waterLvl - 1.02;
       this.playerVy = 0;
       this.isGrounded = true;
       this.isSwimming = true;
       this.phase = 'combat';
+      gameAudio.stopAirborneWind();
       gameAudio.playWaterSplash(false);
-    } else if (alt <= 0.1) {
+    } else if (alt <= 0.12) {
       this.playerY = gy;
       this.playerVy = 0;
       this.isGrounded = true;
       this.phase = 'combat';
+      gameAudio.stopAirborneWind();
       gameAudio.playLand(this.getFootstepSurface(this.playerX, this.playerY, this.playerZ));
     }
 
     if (this.playerRig) {
       this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
       this.playerRig.root.rotation.y = this.playerYaw;
+      if (this.phase === 'combat') {
+        this.playerRig.root.rotation.z = 0;
+        this.playerRig.root.rotation.x = 0;
+      } else {
+        const bankTarget = THREE.MathUtils.clamp(-moveSide * (isChute ? 0.24 : 0.34), -0.4, 0.4);
+        const pitchTarget = THREE.MathUtils.clamp(moveFwd * (isChute ? 0.12 : 0.24), -0.22, 0.28);
+        const kAir = 1 - Math.exp(-8 * dt);
+        this.playerRig.root.rotation.z = THREE.MathUtils.lerp(this.playerRig.root.rotation.z, bankTarget, kAir);
+        this.playerRig.root.rotation.x = THREE.MathUtils.lerp(this.playerRig.root.rotation.x, pitchTarget, kAir);
+      }
       const airWind = this.getWorldWind(elapsed, 2.4);
       animateCharacterRig(this.playerRig, elapsed, 0, {
         skydiving: this.phase === 'skydiving',
@@ -5949,7 +7508,7 @@ export class FirestormEngine {
       } else if (wId === 'm1887') {
         if ((this.finisherStageMask & 1) === 0 && prog >= 0.18) {
           this.finisherStageMask |= 1;
-          gameAudio.playEquip();
+          gameAudio.playEquip(wId);
         }
         if (!this.finisherImpactDone && prog >= 0.64) {
           this.finisherImpactDone = true;
@@ -5964,7 +7523,7 @@ export class FirestormEngine {
         }
         if ((this.finisherStageMask & 2) === 0 && prog >= 0.84) {
           this.finisherStageMask |= 2;
-          gameAudio.playEquip();
+          gameAudio.playEquip(wId);
         }
       } else if (wId === 'desert') {
         if (!this.finisherImpactDone && prog >= 0.64) {
@@ -6252,6 +7811,52 @@ export class FirestormEngine {
       return;
     }
 
+    // Authored bomb / explosion launch & recovery animation (replaces ragdoll)
+    if (this.playerBlastTimer > 0 && this.playerRig) {
+      this.playerBlastTimer = Math.max(0, this.playerBlastTimer - dt);
+      const prog = 1 - this.playerBlastTimer / Math.max(0.1, this.playerBlastDuration);
+      if (prog < 0.72) {
+        this.playerBlastVy -= 19 * dt;
+        const drag = Math.exp(-(prog > 0.44 ? 6.5 : 1.1) * dt);
+        this.playerBlastVx *= drag;
+        this.playerBlastVz *= drag;
+        const res = this.resolveCollisions(
+          this.playerX + this.playerBlastVx * dt,
+          this.playerZ + this.playerBlastVz * dt,
+          0.45,
+          this.playerY
+        );
+        this.playerX = res.x;
+        this.playerZ = res.z;
+        const gy = this.getTerrainHeight(this.playerX, this.playerZ, this.playerY);
+        this.playerY += this.playerBlastVy * dt;
+        if (this.playerY <= gy) {
+          this.playerY = gy;
+          if (!this.playerBlastImpactDone && prog > 0.2) {
+            this.playerBlastImpactDone = true;
+            this.physicsVfx?.spawnDustPuff(this.playerX, gy, this.playerZ, 0x8f846a, 0.9);
+            gameAudio.playRagdollImpact(0.85, false, 0, 0);
+          }
+          this.playerBlastVy = 0;
+        }
+      }
+      this.isAiming = false;
+      this.mouseDownLeft = false;
+      this.isReloading = false;
+      this.isHealing = false;
+      this.playerRig.root.visible = true;
+      this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
+      this.playerRig.root.rotation.y = this.playerYaw;
+      animateCharacterRig(this.playerRig, elapsed, 0, {
+        blastProgress: Math.min(1, prog),
+      });
+      if (this.playerShadow) {
+        this.playerShadow.visible = true;
+        this.playerShadow.position.set(this.playerX, this.getTerrainHeight(this.playerX, this.playerZ, this.playerY) + 0.05, this.playerZ);
+      }
+      return;
+    }
+
     // Downed State ("Deitar"): allow slow crawl, bleed out, and squadmate revival
     if (this.isDowned) {
       this.isReloading = false;
@@ -6268,7 +7873,7 @@ export class FirestormEngine {
         this.reviveProgress += dt / 3.0;
         this.squadHelpStatus = `${revivingAlly.name} está reanimando você...`;
         if (this.reviveProgress >= 1) {
-          this.completePlayerRevive(75, revivingAlly.name);
+          this.completePlayerRevive(75, revivingAlly.name, true);
           return;
         }
       } else {
@@ -6378,6 +7983,10 @@ export class FirestormEngine {
       : sprinting
       ? 9.6
       : 6.8;
+    const rampInfo = sampleRampAndDeckHeight(this.playerX, this.playerZ, this.playerY, this.world?.ramps, this.world?.walkableDecks);
+    if (rampInfo.onRamp) {
+      baseSpeed *= 1.55; // Slide down ramps with raised edges and side rails!
+    }
     if (!this.isDowned) {
       if (this.lobbyCharacterId === 'kelly') {
         baseSpeed *= 1.18;
@@ -6444,7 +8053,11 @@ export class FirestormEngine {
         this.jetpackActive = true;
         this.isSwimming = false;
         this.playerVy = Math.min(11.8, this.playerVy + 38 * dt);
-        this.jetpackFuel = Math.max(0, this.jetpackFuel - 22 * dt);
+        if (this.mapId !== 'sandbox') {
+          this.jetpackFuel = Math.max(0, this.jetpackFuel - 22 * dt);
+        } else {
+          this.jetpackFuel = 100;
+        }
         this.jetpackSfxTimer -= dt;
         if (this.jetpackSfxTimer <= 0) {
           this.jetpackSfxTimer = 0.11;
@@ -6453,14 +8066,37 @@ export class FirestormEngine {
       }
     }
 
-    this.playerVy -= 22 * dt;
-    this.playerY += this.playerVy * dt;
+    const prevPlayerY = this.playerY;
+    if (!this.isRidingCollapse) {
+      this.playerVy -= 22 * dt;
+      this.playerY += this.playerVy * dt;
+    }
+    // Swept vertical landing check prevents tunneling through thin skyscraper slabs when falling at high speed!
+    const gySwept = this.getTerrainHeight(this.playerX, this.playerZ, Math.max(prevPlayerY, this.playerY));
+    const gyEffective = Math.max(gyRaw, gySwept);
+
+    // Apply residual explosion knockback momentum with smooth exponential damping
+    if (Math.abs(this.playerKnockVx) > 0.05 || Math.abs(this.playerKnockVz) > 0.05) {
+      const knRes = this.resolveCollisions(
+        this.playerX + this.playerKnockVx * dt,
+        this.playerZ + this.playerKnockVz * dt,
+        0.45,
+        this.playerY
+      );
+      this.playerX = knRes.x;
+      this.playerZ = knRes.z;
+      const damp = Math.exp(-5.5 * dt);
+      this.playerKnockVx *= damp;
+      this.playerKnockVz *= damp;
+    }
 
     const waveH = inDeepWater ? sampleWaterWaveHeight(this.playerX, this.playerZ, elapsed) : 0;
     const swimSurfaceY = waterLvl - (this.isDowned ? 1.12 : 1.02) + waveH;
     if (inDeepWater && this.playerY <= swimSurfaceY + 0.08) {
       if (!this.isSwimming && prevVy < -3.2) {
         gameAudio.playWaterSplash(false);
+        emitWaterRipple(this.playerX, this.playerZ, Math.min(2.2, Math.abs(prevVy) * 0.22), elapsed);
+        this.physicsVfx?.spawnWaterSplash(this.playerX, waterLvl, this.playerZ, 16, Math.min(1.6, Math.abs(prevVy) * 0.14));
       }
       this.playerY = swimSurfaceY;
       this.playerVy = 0;
@@ -6468,13 +8104,18 @@ export class FirestormEngine {
       this.isSwimming = true;
       this.isProne = false;
       this.isCrouching = false;
-    } else if (this.playerY <= gyRaw) {
-      this.playerY = gyRaw;
+    } else if (this.playerY <= gyEffective) {
+      this.playerY = gyEffective;
       this.playerVy = 0;
       this.isGrounded = true;
       this.isSwimming = false;
       if (!wasGrounded && prevVy < -4.2) {
-        gameAudio.playLand(this.getFootstepSurface(this.playerX, this.playerY, this.playerZ));
+        const surf = this.getFootstepSurface(this.playerX, this.playerY, this.playerZ);
+        gameAudio.playLand(surf);
+        if (surf === 'grass' || surf === 'sand') {
+          this.physicsVfx?.spawnDustPuff(this.playerX, gyRaw, this.playerZ, surf === 'sand' ? 0xd6c08d : 0x8d8267, 1.35);
+          this.physicsVfx?.spawnDustPuff(this.playerX, gyRaw, this.playerZ, surf === 'sand' ? 0xc2b280 : 0x7c7156, 1.1);
+        }
       }
     } else if (!inDeepWater) {
       this.isSwimming = false;
@@ -6496,8 +8137,16 @@ export class FirestormEngine {
       if (this.playerSpeed > 1.0) {
         this.swimSplashTimer -= dt;
         if (this.swimSplashTimer <= 0) {
-          this.swimSplashTimer = sprinting ? 0.36 : 0.52;
+          this.swimSplashTimer = sprinting ? 0.34 : 0.48;
           gameAudio.playWaterSplash(false);
+          emitWaterRipple(this.playerX, this.playerZ, sprinting ? 1.15 : 0.78, elapsed);
+          this.physicsVfx?.spawnWaterSplash(this.playerX, waterLvl, this.playerZ, sprinting ? 10 : 6, sprinting ? 0.9 : 0.6);
+        }
+      } else {
+        this.waterRippleTimer -= dt;
+        if (this.waterRippleTimer <= 0) {
+          this.waterRippleTimer = 1.15;
+          emitWaterRipple(this.playerX, this.playerZ, 0.42, elapsed);
         }
       }
     }
@@ -6507,11 +8156,21 @@ export class FirestormEngine {
       this.footstepTimer -= dt;
       if (this.footstepTimer <= 0) {
         this.footstepTimer = this.isProne ? 0.58 : this.isCrouching ? 0.54 : sprinting ? 0.29 : 0.43;
+        const fSurf = this.getFootstepSurface(this.playerX, this.playerY, this.playerZ);
         gameAudio.playFootstep({
-          surface: this.getFootstepSurface(this.playerX, this.playerY, this.playerZ),
+          surface: fSurf,
           sprinting,
           crouching: this.isCrouching || this.isProne,
         });
+        if (sprinting && (fSurf === 'grass' || fSurf === 'sand')) {
+          this.physicsVfx?.spawnDustPuff(
+            this.playerX,
+            this.playerY,
+            this.playerZ,
+            fSurf === 'sand' ? 0xd6c08d : 0x9ca382,
+            0.78
+          );
+        }
       }
     }
 
@@ -6619,7 +8278,10 @@ export class FirestormEngine {
     const wasOnRamp = this.vehicleWasOnRamp.get(v) ?? false;
     this.vehicleWasOnRamp.set(v, rampInfo.onRamp);
 
-    const surfaceY = kind === 'surfboard' && groundY < waterLvl ? waterLvl + Math.sin(elapsed * 4.0) * 0.05 : groundY;
+    const surfaceY =
+      kind === 'surfboard' && groundY < waterLvl
+        ? waterLvl + sampleWaterWaveHeight(v.x, v.z, elapsed)
+        : groundY;
 
     // Launch into air cleanly when driving fast off a ramp lip!
     if (wasOnRamp && !rampInfo.onRamp && Math.abs(v.speed) > 9.5) {
@@ -6629,16 +8291,49 @@ export class FirestormEngine {
     if (kind === 'surfboard' && this.keys['Space'] && v.y <= surfaceY + 0.15) {
       v.vy = 7.4;
       gameAudio.playWaterSplash(false);
+      emitWaterRipple(v.x, v.z, 1.5, elapsed);
+      this.physicsVfx?.spawnWaterSplash(v.x, waterLvl, v.z, 14, 1.25);
     }
 
-    v.vy = (v.vy ?? 0) - 22 * dt;
+    const prevVehVy = v.vy ?? 0;
+    v.vy = prevVehVy - 22 * dt;
     v.y += v.vy * dt;
     if (v.y <= surfaceY) {
-      if ((v.vy ?? 0) < -5 && onWater && kind === 'surfboard') {
-        gameAudio.playWaterSplash(false);
+      if (prevVehVy < -4.5) {
+        if (onWater && kind === 'surfboard') {
+          gameAudio.playWaterSplash(false);
+          emitWaterRipple(v.x, v.z, Math.min(2.4, Math.abs(prevVehVy) * 0.24), elapsed);
+          this.physicsVfx?.spawnWaterSplash(v.x, waterLvl, v.z, 18, Math.min(1.8, Math.abs(prevVehVy) * 0.16));
+        } else {
+          this.physicsVfx?.spawnDustPuff(v.x, surfaceY, v.z, 0xb8a88a, 1.65);
+          this.camShakeAmount = Math.min(0.65, this.camShakeAmount + Math.abs(prevVehVy) * 0.025);
+        }
       }
       v.y = surfaceY;
       v.vy = 0;
+    }
+
+    // Dynamic surfboard water wake & land vehicle tire dust trails
+    if (Math.abs(v.speed) > 5.5 && v.y <= surfaceY + 0.35) {
+      this.tireDustTimer -= dt;
+      if (this.tireDustTimer <= 0) {
+        if (onWater && kind === 'surfboard') {
+          this.tireDustTimer = 0.16;
+          emitWaterRipple(v.x - Math.sin(v.yaw) * 1.1, v.z - Math.cos(v.yaw) * 1.1, Math.min(1.3, Math.abs(v.speed) * 0.05), elapsed);
+          this.physicsVfx?.spawnWaterSplash(
+            v.x - Math.sin(v.yaw) * 1.3,
+            waterLvl,
+            v.z - Math.cos(v.yaw) * 1.3,
+            4,
+            0.58
+          );
+        } else if (!onWater && Math.abs(v.speed) > 11.5) {
+          this.tireDustTimer = 0.095;
+          const backX = v.x - Math.sin(v.yaw) * (kind === 'motorcycle' ? 1.1 : 1.7);
+          const backZ = v.z - Math.cos(v.yaw) * (kind === 'motorcycle' ? 1.1 : 1.7);
+          this.physicsVfx?.spawnDustPuff(backX, surfaceY, backZ, 0xa89b7e, Math.abs(v.speed) > 24 ? 1.4 : 0.95);
+        }
+      }
     }
 
     // Motorcycle Wheelie ("Grau") physics + exhaust flames!
@@ -6912,6 +8607,16 @@ export class FirestormEngine {
       return;
     }
 
+    if (this.playerBlastTimer > 0) {
+      const dist = 4.4;
+      const desiredX = this.playerX - Math.sin(this.camYaw) * dist;
+      const desiredZ = this.playerZ - Math.cos(this.camYaw) * dist;
+      const desiredY = Math.max(this.getTerrainHeight(desiredX, desiredZ) + 0.65, this.playerY + 2.25);
+      this.camera.position.lerp(_v1.set(desiredX, desiredY, desiredZ), 1 - Math.exp(-10 * dt));
+      this.camera.lookAt(this.playerX, this.playerY + 0.55, this.playerZ);
+      return;
+    }
+
     // Hide player mesh only once sniper scope zooms close in (smooth transition, no instant blink!)
     if (this.playerRig && this.phase === 'combat') {
       if (isDriver) {
@@ -6977,6 +8682,15 @@ export class FirestormEngine {
     const smooth = 1 - Math.exp(-camPosLambda * dt);
     this.camera.position.lerp(_v1.set(desiredX, desiredY, desiredZ), smooth);
 
+    // Subtle distance-scaled explosion / landing micro camera shake + sustained earthquake tremor
+    const tremorStrength = this.tremorTimer > 0 ? this.tremorIntensity : 0;
+    const totalShake = Math.max(this.camShakeAmount, tremorStrength);
+    if (totalShake > 0.005) {
+      const sh = totalShake * (tremorStrength > 0.25 ? 0.56 : 0.38);
+      this.camera.position.x += (Math.random() - 0.5) * sh;
+      this.camera.position.y += (Math.random() - 0.5) * sh * (tremorStrength > 0.2 ? 1.25 : 1);
+    }
+
     const lookX = this.playerX + eSinY * 22 - eCosY * shoulderOffset * 0.5;
     const lookY = pivotY - eSinP * 22;
     const lookZ = this.playerZ + eCosY * 22 + eSinY * shoulderOffset * 0.5;
@@ -6997,11 +8711,13 @@ export class FirestormEngine {
         this.startReload();
         return;
       }
-      eq.ammoInMag--;
-      if (eq.ammoInMag === 0 && eq.reserveAmmo > 0) {
-        setTimeout(() => {
-          if (!this.disposed && this.mode === 'match') this.startReload();
-        }, 120);
+      if (this.mapId !== 'sandbox') {
+        eq.ammoInMag--;
+        if (eq.ammoInMag === 0 && eq.reserveAmmo > 0) {
+          setTimeout(() => {
+            if (!this.disposed && this.mode === 'match') this.startReload();
+          }, 120);
+        }
       }
     }
 
@@ -7012,10 +8728,66 @@ export class FirestormEngine {
 
     gameAudio.playGunshot(spec.id, 0);
 
-    if (this.playerRig && spec.id !== 'katana') {
+    if (this.playerRig && spec.id !== 'katana' && spec.id !== 'marreta') {
       this.playerRig.muzzleFlash.visible = true;
       this.playerRig.muzzleFlash.rotation.z = Math.random() * Math.PI;
       this.muzzleTimer = 0.055;
+      // Eject spinning physical brass shell casing to the right of the weapon!
+      const fwdX = Math.sin(this.camYaw);
+      const fwdZ = Math.cos(this.camYaw);
+      const rightX = -fwdZ;
+      const rightZ = fwdX;
+      this.physicsVfx?.spawnShellCasing(
+        this.playerX + rightX * 0.38 + fwdX * 0.45,
+        this.playerY + (this.isCrouching ? 1.0 : 1.38),
+        this.playerZ + rightZ * 0.38 + fwdZ * 0.45,
+        rightX,
+        rightZ,
+        fwdX,
+        fwdZ
+      );
+    }
+
+    // Sledgehammer (MARRETA) minicube smashing & heavy demolition swing!
+    if (spec.id === 'marreta') {
+      const fwdX = Math.sin(this.camYaw);
+      const fwdZ = Math.cos(this.camYaw);
+      const hx = this.playerX + fwdX * 2.8;
+      const hy = this.playerY + 1.3 + Math.sin(this.camPitch) * 1.4;
+      const hz = this.playerZ + fwdZ * 2.8;
+      this.camShakeAmount = Math.min(0.65, this.camShakeAmount + 0.24);
+      const destCb = this.getDestructionCallbacks();
+      if (this.world?.destructibleSystem) {
+        this.world.destructibleSystem.applyHammerStrike(hx, hy, hz, 2.5, 95, destCb);
+      }
+      if (this.world?.megaTower) {
+        this.world.megaTower.applyHammerStrike(hx, hy, hz, 2.6, 115, {
+          ...destCb,
+          onSpawnMinicubes: (mx, my, mz, count, color, power) =>
+            this.world?.destructibleSystem?.spawnDebrisBurst(mx, my, mz, count, color, power),
+          onSpawnDust: (mx, my, mz, count, scale, outward) =>
+            this.world?.destructibleSystem?.spawnDustPlume(mx, my, mz, count, scale, outward),
+        });
+      }
+      if (this.buildSystem) {
+        this.buildSystem.applyHammerStrike(hx, hy, hz, 2.5, 110, this.getBuildCallbacks());
+      }
+      for (const barrel of this.world?.barrels ?? []) {
+        if (!barrel.exploded && Math.hypot(barrel.x - hx, barrel.z - hz) < 3.0) {
+          barrel.exploded = true;
+          barrel.mesh.visible = false;
+          this.triggerExplosion(barrel.x, barrel.y + 0.6, barrel.z, 9.0, 115, true, true, false);
+        }
+      }
+      for (const bot of this.bots) {
+        if (!bot.alive || bot.isAlly) continue;
+        if (Math.hypot(bot.x - this.playerX, bot.z - this.playerZ) <= spec.range) {
+          this.shotsHit++;
+          this.damageBot(bot, spec.damage, false, true);
+          this.spawnDamageNumber(bot.x, bot.y + 1.7, bot.z, spec.damage, false);
+        }
+      }
+      return;
     }
 
     // Melee Katana slash check
@@ -7081,6 +8853,7 @@ export class FirestormEngine {
         if (!br.exploded) hitTargets.push(br.mesh);
       });
       this.world.shootableMeshes.forEach((m) => hitTargets.push(m));
+      if (this.world.oceanMesh) hitTargets.push(this.world.oceanMesh);
     }
 
     // Muzzle world origin for tracer visual
@@ -7149,6 +8922,7 @@ export class FirestormEngine {
               this.emitCapaBanner();
             }
             this.spawnDamageNumber(hit.point.x, hit.point.y + 0.2, hit.point.z, dmg, isHead);
+            this.physicsVfx?.spawnImpact(hit.point.x, hit.point.y, hit.point.z, 'blood');
             this.onlineBridge?.sendPvpHit({
               targetId: remoteUid,
               damage: dmg,
@@ -7182,20 +8956,54 @@ export class FirestormEngine {
               if (isHead) bestHeadshot = true;
               this.damageBot(bot, dmg, isHead, true);
               this.spawnDamageNumber(hit.point.x, hit.point.y + 0.2, hit.point.z, dmg, isHead);
+              this.physicsVfx?.spawnImpact(hit.point.x, hit.point.y, hit.point.z, 'blood');
             }
           } else if (hit.object.userData.glooId) {
             const gw = this.glooWalls.find((g) => g.id === hit.object.userData.glooId);
             if (gw) {
               gw.hp -= spec.damage;
+              this.physicsVfx?.spawnImpact(hit.point.x, hit.point.y, hit.point.z, 'metal');
               if (gw.hp <= 0) this.destroyGlooWall(gw);
             }
           } else if (this.world) {
-            // Check barrel hit
-            for (const br of this.world.barrels) {
-              if (!br.exploded && (hit.object === br.mesh || hit.object.parent === br.mesh)) {
-                br.hp -= spec.damage;
-                if (br.hp <= 0) this.explodeBarrel(br);
-                break;
+            // Check Fortnite-style player build piece hit
+            const buildPieceId = hit.object.userData.buildPieceId as string | undefined;
+            if (buildPieceId && this.buildSystem) {
+              this.buildSystem.applyDamage(
+                buildPieceId,
+                spec.damage * (spec.category === 'SG' ? 1.25 : 1.0),
+                hit.point.x,
+                hit.point.y,
+                hit.point.z,
+                this.getBuildCallbacks()
+              );
+              this.physicsVfx?.spawnImpact(hit.point.x, hit.point.y, hit.point.z, 'metal');
+            } else {
+              // Check barrel hit
+              let hitBarrel = false;
+              for (const br of this.world.barrels) {
+                if (!br.exploded && (hit.object === br.mesh || hit.object.parent === br.mesh)) {
+                  br.hp -= spec.damage;
+                  hitBarrel = true;
+                  this.physicsVfx?.spawnImpact(hit.point.x, hit.point.y, hit.point.z, 'metal');
+                  if (br.hp <= 0) this.explodeBarrel(br);
+                  break;
+                }
+              }
+              if (!hitBarrel) {
+                const wl = this.getWaterLevel();
+                if (hit.object === this.world.oceanMesh || (wl > -500 && hit.point.y <= wl + 0.28)) {
+                  this.physicsVfx?.spawnImpact(hit.point.x, wl, hit.point.z, 'water');
+                  emitWaterRipple(hit.point.x, hit.point.z, 1.35);
+                } else {
+                  const surf = this.getFootstepSurface(hit.point.x, hit.point.y, hit.point.z);
+                  this.physicsVfx?.spawnImpact(
+                    hit.point.x,
+                    hit.point.y,
+                    hit.point.z,
+                    surf === 'metal' || surf === 'concrete' ? 'metal' : 'dirt'
+                  );
+                }
               }
             }
           }
@@ -7222,7 +9030,15 @@ export class FirestormEngine {
     }
   }
 
-  private damageBot(bot: BotActor, rawDamage: number, isHeadshot: boolean, fromPlayer: boolean) {
+  private damageBot(
+    bot: BotActor,
+    rawDamage: number,
+    isHeadshot: boolean,
+    fromPlayer: boolean,
+    isExplosion = false,
+    expX?: number,
+    expZ?: number
+  ) {
     if (!bot.alive) return;
     const armorRed = bot.isDowned ? 0 : isHeadshot ? bot.helmetLv * 0.14 : bot.vestLv * 0.16;
     const dmg = Math.max(4, Math.round(rawDamage * (1 - armorRed)));
@@ -7244,6 +9060,8 @@ export class FirestormEngine {
       const killedOptimistic = bot.isDowned
         ? (bot.downedHp ?? 80) - dmg <= 0
         : !canKnockDown && bot.hp - dmg <= 0;
+      const willDownOptimistic =
+        !bot.isDowned && canKnockDown && bot.hp - dmg <= 0;
       this.hitMarkerState = {
         active: true,
         isHeadshot,
@@ -7254,9 +9072,18 @@ export class FirestormEngine {
       gameAudio.playHitmarker(isHeadshot, killedOptimistic);
       if (isHeadshot) {
         gameAudio.playCapa();
-        if (!killedOptimistic) {
+        if (!killedOptimistic && !willDownOptimistic) {
           this.emitCapaBanner();
         }
+      }
+      const dToBot = Math.hypot(bot.x - this.playerX, bot.z - this.playerZ);
+      if (!killedOptimistic && dToBot < 28 && (isHeadshot || Math.random() < 0.25)) {
+        gameAudio.playBotVoiceReaction(
+          isHeadshot ? 'headshot' : 'pain',
+          dToBot,
+          this.getSpatialAudioPan(bot.x, bot.z),
+          bot.rig.characterId
+        );
       }
     }
 
@@ -7331,18 +9158,28 @@ export class FirestormEngine {
     } else {
       bot.hp -= dmg;
       if (bot.hp > 0) return;
-      if (canKnockDown) {
+      // Headshot/capa can either knock down (deitado) OR instant-kill!
+      const shouldKnockDown = canKnockDown && (!isHeadshot || Math.random() < 0.65);
+      if (shouldKnockDown) {
         bot.hp = 1;
         bot.downedHp = 80;
         this.setBotDownedState(bot, true);
-        gameAudio.playDownedSfx();
+        const dBot = Math.hypot(bot.x - this.playerX, bot.z - this.playerZ);
+        const panBot = this.getSpatialAudioPan(bot.x, bot.z);
+        if (bot.isAlly) {
+          gameAudio.playDownedSfx(this.teamSize !== 'solo', dBot, panBot, bot.rig.characterId);
+        } else {
+          gameAudio.playEnemyDownedSfx(dBot, panBot, bot.rig.characterId);
+        }
         const wName = fromPlayer ? this.getActiveWeaponSpec().name : 'Derrubado';
         if (fromPlayer) {
           this.callbacks.onKillBanner?.({
             id: `down_${Date.now()}_${Math.random()}`,
-            kind: 'capa',
+            kind: 'down',
             title: 'DEITOU!',
-            subtitle: `${bot.name} DE QUATRO · FINALIZE!`,
+            subtitle: isHeadshot
+              ? `CAPA! · ${bot.name} · FINALIZE!`
+              : `${bot.name} DE QUATRO · FINALIZE!`,
             streak: 0,
             isHeadshot,
           });
@@ -7362,7 +9199,7 @@ export class FirestormEngine {
     bot.alive = false;
     bot.hp = 0;
     this.setBotDownedState(bot, false);
-    bot.rig.root.visible = false;
+    this.startBotDeathAnim(bot, isHeadshot, isExplosion);
     if (this.matchMode === 'treinamento') {
       bot.respawnTimer = bot.isTrainingDummy ? 1.5 : 2.5;
     }
@@ -7409,6 +9246,11 @@ export class FirestormEngine {
   }
 
   private damagePlayer(rawDamage: number, attackerName: string, isHeadshot = false, ignoreArmor = false) {
+    if (this.mapId === 'sandbox') {
+      this.hp = this.maxHp;
+      this.isDowned = false;
+      return;
+    }
     if (this.hp <= 0 || this.phase === 'ended') return;
     if (this.matchMode === 'gladiadores' && (this.gladRoundCountdown > 0 || this.gladResetTimer > 0)) return;
 
@@ -7419,7 +9261,7 @@ export class FirestormEngine {
       if (attackerName === 'Zona Segura') {
         gameAudio.playZoneTick();
       } else {
-        gameAudio.playPlayerHit(false);
+        gameAudio.playPlayerHit(false, false);
       }
       if (this.downedHp <= 0) {
         this.handleDownedBleedout(attackerName);
@@ -7427,6 +9269,7 @@ export class FirestormEngine {
       return;
     }
 
+    const hadArmor = !ignoreArmor && (isHeadshot ? this.helmetLv > 0 : this.vestLv > 0);
     let dmg = rawDamage;
     if (!ignoreArmor) {
       if (isHeadshot && this.helmetLv > 0) {
@@ -7451,7 +9294,7 @@ export class FirestormEngine {
     if (attackerName === 'Zona Segura') {
       gameAudio.playZoneTick();
     } else {
-      gameAudio.playPlayerHit(isHeadshot);
+      gameAudio.playPlayerHit(isHeadshot, hadArmor);
     }
 
     if (this.hp <= 0) {
@@ -7506,7 +9349,7 @@ export class FirestormEngine {
       this.mouseDownLeft = false;
       this.mouseDownRight = false;
       this.killerName = attackerName;
-      gameAudio.playDownedSfx();
+      gameAudio.playDownedSfx(this.teamSize !== 'solo');
       this.releasePointerLock();
       this.pushKillFeed({
         killer: attackerName,
@@ -7535,7 +9378,10 @@ export class FirestormEngine {
       const smooth = 1 - Math.exp(-12 * dt);
       for (const bot of this.bots) {
         if (!bot.alive) {
-          bot.rig.root.visible = false;
+          this.updateDeadBotAnim(bot, dt, elapsed);
+          continue;
+        }
+        if (this.updateBotBlastAnim(bot, dt, elapsed)) {
           continue;
         }
         if (bot.inPlane) {
@@ -7630,9 +9476,11 @@ export class FirestormEngine {
     for (let botIdx = 0; botIdx < this.bots.length; botIdx++) {
       const bot = this.bots[botIdx];
       if (!bot.alive) {
+        this.updateDeadBotAnim(bot, dt, elapsed);
         if (this.matchMode === 'treinamento' && bot.respawnTimer !== undefined && bot.respawnTimer > 0) {
           bot.respawnTimer -= dt;
           if (bot.respawnTimer <= 0) {
+            this.resetBotAnimState(bot);
             bot.alive = true;
             bot.hp = bot.maxHp;
             this.setBotDownedState(bot, false);
@@ -7652,6 +9500,9 @@ export class FirestormEngine {
             });
           }
         }
+        continue;
+      }
+      if (this.updateBotBlastAnim(bot, dt, elapsed)) {
         continue;
       }
 
@@ -7776,7 +9627,7 @@ export class FirestormEngine {
             if (this.onlineBridge) {
               bot.hp = 0;
               bot.alive = false;
-              bot.rig.root.visible = false;
+              this.startBotDeathAnim(bot, false, false);
               this.onlineBridge.sendBotEnvDeath({
                 botId: bot.id,
                 botName: bot.name,
@@ -7789,7 +9640,7 @@ export class FirestormEngine {
               });
             } else {
               bot.alive = false;
-              bot.rig.root.visible = false;
+              this.startBotDeathAnim(bot, false, false);
               this.pushKillFeed({
                 killer: 'Zona Segura',
                 victim: bot.name,
@@ -7811,7 +9662,7 @@ export class FirestormEngine {
             bot.alive = false;
             bot.hp = 0;
             this.setBotDownedState(bot, false);
-            bot.rig.root.visible = false;
+            this.startBotDeathAnim(bot, false, false);
             this.onlineBridge.sendBotEnvDeath({
               botId: bot.id,
               botName: bot.name,
@@ -7826,7 +9677,7 @@ export class FirestormEngine {
             bot.alive = false;
             bot.hp = 0;
             this.setBotDownedState(bot, false);
-            bot.rig.root.visible = false;
+            this.startBotDeathAnim(bot, false, false);
             this.pushKillFeed({
               killer: 'Sangramento',
               victim: bot.name,
@@ -8110,6 +9961,9 @@ export class FirestormEngine {
 
             const hitRoll = Math.random();
             const hitChance = (targetIsPlayer || targetRemoteUid ? 0.28 : 0.4) * diffMult;
+            if (!bot.isAlly && (!targetIsPlayer || hitRoll >= hitChance)) {
+              this.maybePlayBulletWhiz(_v1.x, _v1.y, _v1.z, _v2.x, _v2.y, _v2.z);
+            }
             if (hitRoll < hitChance) {
               const isHeadshot =
                 Math.random() < (0.15 + (bot.vy > 0 ? 0.25 : 0) + (bot.isCrouching ? 0.15 : 0)) * diffMult;
@@ -8167,7 +10021,7 @@ export class FirestormEngine {
                   targetBot.alive = false;
                   targetBot.hp = 0;
                   this.setBotDownedState(targetBot, false);
-                  targetBot.rig.root.visible = false;
+                  this.startBotDeathAnim(targetBot, isHeadshot, false);
                   bot.kills += 1;
                   if (this.matchMode === 'treinamento') {
                     targetBot.respawnTimer = 2.5;
@@ -8364,6 +10218,12 @@ export class FirestormEngine {
         ? 38
         : this.mapId === 'laguna'
         ? LAGUNA_ISLAND_RADIUS - 4
+        : this.mapId === 'metropole'
+        ? METROPOLE_RADIUS - 4
+        : this.mapId === 'ruina'
+        ? RUINA_RADIUS - 4
+        : this.mapId === 'sandbox'
+        ? SANDBOX_RADIUS - 4
         : this.mapId === 'bermuda2'
         ? BERMUDA2_ISLAND_RADIUS - 4
         : ISLAND_RADIUS - 4;
@@ -8383,6 +10243,9 @@ export class FirestormEngine {
 
     if (this.world) {
       for (const box of this.world.colliders) {
+        // True 3D vertical bounds: walk cleanly OVER rubble/slabs and UNDER ceilings/upper floors!
+        if (currentY >= box.maxY - 0.16) continue;
+        if (box.minY !== undefined && currentY + 1.65 <= box.minY) continue;
         const cx = THREE.MathUtils.clamp(x, box.minX, box.maxX);
         const cz = THREE.MathUtils.clamp(z, box.minZ, box.maxZ);
         const dx = x - cx;
@@ -8464,6 +10327,287 @@ export class FirestormEngine {
     }
   }
 
+  private getDestructionCallbacks() {
+    return {
+      onTremor: (intensity: number, duration = 1.6) => {
+        this.tremorIntensity = Math.min(1.65, Math.max(this.tremorIntensity, intensity));
+        this.tremorTimer = Math.max(this.tremorTimer, duration);
+      },
+      onCollapseAudio: (bx: number, _by: number, bz: number, intensity: number) => {
+        const d = Math.hypot(bx - this.playerX, bz - this.playerZ);
+        gameAudio.playBuildingCollapseRumble(intensity, d, this.getSpatialAudioPan(bx, bz));
+      },
+      onPartBreakAudio: (bx: number, _by: number, bz: number) => {
+        const d = Math.hypot(bx - this.playerX, bz - this.playerZ);
+        gameAudio.playPartBreak(d, this.getSpatialAudioPan(bx, bz));
+      },
+      onCrushArea: (bx: number, _by: number, bz: number, radius: number, dmg: number) => {
+        for (const bot of this.bots) {
+          if (!bot.alive) continue;
+          const d = Math.hypot(bot.x - bx, bot.z - bz);
+          if (d < radius) {
+            const cDmg = Math.round(dmg * (1 - d / radius));
+            this.damageBot(bot, cDmg, false, true, true, bx, bz);
+            this.spawnDamageNumber(bot.x, bot.y + 1.8, bot.z, cDmg, false);
+          }
+        }
+        const dp = Math.hypot(this.playerX - bx, this.playerZ - bz);
+        if (dp < radius * 0.72 && this.phase === 'combat') {
+          this.damagePlayer(Math.round(dmg * 0.45 * (1 - dp / (radius * 0.72))), 'Desmoronamento', false, false);
+        }
+      },
+      onBanner: (text: string) => {
+        this.collapseBanner = text;
+        this.collapseBannerTimer = 3.2;
+        this.publishHud();
+      },
+    };
+  }
+
+  private updateC4Charges(dt: number) {
+    const dest = this.world?.destructibleSystem;
+    const mt = this.world?.megaTower;
+    for (let i = this.c4Charges.length - 1; i >= 0; i--) {
+      const c = this.c4Charges[i];
+      if (!c.stuck) {
+        const prevX = c.x;
+        const prevY = c.y;
+        const prevZ = c.z;
+        c.vy -= 18 * dt;
+        c.x += c.vx * dt;
+        c.y += c.vy * dt;
+        c.z += c.vz * dt;
+
+        // 1. Stick onto ANY 100-story Mega Tower pillar, wall, closed door, shaft wall, or floor slab (swept!)
+        const towerHit = mt?.findC4SurfaceHit(prevX, prevY, prevZ, c.x, c.y, c.z, 0.24);
+        if (towerHit) {
+          c.x = towerHit.x;
+          c.y = towerHit.y;
+          c.z = towerHit.z;
+          c.stuck = true;
+          c.stuckOnTower = true;
+          c.stuckTowerPillarId = towerHit.pillarId;
+          c.vx = 0;
+          c.vy = 0;
+          c.vz = 0;
+          c.mesh.quaternion.setFromUnitVectors(
+            new THREE.Vector3(0, 1, 0),
+            new THREE.Vector3(towerHit.nx, towerHit.ny, towerHit.nz)
+          );
+          gameAudio.playC4Plant();
+        } else {
+          // 2. Swept check against destructible building pillars, walls, and slabs
+          let hitPart = null;
+          if (dest) {
+            const steps = 4;
+            for (let s = 1; s <= steps; s++) {
+              const t = s / steps;
+              const sx = prevX + (c.x - prevX) * t;
+              const sy = prevY + (c.y - prevY) * t;
+              const sz = prevZ + (c.z - prevZ) * t;
+              hitPart = dest.findSurfaceHit(sx, sy, sz, 0.28);
+              if (hitPart) {
+                c.x = sx;
+                c.y = sy;
+                c.z = sz;
+                break;
+              }
+            }
+          }
+          if (hitPart) {
+            c.stuck = true;
+            c.stuckPartId = hitPart.id;
+            c.vx = 0;
+            c.vy = 0;
+            c.vz = 0;
+            gameAudio.playC4Plant();
+          } else {
+            // 2B. Stick cleanly to Fortnite-style player builds (Madeira/Ferro/Aço)!
+            const buildHit = this.buildSystem?.findC4SurfaceHit(prevX, prevY, prevZ, c.x, c.y, c.z, 0.24);
+            if (buildHit) {
+              c.x = buildHit.x;
+              c.y = buildHit.y;
+              c.z = buildHit.z;
+              c.stuck = true;
+              c.vx = 0;
+              c.vy = 0;
+              c.vz = 0;
+              c.mesh.quaternion.setFromUnitVectors(
+                new THREE.Vector3(0, 1, 0),
+                new THREE.Vector3(buildHit.nx, buildHit.ny, buildHit.nz)
+              );
+              gameAudio.playC4Plant();
+            } else {
+              // 3. Stick cleanly onto ANY floor deck, stair ramp, rooftop, rubble, or terrain!
+              const gy = this.getTerrainHeight(c.x, c.z, Math.max(prevY, c.y)) + 0.12;
+              if (c.y <= gy && prevY >= gy - 0.85) {
+                c.y = gy;
+                c.stuck = true;
+                c.vx = 0;
+                c.vy = 0;
+                c.vz = 0;
+                c.mesh.quaternion.identity();
+              }
+            }
+          }
+        }
+        c.mesh.position.set(c.x, c.y, c.z);
+      } else if (c.stuckOnTower && mt && mt.collapseState !== 'standing') {
+        // Release stuck C4 if the 100-story tower begins collapsing so it tumbles down!
+        c.stuck = false;
+        c.stuckOnTower = false;
+        c.stuckTowerPillarId = undefined;
+      } else if (c.stuckTowerPillarId && mt) {
+        const hostPillar = mt.pillars.find((p) => p.id === c.stuckTowerPillarId);
+        if (hostPillar && hostPillar.broken) {
+          c.stuck = false;
+          c.stuckTowerPillarId = undefined;
+        }
+      } else if (c.stuckPartId && dest) {
+        const host = dest.parts.find((p) => p.id === c.stuckPartId);
+        if (host && host.state === 'falling') {
+          c.x = host.mesh.position.x;
+          c.y = host.mesh.position.y;
+          c.z = host.mesh.position.z;
+          c.mesh.position.set(c.x, c.y, c.z);
+        }
+      }
+
+      // Faster blinking red LED when detonator triggered!
+      c.blinkPhase += dt * (c.detonateTimer >= 0 ? 32 : 6.5);
+      const blinkOn = Math.sin(c.blinkPhase) > 0;
+      c.ledMat.color.setHex(blinkOn ? 0xff2222 : 0x450a0a);
+
+      if (c.detonateTimer >= 0) {
+        c.detonateTimer -= dt;
+        if (c.detonateTimer <= 0) {
+          this.matchGroup.remove(c.mesh);
+          this.c4Charges.splice(i, 1);
+          // Rebalanced tactical C4 (NOT overpowered): takes multiple charges to topple a skyscraper!
+          this.triggerExplosion(c.x, c.y + 0.25, c.z, 7.6, 118, true, true, true);
+          this.publishHud();
+        }
+      }
+    }
+  }
+
+  private updateDestructibleBuildings(dt: number) {
+    const dest = this.world?.destructibleSystem;
+    let ridingCollapse = false;
+    let landedFromCollapse = false;
+    if (dest) {
+      const dRes = dest.update(
+        dt,
+        (x, z) => this.getTerrainHeight(x, z, undefined, true),
+        this.getDestructionCallbacks(),
+        { x: this.playerX, y: this.playerY, z: this.playerZ }
+      );
+      if (dRes.ridingCollapse || dRes.landedFromCollapse) {
+        this.playerX += dRes.rideDeltaX;
+        this.playerY += dRes.rideDeltaY;
+        this.playerZ += dRes.rideDeltaZ;
+        if (dRes.ridingCollapse) {
+          ridingCollapse = true;
+          this.playerVy = Math.max(0, this.playerVy);
+          this.isGrounded = true;
+        }
+        if (dRes.landedFromCollapse) landedFromCollapse = true;
+      }
+    }
+    const mt = this.world?.megaTower;
+    if (mt) {
+      const destCb = this.getDestructionCallbacks();
+      const res = mt.update(dt, this.playerX, this.playerY, this.playerZ, {
+        ...destCb,
+        onSpawnMinicubes: (mx, my, mz, count, color, power) =>
+          this.world?.destructibleSystem?.spawnDebrisBurst(mx, my, mz, count, color, power),
+        onSpawnDust: (mx, my, mz, count, scale, outward) =>
+          this.world?.destructibleSystem?.spawnDustPlume(mx, my, mz, count, scale, outward),
+      });
+      if (
+        res.ridingCollapse ||
+        res.landedFromCollapse ||
+        Math.abs(res.playerRideDeltaY) > 0.0001 ||
+        Math.abs(res.playerRideDeltaX) > 0.0001 ||
+        Math.abs(res.playerRideDeltaZ) > 0.0001
+      ) {
+        this.playerX += res.playerRideDeltaX;
+        this.playerY += res.playerRideDeltaY;
+        this.playerZ += res.playerRideDeltaZ;
+        this.playerVy = Math.max(0, this.playerVy);
+        this.isGrounded = true;
+        if (res.ridingCollapse) ridingCollapse = true;
+        if (res.landedFromCollapse) landedFromCollapse = true;
+      }
+      if (res.arrivedFloor !== null) {
+        gameAudio.playPickup();
+        this.collapseBanner = `CHEGOU AO ${res.arrivedFloor}º ANDAR (${(res.arrivedFloor - 1) * 4}m)!`;
+        this.collapseBannerTimer = 2.4;
+      }
+
+      // Track live prompts for HUD
+      const nearDoor = mt.findNearbyDoor(this.playerX, this.playerY, this.playerZ);
+      this.lastNearbyDoorLabel = nearDoor
+        ? `${nearDoor.isOpen ? 'FECHAR' : 'ABRIR'} ${nearDoor.label} [F]`
+        : null;
+      if (mt.isPlayerInsideCab(this.playerX, this.playerY, this.playerZ)) {
+        const st = mt.getElevatorState();
+        this.lastNearbyElevatorLabel = `SELETOR DE ANDARES (${st.currentFloor}/100) [F]`;
+      } else if (mt.isPlayerNearElevatorCall(this.playerX, this.playerY, this.playerZ)) {
+        const playerFloor = Math.max(1, Math.min(mt.floors, Math.round((this.playerY - mt.baseY) / mt.floorHeight) + 1));
+        const st = mt.getElevatorState();
+        this.lastNearbyElevatorLabel =
+          st.currentFloor === playerFloor
+            ? `ENTRAR / ANDARES (${st.currentFloor}/100) [F]`
+            : `CHAMAR ELEVADOR (${st.currentFloor}→${playerFloor}) [F]`;
+      } else {
+        this.lastNearbyElevatorLabel = null;
+      }
+    } else {
+      this.lastNearbyDoorLabel = null;
+      this.lastNearbyElevatorLabel = null;
+    }
+
+    this.isRidingCollapse = ridingCollapse;
+    if (ridingCollapse) {
+      this.camShakeAmount = Math.max(this.camShakeAmount, 0.28);
+    }
+    if (landedFromCollapse) {
+      this.camShakeAmount = Math.min(1.15, this.camShakeAmount + 0.92);
+      this.tremorIntensity = Math.max(this.tremorIntensity, 1.5);
+      this.tremorTimer = Math.max(this.tremorTimer, 1.6);
+      gameAudio.playLand('concrete');
+    }
+
+    // Update Fortnite-style build preview & collapse physics
+    if (this.buildSystem) {
+      if (this.buildModeActive && this.phase === 'combat' && !this.activeVehicle) {
+        const placement = this.buildSystem.computePlacement(
+          this.playerX,
+          this.playerY,
+          this.playerZ,
+          this.camYaw,
+          this.camPitch,
+          this.buildPiece
+        );
+        const canAfford = this.mapId === 'sandbox' || this.buildMats[this.buildMaterial] >= BUILD_COST;
+        const valid = canAfford && this.buildSystem.canPlaceAt(placement.key);
+        this.buildSystem.updatePreview(
+          true,
+          this.buildPiece,
+          placement.x,
+          placement.y,
+          placement.z,
+          placement.yaw,
+          valid
+        );
+      } else {
+        this.buildSystem.updatePreview(false, this.buildPiece, 0, 0, 0, 0, false);
+      }
+      this.buildSystem.update(dt, (x, z) => this.getTerrainHeight(x, z, undefined, true));
+    }
+  }
+
   private triggerExplosion(
     x: number,
     y: number,
@@ -8471,7 +10615,8 @@ export class FirestormEngine {
     radius: number,
     maxDmg: number,
     fromPlayer: boolean,
-    hurtBots = true
+    hurtBots = true,
+    isC4 = false
   ) {
     const distToPlayer = Math.hypot(x - this.playerX, z - this.playerZ);
     const pan = this.getSpatialAudioPan(x, z);
@@ -8490,30 +10635,126 @@ export class FirestormEngine {
 
     const sphere = new THREE.Mesh(
       new THREE.SphereGeometry(1, 16, 12),
-      new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.88 })
+      new THREE.MeshBasicMaterial({ color: isC4 ? 0xfbbf24 : 0xf97316, transparent: true, opacity: 0.92 })
     );
     sphere.position.set(x, y, z);
     this.matchGroup.add(sphere);
-    this.explosions.push({ mesh: sphere, life: 0, maxLife: 0.48 });
+    this.explosions.push({ mesh: sphere, life: 0, maxLife: isC4 ? 0.62 : 0.48 });
 
-    // Damage bots (skip allies on player's own grenade)
+    // Shockwave ring, tumbling burning debris, flying sparks & water geyser!
+    this.physicsVfx?.spawnExplosionBurst(x, y, z, radius);
+    const waterLvl = this.getWaterLevel();
+    if (waterLvl > -500 && y <= waterLvl + 2.5) {
+      emitWaterRipple(x, z, 2.5);
+      this.physicsVfx?.spawnWaterSplash(x, waterLvl, z, 24, 1.9);
+    }
+
+    // Apply structural destruction & cascading collapse physics to nearby buildings AND the 100-story Mega Tower!
+    const destCb = this.getDestructionCallbacks();
+    if (this.world?.destructibleSystem) {
+      this.world.destructibleSystem.applyExplosion(
+        x,
+        y,
+        z,
+        radius,
+        maxDmg,
+        isC4,
+        destCb
+      );
+    }
+    if (this.world?.megaTower) {
+      this.world.megaTower.applyExplosion(x, y, z, radius, maxDmg, isC4, {
+        ...destCb,
+        onSpawnMinicubes: (mx, my, mz, count, color, power) =>
+          this.world?.destructibleSystem?.spawnDebrisBurst(mx, my, mz, count, color, power),
+        onSpawnDust: (mx, my, mz, count, scale, outward) =>
+          this.world?.destructibleSystem?.spawnDustPlume(mx, my, mz, count, scale, outward),
+      });
+    }
+    if (this.buildSystem) {
+      this.buildSystem.applyExplosion(x, y, z, radius, maxDmg, isC4, this.getBuildCallbacks());
+    }
+
+    // Distance-scaled camera shake & tremor (big sustained tremor reserved for falling skyscrapers!)
+    if (distToPlayer < (isC4 ? 52 : 45)) {
+      const shakeRadius = isC4 ? 52 : 45;
+      this.camShakeAmount = Math.min(1.05, this.camShakeAmount + (1 - distToPlayer / shakeRadius) * (isC4 ? 0.72 : 0.85));
+      if (isC4) {
+        this.tremorIntensity = Math.max(this.tremorIntensity, (1 - distToPlayer / 65) * 0.42);
+        this.tremorTimer = Math.max(this.tremorTimer, 0.48);
+      }
+    }
+
+    // Damage & physically knock back bots (skip allies on player's own grenade)
     if (hurtBots) {
       for (const bot of this.bots) {
         if (!bot.alive) continue;
         if (fromPlayer && bot.isAlly) continue;
-        const d = Math.hypot(bot.x - x, bot.z - z);
+        const dx = bot.x - x;
+        const dz = bot.z - z;
+        const d = Math.hypot(dx, dz);
         if (d < radius) {
-          const dmg = Math.round(maxDmg * (1 - d / radius));
-          this.damageBot(bot, dmg, false, fromPlayer);
+          const falloff = 1 - d / radius;
+          const dmg = Math.round(maxDmg * falloff);
+          // Push bot outward from blast center
+          const nx = d > 0.05 ? dx / d : 1;
+          const nz = d > 0.05 ? dz / d : 0;
+          const pushed = this.resolveCollisions(
+            bot.x + nx * falloff * 2.4,
+            bot.z + nz * falloff * 2.4,
+            0.45,
+            bot.y
+          );
+          bot.x = pushed.x;
+          bot.z = pushed.z;
+          this.damageBot(bot, dmg, false, fromPlayer, true, x, z);
+          if (bot.alive && !bot.isDowned && falloff > 0.14) {
+            bot.blastDuration = 1.1 + falloff * 0.45;
+            bot.blastAnimTimer = bot.blastDuration;
+            bot.blastVx = nx * (5.2 + falloff * 7.8);
+            bot.blastVy = 5.4 + falloff * 3.6;
+            bot.blastVz = nz * (5.2 + falloff * 7.8);
+            bot.blastImpactDone = false;
+            const dBot = Math.hypot(bot.x - this.playerX, bot.z - this.playerZ);
+            if (dBot < 26) {
+              gameAudio.playBombLaunchVoice(
+                dBot,
+                this.getSpatialAudioPan(bot.x, bot.z),
+                bot.rig.characterId
+              );
+            }
+          }
           if (fromPlayer) this.spawnDamageNumber(bot.x, bot.y + 1.8, bot.z, dmg, false);
         }
       }
     }
 
-    // Damage player
+    // Damage & launch player with authored bomb animation (no ragdoll)
     if (distToPlayer < radius && this.phase === 'combat') {
-      const dmg = Math.round(maxDmg * 0.7 * (1 - distToPlayer / radius));
+      const falloff = 1 - distToPlayer / radius;
+      const dmg = Math.round(maxDmg * 0.7 * falloff);
+      const nx = distToPlayer > 0.05 ? (this.playerX - x) / distToPlayer : 0;
+      const nz = distToPlayer > 0.05 ? (this.playerZ - z) / distToPlayer : 1;
+      this.playerKnockVx += nx * falloff * 11.5;
+      this.playerKnockVz += nz * falloff * 11.5;
+      this.playerVy = Math.max(this.playerVy, 4.2 * falloff);
       this.damagePlayer(dmg, 'Explosão', false, false);
+      if (
+        this.phase === 'combat' &&
+        this.hp > 0 &&
+        !this.isDowned &&
+        !this.activeVehicle &&
+        this.playerRig &&
+        falloff > 0.16
+      ) {
+        gameAudio.playBombLaunchVoice(0, 0, this.lobbyCharacterId);
+        this.playerBlastDuration = 1.15 + falloff * 0.45;
+        this.playerBlastTimer = this.playerBlastDuration;
+        this.playerBlastVx = nx * (5.6 + falloff * 7.6);
+        this.playerBlastVy = 5.4 + falloff * 3.4;
+        this.playerBlastVz = nz * (5.6 + falloff * 7.6);
+        this.playerBlastImpactDone = false;
+      }
     }
   }
 
@@ -8688,7 +10929,7 @@ export class FirestormEngine {
   }
 
   private updateSafeZone(dt: number) {
-    if (this.matchMode === 'gladiadores' || this.matchMode === 'treinamento') {
+    if (this.matchMode === 'gladiadores' || this.matchMode === 'treinamento' || this.mapId === 'sandbox') {
       return;
     }
     const phaseCfg = SAFE_ZONE_PHASES[Math.min(this.zonePhaseIdx, SAFE_ZONE_PHASES.length - 1)];
@@ -8740,6 +10981,27 @@ export class FirestormEngine {
           this.damagePlayer(phaseCfg.damagePerSec, 'Zona Segura', false, true);
         }
       }
+    }
+  }
+
+  private maybePlayBulletWhiz(sx: number, sy: number, sz: number, ex: number, ey: number, ez: number) {
+    if (this.phase !== 'combat' || this.hp <= 0) return;
+    const dx = ex - sx;
+    const dy = ey - sy;
+    const dz = ez - sz;
+    const lenSq = dx * dx + dy * dy + dz * dz;
+    if (lenSq < 4) return;
+    const px = this.playerX;
+    const py = this.playerY + 1.4;
+    const pz = this.playerZ;
+    const t = Math.max(0, Math.min(1, ((px - sx) * dx + (py - sy) * dy + (pz - sz) * dz) / lenSq));
+    if (t < 0.08 || t > 0.98) return;
+    const cx = sx + dx * t;
+    const cy = sy + dy * t;
+    const cz = sz + dz * t;
+    const dist = Math.hypot(cx - px, cy - py, cz - pz);
+    if (dist > 0.4 && dist < 5.5) {
+      gameAudio.playBulletWhiz(dist, this.getSpatialAudioPan(cx, cz));
     }
   }
 
@@ -8925,12 +11187,20 @@ export class FirestormEngine {
       streakTitle = 'KILL!';
     }
 
-    gameAudio.playKillStreak(this.killStreak, isHeadshot, {
+    const announcerSpoke = gameAudio.playKillStreak(this.killStreak, isHeadshot, {
       isFirstBlood,
       totalKills: this.kills,
     });
     if (isHeadshot) {
       gameAudio.playCapa();
+    }
+    if (!announcerSpoke) {
+      gameAudio.playPlayerVoice('kill_1', {
+        volume: 0.76,
+        delaySec: 0.45,
+        cooldownMs: 3600,
+        skipFormantFallback: true,
+      });
     }
 
     this.callbacks.onKillBanner?.({
@@ -8963,6 +11233,85 @@ export class FirestormEngine {
     }
   }
 
+  private resetBotAnimState(bot: BotActor) {
+    bot.deathAnimTimer = -1;
+    bot.blastAnimTimer = 0;
+    bot.blastImpactDone = false;
+    bot.rig.bodyPivot.position.set(0, 0, 0);
+    bot.rig.bodyPivot.rotation.set(0, 0, 0);
+  }
+
+  private startBotDeathAnim(bot: BotActor, isHeadshot = false, isExplosion = false) {
+    bot.blastAnimTimer = 0;
+    bot.deathAnimTimer = 0;
+    bot.deathKind = isExplosion ? 'explosion' : isHeadshot ? 'headshot' : 'body';
+    bot.rig.root.visible = true;
+    bot.rig.root.position.set(bot.x, bot.y, bot.z);
+    bot.rig.root.rotation.y = bot.yaw;
+  }
+
+  private updateDeadBotAnim(bot: BotActor, dt: number, elapsed: number) {
+    if (bot.deathAnimTimer === undefined || bot.deathAnimTimer < 0) {
+      bot.rig.root.visible = false;
+      return;
+    }
+    const maxStay = this.matchMode === 'treinamento' ? (bot.isTrainingDummy ? 1.45 : 2.4) : 120;
+    bot.deathAnimTimer += dt;
+    if (bot.deathAnimTimer > maxStay) {
+      bot.rig.root.visible = false;
+      return;
+    }
+    bot.rig.root.visible = true;
+    bot.rig.root.position.set(bot.x, bot.y, bot.z);
+    bot.rig.root.rotation.y = bot.yaw;
+    animateCharacterRig(bot.rig, elapsed, 0, {
+      deathProgress: Math.min(1, bot.deathAnimTimer / 1.05),
+      deathKind: bot.deathKind ?? 'body',
+    });
+  }
+
+  private updateBotBlastAnim(bot: BotActor, dt: number, elapsed: number): boolean {
+    if (!bot.blastAnimTimer || bot.blastAnimTimer <= 0) return false;
+    const dur = Math.max(0.1, bot.blastDuration ?? 1.25);
+    bot.blastAnimTimer = Math.max(0, bot.blastAnimTimer - dt);
+    const prog = 1 - bot.blastAnimTimer / dur;
+    if (prog < 0.72) {
+      bot.blastVy = (bot.blastVy ?? 0) - 19 * dt;
+      const drag = Math.exp(-(prog > 0.44 ? 6.5 : 1.1) * dt);
+      bot.blastVx = (bot.blastVx ?? 0) * drag;
+      bot.blastVz = (bot.blastVz ?? 0) * drag;
+      const res = this.resolveCollisions(
+        bot.x + bot.blastVx * dt,
+        bot.z + bot.blastVz * dt,
+        0.45,
+        bot.y
+      );
+      bot.x = res.x;
+      bot.z = res.z;
+      const gy = this.getTerrainHeight(bot.x, bot.z, bot.y);
+      bot.y += bot.blastVy * dt;
+      if (bot.y <= gy) {
+        bot.y = gy;
+        if (!bot.blastImpactDone && prog > 0.2) {
+          bot.blastImpactDone = true;
+          this.physicsVfx?.spawnDustPuff(bot.x, gy, bot.z, 0x8f846a, 0.8);
+          const dist = Math.hypot(bot.x - this.playerX, bot.z - this.playerZ);
+          if (dist < 32) {
+            gameAudio.playRagdollImpact(0.75, false, dist, this.getSpatialAudioPan(bot.x, bot.z));
+          }
+        }
+        bot.blastVy = 0;
+      }
+    }
+    bot.rig.root.visible = true;
+    bot.rig.root.position.set(bot.x, bot.y, bot.z);
+    bot.rig.root.rotation.y = bot.yaw;
+    animateCharacterRig(bot.rig, elapsed, 0, {
+      blastProgress: Math.min(1, prog),
+    });
+    return true;
+  }
+
   private eliminateFinalDownedBotsIfNoStanding() {
     if (this.matchMode === 'treinamento' || this.matchMode === 'gladiadores') return;
     const anyStandingEnemyBot = this.bots.some((b) => b.alive && !b.isAlly && !b.isDowned);
@@ -8973,7 +11322,7 @@ export class FirestormEngine {
         b.alive = false;
         b.hp = 0;
         this.setBotDownedState(b, false);
-        b.rig.root.visible = false;
+        this.startBotDeathAnim(b, false, false);
         this.pushKillFeed({
           killer: this.localPlayerName,
           victim: b.name,
@@ -9206,6 +11555,7 @@ export class FirestormEngine {
   private finishMatch(booyah: boolean) {
     if (this.phase === 'ended') return;
     gameAudio.setBattleBusMusic(false, true);
+    gameAudio.stopAirborneWind();
     if (this.activeVehicle) {
       this.exitVehicle();
     }
@@ -9223,6 +11573,16 @@ export class FirestormEngine {
     this.mouseDownRight = false;
     if (this.playerRig) {
       this.playerRig.root.visible = true;
+      if (!booyah && !this.abandoned) {
+        const isExpDeath =
+          this.killerName === 'Explosão' ||
+          this.killerName === 'Barril' ||
+          this.killerName === 'Granada';
+        gameAudio.playPlayerDeath(isExpDeath);
+        this.playerBlastTimer = 0;
+        this.playerDeathAnimTimer = 0;
+        this.playerDeathKind = isExpDeath ? 'explosion' : 'body';
+      }
     }
     this.camera.fov = 62;
     this.camera.updateProjectionMatrix();
@@ -9339,6 +11699,47 @@ export class FirestormEngine {
       medkits: this.medkits,
       glooWalls: this.glooWallsCount,
       grenades: this.grenadesCount,
+      c4Count: this.c4Count,
+      activeC4Count: this.c4Charges.filter((c) => c.detonateTimer < 0).length,
+      collapseBanner: this.collapseBanner,
+      elevatorMenuOpen: this.isElevatorMenuOpen,
+      elevatorState: this.world?.megaTower
+        ? (() => {
+            const s = this.world.megaTower.getElevatorState();
+            return {
+              currentFloor: s.currentFloor,
+              targetFloor: s.targetFloor,
+              moving: s.moving,
+              altitude: s.altitude,
+              floors: s.floors,
+            };
+          })()
+        : null,
+      nearbyDoorLabel: this.lastNearbyDoorLabel,
+      nearbyElevatorLabel: this.lastNearbyElevatorLabel,
+      buildState: this.buildSystem
+        ? (() => {
+            const p = this.buildSystem.computePlacement(
+              this.playerX,
+              this.playerY,
+              this.playerZ,
+              this.camYaw,
+              this.camPitch,
+              this.buildPiece
+            );
+            const isInf = this.mapId === 'sandbox';
+            const canAfford = isInf || this.buildMats[this.buildMaterial] >= BUILD_COST;
+            return {
+              active: this.buildModeActive,
+              piece: this.buildPiece,
+              material: this.buildMaterial,
+              mats: { ...this.buildMats },
+              infinite: isInf,
+              placedCount: this.buildSystem.pieces.length,
+              canPlace: canAfford && this.buildSystem.canPlaceAt(p.key),
+            };
+          })()
+        : null,
       aliveCount,
       totalCombatants: this.totalCombatants,
       kills: this.kills,
@@ -9640,8 +12041,8 @@ export class FirestormEngine {
     return out;
   }
 
-  private setupBermudaWeather(isBermuda: boolean) {
-    if (!isBermuda) {
+  private setupBermudaWeather(isSnowActive: boolean) {
+    if (!isSnowActive) {
       if (this.rainParticles) {
         this.matchGroup.remove(this.rainParticles);
         this.rainParticles = null;
@@ -9654,66 +12055,35 @@ export class FirestormEngine {
       return;
     }
 
-    // Tactical Morning Fog & Stormy Dawn Sky (kept clear enough so the island stays visible from the plane and mobile GPUs)
+    // Crisp Winter Christmas Sky & Soft Arctic Horizon Fog across all maps
     const isMobileWeather = this.settings.showTouchControls;
-    this.scene.background = new THREE.Color(0x64748b);
-    this.scene.fog = new THREE.FogExp2(0x7c93aa, isMobileWeather ? 0.00082 : 0.00058);
+    this.scene.background = new THREE.Color(0x1f365c);
+    this.scene.fog = new THREE.FogExp2(0x3a5a85, isMobileWeather ? 0.00072 : 0.00048);
 
-    // 1. Intense Rain Particle System (scaled down on mobile for smooth frame rates)
-    const rainCount = isMobileWeather ? 650 : 1800;
-    const rainGeo = new THREE.BufferGeometry();
-    const positions = new Float32Array(rainCount * 3);
+    // Continuous Falling 3D Christmas Snowflakes around the player
+    const snowCount = isMobileWeather ? 550 : 1400;
+    const snowGeo = new THREE.BufferGeometry();
+    const positions = new Float32Array(snowCount * 3);
     this.rainPositions = positions;
 
-    for (let i = 0; i < rainCount; i++) {
-      positions[i * 3] = (Math.random() - 0.5) * 160;
-      positions[i * 3 + 1] = Math.random() * 90;
-      positions[i * 3 + 2] = (Math.random() - 0.5) * 160;
+    for (let i = 0; i < snowCount; i++) {
+      positions[i * 3] = (Math.random() - 0.5) * 140;
+      positions[i * 3 + 1] = Math.random() * 80;
+      positions[i * 3 + 2] = (Math.random() - 0.5) * 140;
     }
-    rainGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    snowGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
 
-    const rainMat = new THREE.PointsMaterial({
-      color: 0xbae6fd,
-      size: 0.85,
+    const snowMat = new THREE.PointsMaterial({
+      color: 0xf8fafc,
+      size: 0.72,
       transparent: true,
-      opacity: 0.68,
-      blending: THREE.AdditiveBlending,
+      opacity: 0.86,
       depthWrite: false,
     });
 
-    const rainMesh = new THREE.Points(rainGeo, rainMat);
-    this.rainParticles = rainMesh;
-    this.matchGroup.add(rainMesh);
-
-    // 2. Glossy Puddles on Dry Terrain
-    const puddles = new THREE.Group();
-    const puddleMat = new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      roughness: 0.06,
-      metalness: 0.9,
-      transparent: true,
-      opacity: 0.78,
-      depthWrite: false,
-    });
-
-    const puddleGeo = new THREE.CircleGeometry(6, 16);
-    puddleGeo.rotateX(-Math.PI / 2);
-
-    const waterLv = this.getWaterLevel();
-    for (let p = 0; p < (isMobileWeather ? 14 : 24); p++) {
-      const px = (Math.random() - 0.5) * 900;
-      const pz = (Math.random() - 0.5) * 900;
-      const groundY = this.getTerrainHeight(px, pz);
-      if (groundY <= waterLv + 0.5) continue;
-      const mesh = new THREE.Mesh(puddleGeo, puddleMat);
-      mesh.position.set(px, groundY + 0.12, pz);
-      mesh.scale.set(1 + Math.random() * 1.5, 1, 0.6 + Math.random() * 0.8);
-      mesh.rotation.y = Math.random() * Math.PI;
-      puddles.add(mesh);
-    }
-
-    this.puddlesGroup = puddles;
-    this.matchGroup.add(puddles);
+    const snowMesh = new THREE.Points(snowGeo, snowMat);
+    this.rainParticles = snowMesh;
+    this.matchGroup.add(snowMesh);
   }
 
   private updateRain(delta: number) {
@@ -9722,24 +12092,29 @@ export class FirestormEngine {
     const count = positions.length / 3;
     const px = this.playerX;
     const pz = this.playerZ;
+    const t = performance.now() * 0.0012;
 
     for (let i = 0; i < count; i++) {
       let y = positions[i * 3 + 1];
-      y -= delta * 115;
-      if (y < 0) {
-        y = 85;
-        positions[i * 3] = px + (Math.random() - 0.5) * 150;
-        positions[i * 3 + 2] = pz + (Math.random() - 0.5) * 150;
+      y -= delta * (8.5 + (i % 5) * 1.4);
+      positions[i * 3] += Math.sin(t + i * 0.37) * delta * 2.2;
+      positions[i * 3 + 2] += Math.cos(t + i * 0.53) * delta * 1.8;
+      if (y < -2) {
+        y = 75;
+        positions[i * 3] = (Math.random() - 0.5) * 135;
+        positions[i * 3 + 2] = (Math.random() - 0.5) * 135;
       }
       positions[i * 3 + 1] = y;
     }
     this.rainParticles.geometry.attributes.position.needsUpdate = true;
-    this.rainParticles.position.set(px, 0, pz);
+    this.rainParticles.position.set(px, Math.max(0, this.playerY - 14), pz);
   }
 
   public dispose() {
     this.disposed = true;
     gameAudio.stopAnnouncer();
+    gameAudio.stopAirborneWind();
+    gameAudio.setChristmasMusic(false);
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.releasePointerLock();

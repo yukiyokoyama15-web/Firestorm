@@ -209,7 +209,7 @@
         },
         "difficulty": {
           "type": "string",
-          "enum": ["novato", "veterano", "mestre"]
+          "enum": ["recruta", "novato", "veterano", "mestre"]
         },
         "mapId": {
           "type": "string",
@@ -230,6 +230,18 @@
         },
         "maxPlayers": {
           "type": "integer"
+        },
+        "planeAngle": {
+          "type": "number"
+        },
+        "zoneSeed": {
+          "type": "integer"
+        },
+        "matchToken": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "createdAt": {
           "type": "string",

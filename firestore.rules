@@ -123,7 +123,7 @@ service cloud.firestore {
         && isStr(data.hostName, 2, 24)
         && isValidMode(data.mode)
         && data.teamSize in ['solo', 'duo', 'squad']
-        && data.difficulty in ['novato', 'veterano', 'mestre']
+        && data.difficulty in ['recruta', 'novato', 'veterano', 'mestre']
         && data.mapId in ['bermuda', 'bermuda2', 'laguna']
         && data.noBots is bool
         && data.status in ['waiting', 'playing', 'finished']
@@ -131,6 +131,9 @@ service cloud.firestore {
         && isIntRange(data.playerCount, 0, 61)
         && isIntRange(data.maxPlayers, 2, 61)
         && data.playerCount <= data.maxPlayers
+        && (!('planeAngle' in data) || (data.planeAngle is number && data.planeAngle >= -10 && data.planeAngle <= 10))
+        && (!('zoneSeed' in data) || isIntRange(data.zoneSeed, 0, 1000000))
+        && (!('matchToken' in data) || (isStr(data.matchToken, 1, 48) && data.matchToken.matches('^[a-zA-Z0-9_\\-]+$')))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -363,24 +366,49 @@ service cloud.firestore {
         && isValidGameRoom(incoming())
         && existing().status != 'finished'
         && incoming().code == existing().code
-        && incoming().hostUid == existing().hostUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Tier 1: Host updates room settings or status
+          // Tier 1: Host (or active member in preset room / abandoned-host room) updates settings, host, or starts match
           (
-            existing().hostUid == request.auth.uid
+            (
+              existing().hostUid == request.auth.uid
+              || (
+                isRoomMember(roomId)
+                && (
+                  roomId in ['br-bermuda2-1', 'br-bermuda-1', 'br-laguna-1', 'br-blitz-1', 'br-glad-1', 'br-treino-1']
+                  || !exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(existing().hostUid))
+                )
+              )
+            )
+            && (
+              incoming().hostUid == existing().hostUid
+              || incoming().hostUid == request.auth.uid
+              || exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(incoming().hostUid))
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'mode', 'teamSize', 'difficulty', 'mapId', 'noBots',
-              'status', 'isPublic', 'maxPlayers', 'playerCount', 'updatedAt'
+              'name', 'hostUid', 'hostName', 'mode', 'teamSize', 'difficulty', 'mapId', 'noBots',
+              'status', 'isPublic', 'maxPlayers', 'playerCount', 'planeAngle', 'zoneSeed', 'matchToken', 'updatedAt'
             ])
           )
           ||
           // Tier 2: Authenticated player adjusts playerCount by +/- 1 when joining/leaving
           (
-            incoming().diff(existing()).affectedKeys().hasOnly(['playerCount', 'updatedAt'])
+            incoming().hostUid == existing().hostUid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['playerCount', 'updatedAt'])
             && incoming().playerCount >= existing().playerCount - 1
             && incoming().playerCount <= existing().playerCount + 1
+          )
+          ||
+          // Tier 3: First player joining an empty room can reset stale playing status and claim host
+          (
+            existing().playerCount == 0
+            && incoming().hostUid == request.auth.uid
+            && incoming().status == 'waiting'
+            && incoming().playerCount <= 1
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'hostUid', 'hostName', 'status', 'playerCount', 'updatedAt'
+            ])
           )
         );
       allow delete: if isVerified()

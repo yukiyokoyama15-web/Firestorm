@@ -28,6 +28,7 @@ export interface ColliderBox {
   minZ: number;
   maxZ: number;
   maxY: number;
+  minY?: number;
 }
 
 export interface TreeObstacle {
@@ -165,6 +166,8 @@ export interface WorldData {
   vendingMachines: VendingMachineEntity[];
   oceanMesh: THREE.Mesh;
   shootableMeshes: THREE.Object3D[];
+  destructibleSystem?: import('./destructibleBuildings').DestructibleBuildingSystem;
+  megaTower?: import('./megaTower100').MegaTower100System;
 }
 
 export function sampleRampAndDeckHeight(

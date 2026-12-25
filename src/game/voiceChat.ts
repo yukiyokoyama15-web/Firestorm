@@ -1,5 +1,15 @@
-import { onlineClient } from './network';
+import { onlineClient, VoiceSignalHandlers } from './network';
 import { VoicePeerState } from './types';
+
+export interface VoiceSignalTransport {
+  isConnected: () => boolean;
+  subscribeVoice: (handlers: VoiceSignalHandlers) => () => void;
+  requestVoicePeers: () => void;
+  sendVoiceState: (muted: boolean, speaking: boolean) => void;
+  sendRtcOffer: (toUid: string, sdp: RTCSessionDescriptionInit) => void;
+  sendRtcAnswer: (toUid: string, sdp: RTCSessionDescriptionInit) => void;
+  sendRtcIce: (toUid: string, candidate: RTCIceCandidateInit) => void;
+}
 
 export interface VoiceChatSnapshot {
   enabled: boolean;
@@ -49,6 +59,7 @@ export class TeamVoiceChat {
   private lastSentMuted = false;
 
   private peers = new Map<string, PeerEntry>();
+  private transport: VoiceSignalTransport = onlineClient;
   private unsubscribeSignal: (() => void) | null = null;
   private onChange?: (snap: VoiceChatSnapshot) => void;
 
@@ -81,17 +92,18 @@ export class TeamVoiceChat {
     this.onChange?.(this.getSnapshot());
   }
 
-  public startSession(myUid: string) {
-    if (this.enabled && this.myUid === myUid) return;
+  public startSession(myUid: string, transport: VoiceSignalTransport = onlineClient) {
+    if (this.enabled && this.myUid === myUid && this.transport === transport) return;
     this.stopSession();
     this.myUid = myUid;
+    this.transport = transport;
     this.enabled = true;
     this.micMuted = true; // start muted until user explicitly opens mic (privacy & browser policy)
     this.speakerMuted = false;
     this.isSpeaking = false;
     this.error = null;
 
-    this.unsubscribeSignal = onlineClient.subscribeVoice({
+    this.unsubscribeSignal = this.transport.subscribeVoice({
       onPeersList: (list) => this.syncPeers(list),
       onOffer: (data) => void this.handleOffer(data),
       onAnswer: (data) => void this.handleAnswer(data),
@@ -100,11 +112,11 @@ export class TeamVoiceChat {
       onPeerLeave: (uid) => this.removePeer(uid),
     });
 
-    onlineClient.requestVoicePeers();
+    this.transport.requestVoicePeers();
     // Periodically refresh ally list in case teammates reconnect or join mid-match
     this.peerPollTimer = window.setInterval(() => {
-      if (this.enabled && onlineClient.isConnected()) {
-        onlineClient.requestVoicePeers();
+      if (this.enabled && this.transport.isConnected()) {
+        this.transport.requestVoicePeers();
       }
     }, 6000);
 
@@ -189,7 +201,7 @@ export class TeamVoiceChat {
     this.micMuted = false;
     this.applyLocalTrackEnabled(true);
     this.pushVoiceState(false, this.isSpeaking);
-    onlineClient.requestVoicePeers();
+    this.transport.requestVoicePeers();
     this.emit();
   }
 
@@ -249,7 +261,7 @@ export class TeamVoiceChat {
     if (this.lastSentMuted === muted && this.lastSentSpeaking === speaking) return;
     this.lastSentMuted = muted;
     this.lastSentSpeaking = speaking;
-    onlineClient.sendVoiceState(muted, speaking);
+    this.transport.sendVoiceState(muted, speaking);
   }
 
   private attachLocalTracks(pc: RTCPeerConnection) {
@@ -291,7 +303,7 @@ export class TeamVoiceChat {
 
     pc.onicecandidate = (ev) => {
       if (ev.candidate) {
-        onlineClient.sendRtcIce(uid, ev.candidate.toJSON());
+        this.transport.sendRtcIce(uid, ev.candidate.toJSON());
       }
     };
 
@@ -325,7 +337,7 @@ export class TeamVoiceChat {
       if (entry.pc.signalingState !== 'stable') return;
       const offer = await entry.pc.createOffer({ offerToReceiveAudio: true });
       await entry.pc.setLocalDescription(offer);
-      onlineClient.sendRtcOffer(entry.uid, offer);
+      this.transport.sendRtcOffer(entry.uid, offer);
     } catch {
       // Ignore transient signaling errors
     }
@@ -362,7 +374,7 @@ export class TeamVoiceChat {
       this.attachLocalTracks(entry.pc);
       const answer = await entry.pc.createAnswer();
       await entry.pc.setLocalDescription(answer);
-      onlineClient.sendRtcAnswer(data.fromUid, answer);
+      this.transport.sendRtcAnswer(data.fromUid, answer);
       for (const cand of entry.pendingIce.splice(0)) {
         await entry.pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
       }

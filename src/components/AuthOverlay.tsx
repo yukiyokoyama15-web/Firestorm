@@ -19,12 +19,13 @@ import {
 } from 'lucide-react';
 import { gameAudio } from '../game/audio';
 import {
+  handleFirebaseRedirectLogin,
   loginWithFirebaseAccount,
   loginWithFirebaseGoogle,
   registerWithFirebaseAccount,
   validateFirebaseNicknameLocal,
 } from '../game/firebaseBackend';
-import { onlineClient } from '../game/network';
+import { getCustomServerUrl, getServerBaseUrl, onlineClient } from '../game/network';
 import { OnboardingStep, ServerHealthInfo, ServerUser } from '../game/types';
 
 declare global {
@@ -60,6 +61,7 @@ interface AuthOverlayProps {
   onAuthenticated: (user: ServerUser, isNewAccount: boolean) => void;
   onEnterLobbyAfterJump: () => void;
   onPlayGuest?: () => void;
+  onConfigureServerUrl?: (url: string) => Promise<boolean>;
 }
 
 interface NickStatus {
@@ -128,17 +130,14 @@ export const AuthOverlay: React.FC<AuthOverlayProps> = ({
   onAuthenticated,
   onEnterLobbyAfterJump,
   onPlayGuest,
+  onConfigureServerUrl,
 }) => {
-  const isDesktop =
-    typeof window !== 'undefined' &&
-    Boolean(
-      (window as unknown as { firestormDesktop?: { isDesktop?: boolean } }).firestormDesktop
-        ?.isDesktop
-    );
-  const isNativeMobile =
-    typeof window !== 'undefined' &&
-    Boolean((window as unknown as { Capacitor?: unknown }).Capacitor);
-  const useFirebaseAccountMode = isDesktop || isNativeMobile || !health?.ok;
+  const useFirebaseAccountMode = !health?.ok;
+
+  const [showServerConfig, setShowServerConfig] = useState(false);
+  const [serverUrlDraft, setServerUrlDraft] = useState(() => getCustomServerUrl() || getServerBaseUrl());
+  const [serverTestMsg, setServerTestMsg] = useState<string | null>(null);
+  const [testingServer, setTestingServer] = useState(false);
 
   const [nickname, setNickname] = useState('');
   const [password, setPassword] = useState('');
@@ -216,6 +215,20 @@ export const AuthOverlay: React.FC<AuthOverlayProps> = ({
   useEffect(() => {
     void loadChallenge();
   }, [loadChallenge, step === 'login']);
+
+  useEffect(() => {
+    let active = true;
+    handleFirebaseRedirectLogin()
+      .then((fbProfile) => {
+        if (active && fbProfile) {
+          onAuthenticated(fbProfile, false);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [onAuthenticated]);
 
   // Dramatic shout & skip timing during the Plane Jump finale
   useEffect(() => {
@@ -612,16 +625,80 @@ export const AuthOverlay: React.FC<AuthOverlayProps> = ({
           <div />
         )}
 
-        <div className="flex items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-950/90 px-3 py-1.5 text-xs text-zinc-300 shadow-lg">
+        <div className="relative flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/90 px-3 py-1.5 text-xs text-zinc-300 shadow-lg">
           <span className="flex items-center gap-1.5 text-emerald-400 font-medium">
             <Globe className="h-3.5 w-3.5" />
-            {useFirebaseAccountMode ? 'Servidor Firebase' : 'Servidor Protegido'}
+            {health?.ok ? 'Servidor Online' : 'Online P2P Firebase'}
           </span>
           <span aria-hidden="true">·</span>
           <span className="flex items-center gap-1 font-mono-num text-zinc-300">
             <Users className="h-3.5 w-3.5 text-amber-400" />
             {health?.onlinePlayers ?? 0} em sala
           </span>
+          {onConfigureServerUrl && (
+            <button
+              type="button"
+              onClick={() => {
+                setServerTestMsg(null);
+                setShowServerConfig((v) => !v);
+              }}
+              className="ml-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] font-bold text-amber-300 hover:bg-zinc-800 cursor-pointer"
+            >
+              Servidor
+            </button>
+          )}
+          {showServerConfig && onConfigureServerUrl && (
+            <div className="absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-xl border border-zinc-700 bg-zinc-950/98 p-3 shadow-2xl space-y-2 z-50">
+              <div className="text-[11px] font-bold text-amber-300">
+                Endereço do Servidor Online (Opcional)
+              </div>
+              <p className="text-[10px] text-zinc-400 leading-snug">
+                No APK, o multiplayer funciona direto via Firebase P2P. Se tiver um servidor dedicado, cole a URL abaixo:
+              </p>
+              <input
+                type="url"
+                value={serverUrlDraft}
+                onChange={(e) => setServerUrlDraft(e.target.value)}
+                placeholder="https://seu-servidor.com"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:border-amber-500 focus:outline-none"
+              />
+              {serverTestMsg && (
+                <div className="text-[10px] font-semibold text-amber-200">{serverTestMsg}</div>
+              )}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={testingServer}
+                  onClick={async () => {
+                    setTestingServer(true);
+                    setServerTestMsg(null);
+                    const ok = await onConfigureServerUrl(serverUrlDraft);
+                    setServerTestMsg(
+                      ok
+                        ? 'Conectado ao servidor dedicado!'
+                        : 'Servidor inacessível — usando Firebase P2P automaticamente.'
+                    );
+                    setTestingServer(false);
+                  }}
+                  className="flex-1 rounded-lg bg-amber-500 py-1.5 text-[11px] font-black text-zinc-950 hover:bg-amber-400 disabled:opacity-60 cursor-pointer"
+                >
+                  {testingServer ? 'Testando...' : 'Testar & Salvar'}
+                </button>
+                <button
+                  type="button"
+                  disabled={testingServer}
+                  onClick={async () => {
+                    setServerUrlDraft('');
+                    await onConfigureServerUrl('');
+                    setServerTestMsg('Modo padrão (Firebase P2P) restaurado.');
+                  }}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-300 hover:bg-zinc-800 cursor-pointer"
+                >
+                  Padrão
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

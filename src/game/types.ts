@@ -51,7 +51,8 @@ export type WeaponId =
   | 'awm'
   | 'desert'
   | 'g18'
-  | 'katana';
+  | 'katana'
+  | 'marreta';
 
 export type WeaponSkinId = 'default' | 'gold' | 'crimson' | 'cyberpunk' | 'lava' | 'ice';
 
@@ -131,7 +132,7 @@ export type MatchMode = 'classic' | 'blitz' | 'gladiadores' | 'treinamento';
 
 export type TeamSize = 'solo' | 'duo' | 'squad';
 
-export type MapId = 'bermuda2' | 'bermuda' | 'laguna';
+export type MapId = 'bermuda2' | 'bermuda' | 'laguna' | 'metropole' | 'ruina' | 'sandbox';
 
 export type GladiatorArenaId = 'coliseu' | 'fabrica' | 'deserto' | 'templo';
 
@@ -221,7 +222,7 @@ export interface FloatingDamage {
 
 export interface KillBannerEvent {
   id: string;
-  kind: 'kill' | 'capa';
+  kind: 'kill' | 'capa' | 'down';
   title: string;
   subtitle?: string;
   streak: number;
@@ -305,6 +306,32 @@ export interface HudSnapshot {
   medkits: number;
   glooWalls: number;
   grenades: number;
+  c4Count: number;
+  activeC4Count: number;
+  collapseBanner?: string | null;
+  elevatorMenuOpen?: boolean;
+  elevatorState?: {
+    currentFloor: number;
+    targetFloor: number;
+    moving: boolean;
+    altitude: number;
+    floors: number;
+  } | null;
+  nearbyDoorLabel?: string | null;
+  nearbyElevatorLabel?: string | null;
+  buildState?: {
+    active: boolean;
+    piece: 'wall' | 'floor' | 'ramp' | 'roof' | 'rampas_es';
+    material: 'wood' | 'iron' | 'steel';
+    mats: {
+      wood: number;
+      iron: number;
+      steel: number;
+    };
+    infinite: boolean;
+    placedCount: number;
+    canPlace: boolean;
+  } | null;
   aliveCount: number;
   totalCombatants: number;
   kills: number;
@@ -540,6 +567,10 @@ export interface RoomChatMessage {
 
 export interface OnlineRoomDetail extends OnlineRoomSummary {
   hostUid: string | null;
+  planeAngle?: number;
+  zoneSeed?: number;
+  matchToken?: string;
+  useFirebaseP2P?: boolean;
   players: OnlineRoomPlayer[];
   chat: RoomChatMessage[];
 }
@@ -566,6 +597,7 @@ export interface MatchStartPayload {
   botHostUid?: string | null;
   planeAngle: number;
   zoneSeed: number;
+  matchToken?: string;
   players: Array<{
     uid: string;
     name: string;

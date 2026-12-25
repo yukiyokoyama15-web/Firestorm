@@ -21,6 +21,7 @@ import {
   Sliders,
   Smartphone,
   Smile,
+  Snowflake,
   Target,
   Trophy,
   Users,
@@ -55,6 +56,9 @@ import { ProfileRankModal, RankEmblem } from './RankBadge';
 interface LobbyUIProps {
   user: ServerUser | null;
   wsConnected: boolean;
+  p2pPeerCount?: number;
+  serverBaseUrl?: string;
+  onConfigureServerUrl?: (url: string) => Promise<boolean>;
   rooms: OnlineRoomSummary[];
   activeRoom: OnlineRoomDetail | null;
   chatMessages: RoomChatMessage[];
@@ -141,6 +145,9 @@ const SHOWCASE_WEAPONS: WeaponId[] = [
 export const LobbyUI: React.FC<LobbyUIProps> = ({
   user,
   wsConnected,
+  p2pPeerCount = 0,
+  serverBaseUrl = '',
+  onConfigureServerUrl,
   rooms,
   activeRoom,
   chatMessages,
@@ -210,6 +217,9 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
   const [nickError, setNickError] = useState<string | null>(null);
   const [secretCode, setSecretCode] = useState('');
   const [secretCodeMsg, setSecretCodeMsg] = useState<string | null>(null);
+  const [serverDraft, setServerDraft] = useState(serverBaseUrl);
+  const [serverStatusMsg, setServerStatusMsg] = useState<string | null>(null);
+  const [serverTesting, setServerTesting] = useState(false);
   const [floatingReactions, setFloatingReactions] = useState<Array<{ id: number; symbol: string; isSticker: boolean; x: number; y: number }>>([]);
   const [showReactionPanel, setShowReactionPanel] = useState(false);
 
@@ -318,20 +328,32 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
             FR
           </div>
           <div>
-            <h1
-              className={`font-display font-bold tracking-wider text-white leading-none ${
-                isMobile ? 'text-xs sm:text-sm' : 'text-xl md:text-2xl'
-              }`}
-            >
-              FIRESTORM ROYALE
-            </h1>
+            <div className="flex items-center gap-2">
+              <h1
+                className={`font-display font-bold tracking-wider text-white leading-none ${
+                  isMobile ? 'text-xs sm:text-sm' : 'text-xl md:text-2xl'
+                }`}
+              >
+                FIRESTORM ROYALE
+              </h1>
+              <span className="inline-flex items-center gap-1 rounded border border-red-400/50 bg-red-600/85 px-1.5 py-0.5 font-display text-[9px] sm:text-[10px] font-black tracking-wider text-white shadow-sm">
+                <Snowflake className="h-2.5 w-2.5 text-sky-200" />
+                NATAL
+              </span>
+            </div>
             {!isMobile && (
-              <p className="text-[11px] text-zinc-400 mt-0.5">
+              <p className="text-[11px] text-sky-200/90 mt-0.5">
                 {selectedMap === 'laguna'
-                  ? 'Lagoa Paraíso (Pranchas) · Servidor Online Multiplayer'
+                  ? 'Lagoa Paraíso · Edição Natal na Neve'
+                  : selectedMap === 'metropole'
+                  ? 'Metrópole C4 · Prédios Destrutíveis'
+                  : selectedMap === 'ruina'
+                  ? 'Distrito Demolição · Estruturas com Física'
+                  : selectedMap === 'sandbox'
+                  ? 'Modo Sandbox · Imortal, Tudo Infinito e Mega Prédios'
                   : selectedMap === 'bermuda'
-                  ? 'Ilha Bermudas 100x · Servidor Online Multiplayer'
-                  : 'Bermuda #2 (3D Clássico) · Servidor Online Multiplayer'}
+                  ? 'Ilha Bermudas 100x · Edição Natal na Neve'
+                  : 'Bermuda #2 · Edição Natal na Neve'}
               </p>
             )}
           </div>
@@ -863,7 +885,15 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400 mt-0.5">
                           <span className={wsConnected || user ? 'text-emerald-400' : 'text-amber-400'}>
-                            {wsConnected ? 'Conectado' : user ? 'Online (Firebase)' : 'Reconectando'}
+                            {wsConnected
+                              ? 'Conectado (Servidor)'
+                              : activeRoom.useFirebaseP2P
+                              ? p2pPeerCount > 0
+                                ? `Online P2P (${p2pPeerCount} conectado${p2pPeerCount > 1 ? 's' : ''})`
+                                : 'Online (Firebase P2P)'
+                              : user
+                              ? 'Online (Firebase)'
+                              : 'Reconectando'}
                           </span>
                           <span>·</span>
                           <span>{MODE_LABELS[activeRoom.mode] || 'Clássico'}</span>
@@ -887,6 +917,12 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                               ? 'Ilha Treino'
                               : activeRoom.mapId === 'laguna'
                               ? 'Lagoa Paraíso'
+                              : activeRoom.mapId === 'metropole'
+                              ? 'Metrópole C4'
+                              : activeRoom.mapId === 'ruina'
+                              ? 'Demolição C4'
+                              : activeRoom.mapId === 'sandbox'
+                              ? 'Modo Sandbox'
                               : activeRoom.mapId === 'bermuda'
                               ? 'Bermuda 100x'
                               : 'Bermuda #2'}
@@ -1147,6 +1183,12 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                                 ? 'Treino'
                                 : r.mapId === 'laguna'
                                 ? 'Lagoa Paraíso (Pranchas)'
+                                : r.mapId === 'metropole'
+                                ? 'Metrópole C4 (Destrutível)'
+                                : r.mapId === 'ruina'
+                                ? 'Distrito Demolição (C4)'
+                                : r.mapId === 'sandbox'
+                                ? 'Modo Sandbox (Infinito)'
                                 : r.mapId === 'bermuda'
                                 ? 'Bermuda 100x'
                                 : 'Bermuda #2'}{' '}
@@ -1473,7 +1515,7 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                   : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
-              Bermuda #2
+              {isMobile ? 'Bermuda #2' : 'Bermuda #2 (Natal)'}
             </button>
             <button
               onClick={() => onSelectMap('laguna')}
@@ -1484,9 +1526,9 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                   ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
                   : 'text-cyan-400 hover:bg-zinc-800 hover:text-cyan-300'
               }`}
-              title="Entrar na sala Lagoa Paraíso (Pranchas)"
+              title="Entrar na sala Lagoa Paraíso Natal"
             >
-              {isMobile ? 'Lagoa' : 'Lagoa (Pranchas)'}
+              {isMobile ? 'Lagoa' : 'Lagoa (Natal)'}
             </button>
             <button
               onClick={() => onSelectMap('bermuda')}
@@ -1498,7 +1540,46 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                   : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
-              {isMobile ? 'Bermuda' : 'Bermuda 100x'}
+              {isMobile ? 'Bermuda' : 'Bermuda 100x (Natal)'}
+            </button>
+            <button
+              onClick={() => onSelectMap('metropole')}
+              className={`rounded font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                isMobile ? 'px-1.5 py-0.5 text-[9px]' : 'px-2 py-1.5 text-[11px] rounded-md'
+              } ${
+                selectedMap === 'metropole'
+                  ? 'bg-orange-500/25 text-orange-300 border border-orange-400/50'
+                  : 'text-orange-400 hover:bg-zinc-800 hover:text-orange-300'
+              }`}
+              title="Cidade moderna com prédios destrutíveis e C4"
+            >
+              {isMobile ? 'Metrópole' : 'Metrópole C4'}
+            </button>
+            <button
+              onClick={() => onSelectMap('ruina')}
+              className={`rounded font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                isMobile ? 'px-1.5 py-0.5 text-[9px]' : 'px-2 py-1.5 text-[11px] rounded-md'
+              } ${
+                selectedMap === 'ruina'
+                  ? 'bg-red-500/25 text-red-300 border border-red-400/50'
+                  : 'text-red-400 hover:bg-zinc-800 hover:text-red-300'
+              }`}
+              title="Complexo industrial destrutível com barris e C4"
+            >
+              {isMobile ? 'Demolição' : 'Demolição C4'}
+            </button>
+            <button
+              onClick={() => onSelectMap('sandbox')}
+              className={`rounded font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                isMobile ? 'px-1.5 py-0.5 text-[9px]' : 'px-2.5 py-1.5 text-[11px] rounded-md'
+              } ${
+                selectedMap === 'sandbox'
+                  ? 'bg-cyan-500/30 text-cyan-200 border border-cyan-400/70'
+                  : 'text-cyan-300 hover:bg-zinc-800 hover:text-cyan-200'
+              }`}
+              title="Mapa gigante com prédios super altos, imortalidade e tudo infinito"
+            >
+              {isMobile ? 'Sandbox' : 'Modo Sandbox'}
             </button>
           </div>
 
@@ -1932,6 +2013,53 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                   className="w-full accent-amber-500"
                 />
               </div>
+
+              {onConfigureServerUrl && (
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/90 p-3 space-y-2">
+                  <div className="flex items-center justify-between text-xs font-bold text-emerald-300">
+                    <span className="flex items-center gap-1.5">
+                      <Globe className="h-3.5 w-3.5" />
+                      Servidor Multiplayer (APK / PC)
+                    </span>
+                    <span className="text-[10px] font-semibold text-zinc-400">
+                      {wsConnected ? 'WS Ativo' : 'Firebase P2P'}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-zinc-400 leading-snug">
+                    O APK joga online direto via Firebase P2P. Se hospedar seu próprio servidor, informe a URL abaixo:
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="url"
+                      value={serverDraft}
+                      onChange={(e) => setServerDraft(e.target.value)}
+                      placeholder={serverBaseUrl || 'https://seu-servidor.com'}
+                      className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-white placeholder:text-zinc-500 focus:border-emerald-400 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={serverTesting}
+                      onClick={async () => {
+                        setServerTesting(true);
+                        setServerStatusMsg(null);
+                        const ok = await onConfigureServerUrl(serverDraft);
+                        setServerStatusMsg(
+                          ok
+                            ? 'Conectado ao servidor dedicado!'
+                            : 'Servidor offline — mantendo Firebase P2P ativo.'
+                        );
+                        setServerTesting(false);
+                      }}
+                      className="shrink-0 rounded-lg bg-emerald-500 px-3 py-1.5 text-[11px] font-black text-zinc-950 hover:bg-emerald-400 disabled:opacity-60 cursor-pointer"
+                    >
+                      {serverTesting ? '...' : 'Conectar'}
+                    </button>
+                  </div>
+                  {serverStatusMsg && (
+                    <div className="text-[10px] font-semibold text-amber-300">{serverStatusMsg}</div>
+                  )}
+                </div>
+              )}
 
               <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 text-xs text-zinc-400">
                 <Shield className="h-4 w-4 text-amber-400 shrink-0" />

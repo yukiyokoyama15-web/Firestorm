@@ -16,6 +16,7 @@ import {
 } from 'firebase/firestore';
 import {
   auth,
+  consumeFirebaseRedirectResult,
   createAccountWithEmailPasswordFirebase,
   db,
   FirebaseUser,
@@ -296,6 +297,12 @@ export async function ensureFirebaseProfile(
 
 export async function loginWithFirebaseGoogle(): Promise<ServerUser> {
   const fbUser = await signInWithGoogleFirebase();
+  return ensureFirebaseProfile(fbUser, { provider: 'google' });
+}
+
+export async function handleFirebaseRedirectLogin(): Promise<ServerUser | null> {
+  const fbUser = await consumeFirebaseRedirectResult();
+  if (!fbUser) return null;
   return ensureFirebaseProfile(fbUser, { provider: 'google' });
 }
 
@@ -909,6 +916,15 @@ export async function joinFirebaseRoom(
         ready: true,
         updatedAt: serverTimestamp(),
       });
+      if (Number(roomData.playerCount) === 0) {
+        batch.update(roomRef, {
+          hostUid: uid,
+          hostName: sanitizeNick(player.name),
+          status: 'waiting',
+          playerCount: 1,
+          updatedAt: serverTimestamp(),
+        });
+      }
     } else {
       batch.set(memRef, {
         uid,
@@ -922,8 +938,19 @@ export async function joinFirebaseRoom(
         joinedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      const nextCount = Math.min(Number(roomData.maxPlayers) || 61, (Number(roomData.playerCount) || 0) + 1);
-      batch.update(roomRef, { playerCount: nextCount, updatedAt: serverTimestamp() });
+      const currentCount = Number(roomData.playerCount) || 0;
+      const nextCount = Math.min(Number(roomData.maxPlayers) || 61, currentCount + 1);
+      if (currentCount === 0) {
+        batch.update(roomRef, {
+          hostUid: uid,
+          hostName: sanitizeNick(player.name),
+          status: 'waiting',
+          playerCount: nextCount,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.update(roomRef, { playerCount: nextCount, updatedAt: serverTimestamp() });
+      }
     }
     await batch.commit();
   } catch (err) {
@@ -951,6 +978,129 @@ export async function leaveFirebaseRoom(roomId: string): Promise<void> {
     await batch.commit();
   } catch {
     // ignore cleanup failure when leaving room
+  }
+}
+
+export async function updateFirebaseMemberLoadout(
+  roomId: string,
+  loadout: {
+    characterId: CharacterId;
+    weaponId: WeaponId;
+    skinId: WeaponSkinId;
+    ready?: boolean;
+  }
+): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !roomId) return;
+  const uid = sanitizeId(fbUser.uid);
+  const cleanRoomId = sanitizeId(roomId);
+  const memRef = doc(db, 'rooms', cleanRoomId, 'members', uid);
+  try {
+    const payload: Record<string, unknown> = {
+      characterId: sanitizeId(loadout.characterId),
+      weaponId: sanitizeId(loadout.weaponId),
+      skinId: sanitizeId(loadout.skinId),
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof loadout.ready === 'boolean') {
+      payload.ready = loadout.ready;
+    }
+    await updateDoc(memRef, payload);
+  } catch {
+    // ignore if member already left room
+  }
+}
+
+export async function updateFirebaseRoomSettings(
+  roomId: string,
+  hostName: string,
+  patch: {
+    mode?: MatchMode;
+    teamSize?: TeamSize;
+    difficulty?: BotDifficulty;
+    mapId?: MapId;
+    noBots?: boolean;
+    maxPlayers?: number;
+  }
+): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !roomId) return;
+  const uid = sanitizeId(fbUser.uid);
+  const cleanRoomId = sanitizeId(roomId);
+  const roomRef = doc(db, 'rooms', cleanRoomId);
+  try {
+    const payload: Record<string, unknown> = {
+      hostUid: uid,
+      hostName: sanitizeNick(hostName),
+      updatedAt: serverTimestamp(),
+    };
+    if (patch.mode) payload.mode = patch.mode;
+    if (patch.teamSize) payload.teamSize = patch.teamSize;
+    if (patch.difficulty) payload.difficulty = patch.difficulty;
+    if (patch.mapId) payload.mapId = patch.mapId;
+    if (typeof patch.noBots === 'boolean') payload.noBots = patch.noBots;
+    if (typeof patch.maxPlayers === 'number') payload.maxPlayers = Math.max(2, Math.min(61, Math.round(patch.maxPlayers)));
+    await updateDoc(roomRef, payload);
+  } catch (err) {
+    console.warn('updateFirebaseRoomSettings warning:', err);
+  }
+}
+
+export async function startFirebaseRoomMatch(
+  roomId: string,
+  hostName: string,
+  params: {
+    mode: MatchMode;
+    teamSize: TeamSize;
+    difficulty: BotDifficulty;
+    mapId: MapId;
+    noBots: boolean;
+  }
+): Promise<{ planeAngle: number; zoneSeed: number; matchToken: string }> {
+  const fbUser = auth.currentUser;
+  if (!fbUser) throw new Error('Faça login no Firebase para iniciar a partida.');
+  const uid = sanitizeId(fbUser.uid);
+  const cleanRoomId = sanitizeId(roomId);
+  const roomRef = doc(db, 'rooms', cleanRoomId);
+  const planeAngle = Number(((Math.random() - 0.5) * Math.PI * 2).toFixed(4));
+  const zoneSeed = Math.floor(1 + Math.random() * 999990);
+  const matchToken = `m_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`.slice(0, 48);
+  const maxPlayers = params.mode === 'gladiadores' ? 2 : params.mode === 'treinamento' ? 20 : 61;
+
+  try {
+    await updateDoc(roomRef, {
+      hostUid: uid,
+      hostName: sanitizeNick(hostName),
+      mode: params.mode,
+      teamSize: params.teamSize,
+      difficulty: params.difficulty,
+      mapId: params.mapId,
+      noBots: Boolean(params.noBots),
+      maxPlayers,
+      status: 'playing',
+      planeAngle,
+      zoneSeed,
+      matchToken,
+      updatedAt: serverTimestamp(),
+    });
+    return { planeAngle, zoneSeed, matchToken };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `rooms/${cleanRoomId}`);
+  }
+}
+
+export async function resetFirebaseRoomToWaiting(roomId: string): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !roomId) return;
+  const cleanRoomId = sanitizeId(roomId);
+  const roomRef = doc(db, 'rooms', cleanRoomId);
+  try {
+    await updateDoc(roomRef, {
+      status: 'waiting',
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // ignore if non-host or room already removed
   }
 }
 
@@ -987,17 +1137,47 @@ export function subscribeFirebaseRoom(
     limit(30)
   );
 
+  let latestRoom: Partial<OnlineRoomDetail> = { id: cleanRoomId };
   let latestChat: RoomChatMessage[] = [];
   let latestMembers: OnlineRoomDetail['players'] = [];
 
   const emit = () => {
-    onDetail({ id: cleanRoomId, players: latestMembers, chat: latestChat }, latestChat);
+    onDetail(
+      {
+        ...latestRoom,
+        id: cleanRoomId,
+        useFirebaseP2P: true,
+        players: latestMembers,
+        chat: latestChat,
+      },
+      latestChat
+    );
   };
 
   const unsubRoom = onSnapshot(
     roomRef,
     (snap) => {
       if (!snap.exists()) return;
+      const r = snap.data() as Record<string, unknown>;
+      latestRoom = {
+        id: cleanRoomId,
+        code: String(r.code || ''),
+        name: String(r.name || 'Sala Online'),
+        hostUid: typeof r.hostUid === 'string' ? r.hostUid : null,
+        mode: (r.mode as MatchMode) || 'classic',
+        teamSize: (r.teamSize as TeamSize) || 'solo',
+        difficulty: (r.difficulty as BotDifficulty) || 'veterano',
+        mapId: (r.mapId as MapId) || 'bermuda2',
+        noBots: Boolean(r.noBots),
+        status: r.status === 'playing' ? 'playing' : 'waiting',
+        isPublic: Boolean(r.isPublic),
+        playerCount: Number(r.playerCount) || latestMembers.length,
+        maxPlayers: Number(r.maxPlayers) || 61,
+        planeAngle: typeof r.planeAngle === 'number' ? r.planeAngle : undefined,
+        zoneSeed: typeof r.zoneSeed === 'number' ? r.zoneSeed : undefined,
+        matchToken: typeof r.matchToken === 'string' ? r.matchToken : undefined,
+        useFirebaseP2P: true,
+      };
       emit();
     },
     (err) => handleFirestoreError(err, OperationType.GET, `rooms/${cleanRoomId}`)
@@ -1074,9 +1254,68 @@ export async function sendFirebaseRtcSignal(
       payload,
       createdAt: serverTimestamp(),
     });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `rooms/${cleanRoomId}/signals/${sigRef.id}`);
+  } catch {
+    // Recipient may have just left the room; ignore transient signal errors
   }
+}
+
+export interface FirebaseRtcSignalMessage {
+  id: string;
+  fromUid: string;
+  fromName: string;
+  toUid: string;
+  kind: 'offer' | 'answer' | 'ice';
+  payload: unknown;
+}
+
+export function subscribeFirebaseRtcSignals(
+  roomId: string,
+  myUid: string,
+  onSignal: (signal: FirebaseRtcSignalMessage) => void
+): () => void {
+  if (!auth.currentUser || !roomId || !myUid) return () => {};
+  const cleanRoomId = sanitizeId(roomId);
+  const cleanMyUid = sanitizeId(myUid);
+  const signalsQ = query(
+    collection(db, 'rooms', cleanRoomId, 'signals'),
+    where('toUid', '==', cleanMyUid),
+    limit(50)
+  );
+  const processedIds = new Set<string>();
+
+  return onSnapshot(
+    signalsQ,
+    (snap) => {
+      snap.docChanges().forEach((chg) => {
+        if (chg.type !== 'added') return;
+        if (processedIds.has(chg.doc.id)) return;
+        processedIds.add(chg.doc.id);
+        const d = chg.doc.data() as Record<string, unknown>;
+        const kind = d.kind === 'offer' || d.kind === 'answer' || d.kind === 'ice' ? d.kind : null;
+        if (!kind || typeof d.fromUid !== 'string' || typeof d.payload !== 'string') return;
+        let parsed: unknown = null;
+        try {
+          parsed = JSON.parse(d.payload);
+        } catch {
+          parsed = null;
+        }
+        if (parsed !== null) {
+          onSignal({
+            id: chg.doc.id,
+            fromUid: String(d.fromUid),
+            fromName: String(d.fromName || 'Jogador'),
+            toUid: cleanMyUid,
+            kind,
+            payload: parsed,
+          });
+        }
+        void deleteDoc(chg.doc.ref).catch(() => {});
+      });
+    },
+    (err) => {
+      console.warn('Firebase RTC signal subscription error:', err);
+    }
+  );
 }
 
 export async function sendFirebaseRoomInvite(params: {

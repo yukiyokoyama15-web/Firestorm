@@ -1,4 +1,4 @@
-const CACHE_NAME = 'firestorm-ios-shell-v1';
+const CACHE_NAME = 'firestorm-ios-shell-v2';
 const SHELL_ASSETS = [
   '/',
   '/manifest.webmanifest',
@@ -31,11 +31,21 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  // Skip cross-origin, API, WS, Firebase, or byte-range media requests (important for iOS Safari!)
+  // Skip cross-origin, API, WS, Vite dev modules, source files, and media byte-range requests
   if (
     url.origin !== self.location.origin ||
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/ws') ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/@vite/') ||
+    url.pathname.startsWith('/@fs/') ||
+    url.pathname.startsWith('/@id/') ||
+    url.pathname.startsWith('/node_modules/') ||
+    url.pathname.endsWith('.ts') ||
+    url.pathname.endsWith('.tsx') ||
+    url.pathname.endsWith('.map') ||
+    url.search.includes('v=') ||
+    url.search.includes('t=') ||
     req.headers.has('range') ||
     url.pathname.endsWith('.mp4') ||
     url.pathname.endsWith('.mp3')
@@ -43,21 +53,29 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for HTML navigations so updates arrive automatically
-  if (req.mode === 'navigate') {
+  // Network-first for HTML, JS, and CSS so code updates always arrive immediately
+  const isCodeOrDoc =
+    req.mode === 'navigate' ||
+    url.pathname.endsWith('.html') ||
+    url.pathname.endsWith('.js') ||
+    url.pathname.endsWith('.css');
+
+  if (isCodeOrDoc) {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
+          if (res && res.status === 200 && res.type === 'basic') {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
+          }
           return res;
         })
-        .catch(() => caches.match(req).then((r) => r || caches.match('/')))
+        .catch(() => caches.match(req).then((r) => r || (req.mode === 'navigate' ? caches.match('/') : undefined)))
     );
     return;
   }
 
-  // Stale-while-revalidate for icons, CSS, JS, static assets
+  // Stale-while-revalidate only for static icons, manifest, and images
   event.respondWith(
     caches.match(req).then((cached) => {
       const net = fetch(req)

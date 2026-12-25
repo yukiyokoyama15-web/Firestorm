@@ -510,6 +510,24 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     color: 0xd4d4d8,
     statBars: { damage: 78, rate: 60, range: 10, accuracy: 100 },
   },
+  marreta: {
+    id: 'marreta',
+    name: 'Marreta Demolidora',
+    category: 'CORPO',
+    damage: 95,
+    headshotMult: 1.6,
+    fireRate: 2.3,
+    magSize: 0,
+    reloadTime: 0,
+    range: 4.8,
+    spread: 0,
+    pellets: 1,
+    zoomFov: 58,
+    isAuto: true,
+    ammoType: 'NONE',
+    color: 0xf59e0b,
+    statBars: { damage: 96, rate: 68, range: 14, accuracy: 100 },
+  },
 };
 
 export const WEAPON_SKINS: Record<
@@ -867,10 +885,42 @@ export const LAGUNA_POIS: POIInfo[] = [
   { name: 'Costa Esmeralda', x: 420, z: 20 },
 ];
 
-export const MAP_LABELS: Record<'bermuda2' | 'bermuda' | 'laguna', string> = {
+export const METROPOLE_POIS: POIInfo[] = [
+  { name: 'Torre Central C4', x: 0, z: 0 },
+  { name: 'Avenida Norte', x: 0, z: -115 },
+  { name: 'Bairro Residencial', x: -118, z: -55 },
+  { name: 'Plaza Comercial', x: 118, z: -45 },
+  { name: 'Galeria Sul', x: -18, z: 122 },
+  { name: 'Complexo Leste', x: 128, z: 108 },
+  { name: 'Torres Oeste', x: -135, z: 98 },
+];
+
+export const RUINA_POIS: POIInfo[] = [
+  { name: 'Usina Central', x: 0, z: 0 },
+  { name: 'Silos do Norte', x: 0, z: -102 },
+  { name: 'Galpão A (Oeste)', x: -108, z: -20 },
+  { name: 'Doca de Carga (Leste)', x: 108, z: -18 },
+  { name: 'Bunkers do Sul', x: 0, z: 108 },
+  { name: 'Torres de Vigia', x: -92, z: 88 },
+];
+
+export const SANDBOX_POIS: POIInfo[] = [
+  { name: 'Mega Torre 18 Andares', x: 0, z: -72 },
+  { name: 'Avenida dos Arranha-Céus', x: -165, z: -60 },
+  { name: 'Praça da Demolição', x: 0, z: 0 },
+  { name: 'Complexo Leste Alto', x: 185, z: -45 },
+  { name: 'Torres Gêmeas Sul', x: 0, z: 195 },
+  { name: 'Pátio dos Galpões', x: -195, z: 155 },
+  { name: 'Silos & Guindastes', x: 195, z: 165 },
+];
+
+export const MAP_LABELS: Record<'bermuda2' | 'bermuda' | 'laguna' | 'metropole' | 'ruina' | 'sandbox', string> = {
   bermuda2: 'Bermuda #2',
   bermuda: 'Ilha Bermudas',
   laguna: 'Lagoa Paraíso (Pranchas)',
+  metropole: 'Metrópole C4 (Destrutível)',
+  ruina: 'Distrito Demolição (C4)',
+  sandbox: 'Modo Sandbox (Infinito)',
 };
 
 export interface GladiatorArenaSpec {

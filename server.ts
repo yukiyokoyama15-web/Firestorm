@@ -1,3 +1,4 @@
+import { GoogleGenAI } from '@google/genai';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express from 'express';
@@ -8,6 +9,134 @@ import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
 
 dotenv.config();
+
+const audioAi = process.env.GEMINI_API_KEY
+  ? new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    })
+  : null;
+
+const PLAYER_VOICE_DIR = path.resolve(process.cwd(), 'data', 'player-voices');
+const playerVoiceMemCache = new Map<string, Buffer>();
+const playerVoiceInFlight = new Map<string, Promise<{ buf: Buffer | null; retryAfterSec?: number; unavailable?: boolean }>>();
+let ttsCooldownUntil = 0;
+let ttsLastUpstreamAt = 0;
+let ttsUpstreamQueue: Promise<void> = Promise.resolve();
+
+function parseTtsRateLimitMs(err: unknown): number | null {
+  const errObj = err as { status?: number; message?: string; body?: string; cause?: { message?: string } } | null;
+  const rawMsg = [
+    errObj?.message,
+    errObj?.body,
+    errObj?.cause?.message,
+    typeof err === 'string' ? err : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const isRateLimit =
+    errObj?.status === 429 ||
+    /429|rate limit|too_many_requests|resource_exhausted|quota/i.test(rawMsg);
+  if (!isRateLimit) return null;
+
+  const match = rawMsg.match(/retry in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?/i);
+  if (match && (match[1] || match[2] || match[3])) {
+    const h = Number(match[1] || 0);
+    const m = Number(match[2] || 0);
+    const s = Number(match[3] || 0);
+    const totalMs = Math.ceil((h * 3600 + m * 60 + s) * 1000) + 1500;
+    return Math.min(Math.max(totalMs, 10_000), 6 * 3600 * 1000);
+  }
+  return 60_000;
+}
+
+const PLAYER_VOICE_PERSONAS = {
+  kael: { voice: 'Puck', desc: 'Energetic youthful bright male fighter with a light non-deep tenor voice speaking Brazilian Portuguese' },
+  valk: { voice: 'Zephyr', desc: 'Fast spirited agile young male speedster with a lively bright voice speaking Brazilian Portuguese' },
+  krono: { voice: 'Charon', desc: 'Deep commanding battle-hardened male veteran leader speaking Brazilian Portuguese' },
+  alok: { voice: 'Achird', desc: 'Smooth warm charismatic Brazilian male DJ and tactical fighter speaking Brazilian Portuguese' },
+  kelly: { voice: 'Kore', desc: 'Fierce energetic athletic young female runner speaking Brazilian Portuguese' },
+  hayato: { voice: 'Orus', desc: 'Calm focused sharp male samurai warrior speaking Brazilian Portuguese' },
+  wukong: { voice: 'Algenib', desc: 'Gritty mischievous raspy male trickster fighter speaking Brazilian Portuguese' },
+  rino: { voice: 'Puck', desc: 'Bold playful spirited male Season 1 fighter with a confident mid-bright voice speaking Brazilian Portuguese' },
+  goku: { voice: 'Puck', desc: 'Passionate upbeat heroic martial artist with a bright energetic voice speaking Brazilian Portuguese' },
+  naruto: { voice: 'Zephyr', desc: 'Fired-up scrappy teen male ninja with a bright youthful raspy voice speaking Brazilian Portuguese' },
+  sasuke: { voice: 'Iapetus', desc: 'Cool composed stoic young male shinobi speaking Brazilian Portuguese' },
+  kakashi: { voice: 'Fenrir', desc: 'Relaxed mature deep-mid mentor ninja speaking Brazilian Portuguese' },
+  elgato: { voice: 'Puck', desc: 'Animated expressive charismatic Brazilian male streamer speaking Brazilian Portuguese' },
+  // Legacy fallback aliases
+  puck: { voice: 'Puck', desc: 'Agile young male action fighter speaking Brazilian Portuguese' },
+  fenrir: { voice: 'Fenrir', desc: 'Rugged deep male battle royale veteran speaking Brazilian Portuguese' },
+  kore: { voice: 'Kore', desc: 'Fierce athletic female battle royale fighter speaking Brazilian Portuguese' },
+} as const;
+
+const PLAYER_VOICE_CLIPS: Record<string, { text: string; style: string }> = {
+  pain_1: {
+    text: 'Ai!',
+    style: 'Sudden, sharp, short involuntary Brazilian Portuguese pain exclamation after getting shot, realistic combat reaction under 0.5 seconds',
+  },
+  pain_2: {
+    text: 'Augh!',
+    style: 'Short, punchy, realistic combat pain grunt when taking bullet impact, under 0.5 seconds',
+  },
+  pain_heavy: {
+    text: 'Aaaaugh!',
+    style: 'Intense, loud, urgent cry of heavy pain after a severe shot or explosion, under 0.7 seconds',
+  },
+  downed: {
+    text: 'Augh...!',
+    style: 'Strained falling-down pain groan in battle without calling for help',
+  },
+  death: {
+    text: 'Aaaargh...',
+    style: 'Dramatic collapsing defeat groan trailing off into silence, realistic combat game death',
+  },
+  jump: {
+    text: 'Hmph!',
+    style: 'Very short athletic exertion grunt when vaulting or jumping, crisp and energetic',
+  },
+  bomb_fly: {
+    text: 'Augh!',
+    style: 'Short, sharp, startled combat pain cry when blasted back by a grenade or explosion, under 0.6 seconds',
+  },
+  kill_1: {
+    text: 'Boa!',
+    style: 'Confident, punchy Brazilian Portuguese celebration after eliminating an enemy',
+  },
+  kill_head: {
+    text: 'Capa!',
+    style: 'Hyped triumphant Brazilian Portuguese Free Fire headshot callout',
+  },
+  booyah: {
+    text: 'Boyahh!',
+    style: 'Explosive, triumphant, hyped battle royale victory shout "Boyahh!" celebrating winning the match',
+  },
+  reload: {
+    text: 'Recarregando!',
+    style: 'Urgent, fast tactical callout in Brazilian Portuguese during combat',
+  },
+  heal: {
+    text: 'Aaah, bem melhor.',
+    style: 'Relieved exhale and calm recovery line in Brazilian Portuguese after using a medkit',
+  },
+  zone_cough: {
+    text: 'Cof, cof! Que gás!',
+    style: 'Short choking cough and breathless warning in Brazilian Portuguese from toxic storm gas',
+  },
+  squad_help: {
+    text: 'Alguém me ajude! Tô caído!',
+    style: 'Urgent, desperate Brazilian Portuguese squad plea asking teammates for a revive while knocked down in battle',
+  },
+  revive_thanks: {
+    text: 'Obrigado, aliado!',
+    style: 'Warm, grateful, relieved Brazilian Portuguese thank-you right after being picked up by a teammate',
+  },
+  christmas_cheer: {
+    text: 'Feliz Natal, tropa! Bora comemorar na neve!',
+    style: 'Joyful, energetic Brazilian Portuguese Christmas greeting from Kael celebrating with the squad in the snow',
+  },
+};
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -1005,6 +1134,16 @@ function broadcastRoom(room: OnlineRoom, msg: unknown, excludeUid?: string) {
 
 async function startServer() {
   const app = express();
+  app.use((req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
   app.use(express.json({ limit: '32kb' }));
 
   // Health & config discovery
@@ -1361,6 +1500,106 @@ async function startServer() {
     }
   });
 
+  // Firebase Auth ID Token Bridge (lets Firebase-authenticated APK/EXE/Web users sync onto WS rooms)
+  app.post('/api/auth/firebase', async (req, res) => {
+    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
+    const preferredName = typeof req.body?.preferredName === 'string' ? req.body.preferredName : '';
+    if (!idToken) {
+      res.status(400).json({ error: 'Token do Firebase ausente.' });
+      return;
+    }
+
+    let firebaseApiKey = '';
+    try {
+      const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+      if (fs.existsSync(cfgPath)) {
+        const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { apiKey?: string };
+        firebaseApiKey = cfg.apiKey || '';
+      }
+    } catch {
+      firebaseApiKey = '';
+    }
+    if (!firebaseApiKey) {
+      res.status(503).json({ error: 'Configuração Firebase indisponível no servidor.' });
+      return;
+    }
+
+    try {
+      const verifyRes = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseApiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        }
+      );
+      if (!verifyRes.ok) {
+        res.status(401).json({ error: 'Token Firebase inválido ou expirado.' });
+        return;
+      }
+      const lookupData = (await verifyRes.json()) as {
+        users?: Array<{
+          localId?: string;
+          email?: string;
+          displayName?: string;
+          photoUrl?: string;
+        }>;
+      };
+      const fbAccount = lookupData.users?.[0];
+      if (!fbAccount?.localId) {
+        res.status(401).json({ error: 'Usuário Firebase não encontrado.' });
+        return;
+      }
+
+      const uid = `fb_${fbAccount.localId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96)}`;
+      const rawName = preferredName || fbAccount.displayName || (fbAccount.email ? fbAccount.email.split('@')[0] : '') || 'Jogador';
+      const picture = typeof fbAccount.photoUrl === 'string' && fbAccount.photoUrl.startsWith('https://') ? fbAccount.photoUrl : '';
+
+      if (!db.users[uid]) {
+        const fmt = validateNicknameFormat(rawName);
+        let uniqueName = fmt.valid ? fmt.cleaned : `Jogador_${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+        if (isNicknameTaken(uniqueName)) {
+          uniqueName = suggestAvailableNicks(uniqueName)[0] || `Jogador_${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+        }
+        db.users[uid] = {
+          uid,
+          numericId: generateUniqueNumericId(uid, db.users),
+          provider: 'google',
+          name: uniqueName,
+          avatarUrl: picture,
+          kills: 0,
+          booyahs: 0,
+          matches: 0,
+          damage: 0,
+          rankPoints: 1000,
+          createdAt: Date.now(),
+          friends: [],
+          friendRequests: [],
+          tokenVersion: 1,
+          lastMatchReportAt: 0,
+        };
+        saveDB();
+      } else {
+        if (picture) db.users[uid].avatarUrl = picture;
+        db.users[uid].tokenVersion = (db.users[uid].tokenVersion || 1) + 1;
+        saveDB();
+      }
+
+      issuePersistentCookie(req, res, db.users[uid]);
+      const token = signToken({
+        uid,
+        provider: db.users[uid].provider,
+        ver: db.users[uid].tokenVersion || 1,
+        ua: computeUaHash(req),
+        exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+      });
+
+      res.json({ token, user: toPublicUser(db.users[uid]) });
+    } catch {
+      res.status(502).json({ error: 'Falha ao validar sessão Firebase.' });
+    }
+  });
+
   // Current Authenticated Profile & Forever Session Auto-Restore
   app.get('/api/auth/me', (req, res) => {
     const bearer = extractBearer(req);
@@ -1706,6 +1945,207 @@ async function startServer() {
       previousRp,
       newRp: u.rankPoints,
     });
+  });
+
+  // Returns already-cached clips on disk/memory for a persona without triggering Gemini API calls
+  app.get('/api/audio/player-voice-cached', (req, res) => {
+    const personaRaw = typeof req.query.persona === 'string' ? req.query.persona : 'puck';
+    if (!Object.prototype.hasOwnProperty.call(PLAYER_VOICE_PERSONAS, personaRaw)) {
+      res.status(400).json({ error: 'Invalid persona id.' });
+      return;
+    }
+    const prefix = `${personaRaw}_`;
+    const cached = new Set<string>();
+    for (const key of playerVoiceMemCache.keys()) {
+      if (key.startsWith(prefix)) {
+        cached.add(key.slice(prefix.length));
+      }
+    }
+    try {
+      if (fs.existsSync(PLAYER_VOICE_DIR)) {
+        for (const file of fs.readdirSync(PLAYER_VOICE_DIR)) {
+          if (file.startsWith(prefix) && file.endsWith('.wav')) {
+            const clip = file.slice(prefix.length, -4);
+            if (Object.prototype.hasOwnProperty.call(PLAYER_VOICE_CLIPS, clip)) {
+              cached.add(clip);
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore disk read error
+    }
+    const now = Date.now();
+    const retryAfterSec = ttsCooldownUntil > now ? Math.ceil((ttsCooldownUntil - now) / 1000) : 0;
+    res.json({
+      cachedClips: Array.from(cached),
+      retryAfterSec,
+      ttsAvailable: Boolean(audioAi),
+    });
+  });
+
+  // Server-side AI TTS Player Voice Pack (generated lazily, throttled & cached to disk)
+  app.get('/api/audio/player-voice', async (req, res) => {
+    const clip = typeof req.query.clip === 'string' ? req.query.clip : '';
+    const personaRaw = typeof req.query.persona === 'string' ? req.query.persona : 'puck';
+    const cachedOnly = req.query.cachedOnly === '1' || req.query.cachedOnly === 'true';
+    if (!Object.prototype.hasOwnProperty.call(PLAYER_VOICE_CLIPS, clip)) {
+      res.status(400).json({ error: 'Invalid clip id.' });
+      return;
+    }
+    if (!Object.prototype.hasOwnProperty.call(PLAYER_VOICE_PERSONAS, personaRaw)) {
+      res.status(400).json({ error: 'Invalid persona id.' });
+      return;
+    }
+    const personaKey = personaRaw as keyof typeof PLAYER_VOICE_PERSONAS;
+    const cacheKey = `${personaKey}_${clip}`;
+
+    const memHit = playerVoiceMemCache.get(cacheKey);
+    if (memHit) {
+      res.type('audio/wav');
+      res.setHeader('Cache-Control', 'public, max-age=31536000');
+      res.send(memHit);
+      return;
+    }
+
+    const diskPath = path.resolve(PLAYER_VOICE_DIR, `${cacheKey}.wav`);
+    try {
+      if (fs.existsSync(diskPath)) {
+        const diskBuf = fs.readFileSync(diskPath);
+        if (diskBuf.length > 44) {
+          playerVoiceMemCache.set(cacheKey, diskBuf);
+          res.type('audio/wav');
+          res.setHeader('Cache-Control', 'public, max-age=31536000');
+          res.send(diskBuf);
+          return;
+        }
+      }
+    } catch {
+      // Proceed to generate if disk read failed
+    }
+
+    if (cachedOnly) {
+      res.status(204).end();
+      return;
+    }
+
+    if (!audioAi) {
+      res.status(503).json({ error: 'TTS service not configured.' });
+      return;
+    }
+
+    const nowMs = Date.now();
+    if (nowMs < ttsCooldownUntil) {
+      const retryAfterSec = Math.max(1, Math.ceil((ttsCooldownUntil - nowMs) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({ error: 'TTS rate limit active.', retryAfterSec });
+      return;
+    }
+
+    let task = playerVoiceInFlight.get(cacheKey);
+    if (!task) {
+      task = (async () => {
+        // Re-check disk inside queued task in case another call wrote it
+        let resolveUpstream!: () => void;
+        const prevQueue = ttsUpstreamQueue;
+        ttsUpstreamQueue = new Promise<void>((r) => {
+          resolveUpstream = r;
+        });
+
+        try {
+          await prevQueue;
+          const nowInside = Date.now();
+          if (nowInside < ttsCooldownUntil) {
+            return {
+              buf: null,
+              retryAfterSec: Math.max(1, Math.ceil((ttsCooldownUntil - nowInside) / 1000)),
+            };
+          }
+          const sinceLast = nowInside - ttsLastUpstreamAt;
+          if (sinceLast < 1400) {
+            await new Promise((r) => setTimeout(r, 1400 - sinceLast));
+          }
+          if (Date.now() < ttsCooldownUntil) {
+            return {
+              buf: null,
+              retryAfterSec: Math.max(1, Math.ceil((ttsCooldownUntil - Date.now()) / 1000)),
+            };
+          }
+
+          ttsLastUpstreamAt = Date.now();
+          const clipSpec = PLAYER_VOICE_CLIPS[clip];
+          const personaSpec = PLAYER_VOICE_PERSONAS[personaKey];
+          const interaction = await audioAi.interactions.create({
+            model: 'gemini-3.8-flash-lite-tts',
+            input: [
+              {
+                type: 'text',
+                text: clipSpec.text,
+                annotations: [
+                  {
+                    type: 'speech_metadata',
+                    style: `${personaSpec.desc}. ${clipSpec.style}`,
+                  },
+                ],
+              },
+            ],
+            response_format: { type: 'audio' },
+            generation_config: {
+              speech_config: [
+                {
+                  language: 'pt-BR',
+                  voice: personaSpec.voice,
+                },
+              ],
+            },
+            store: false,
+          });
+          const b64 = interaction.output_audio?.data;
+          if (!b64) return { buf: null };
+          const wavBuf = Buffer.from(b64, 'base64');
+          if (wavBuf.length <= 44) return { buf: null };
+          if (!fs.existsSync(PLAYER_VOICE_DIR)) {
+            fs.mkdirSync(PLAYER_VOICE_DIR, { recursive: true });
+          }
+          fs.writeFileSync(diskPath, wavBuf);
+          playerVoiceMemCache.set(cacheKey, wavBuf);
+          return { buf: wavBuf };
+        } catch (err) {
+          const retryMs = parseTtsRateLimitMs(err);
+          if (retryMs !== null) {
+            ttsCooldownUntil = Math.max(ttsCooldownUntil, Date.now() + retryMs);
+            const retryAfterSec = Math.max(1, Math.ceil(retryMs / 1000));
+            console.warn(
+              `[TTS] Rate limit reached; cooling down for ${retryAfterSec}s (serving cached clips & local vocal synthesis meanwhile).`
+            );
+            return { buf: null, retryAfterSec };
+          }
+          console.error('Gemini TTS voice generation failed:', err);
+          return { buf: null };
+        } finally {
+          resolveUpstream();
+          playerVoiceInFlight.delete(cacheKey);
+        }
+      })();
+      playerVoiceInFlight.set(cacheKey, task);
+    }
+
+    const result = await task;
+    if (!result.buf) {
+      if (result.retryAfterSec) {
+        res.setHeader('Retry-After', String(result.retryAfterSec));
+        res.status(429).json({
+          error: 'TTS rate limit active.',
+          retryAfterSec: result.retryAfterSec,
+        });
+        return;
+      }
+      res.status(502).json({ error: 'Failed to generate voice audio.' });
+      return;
+    }
+    res.type('audio/wav');
+    res.setHeader('Cache-Control', 'public, max-age=31536000');
+    res.send(result.buf);
   });
 
   // Global Ranking Leaderboard
@@ -2566,7 +3006,13 @@ async function startServer() {
         const hasOtherStandingBots = Array.from(currentRoom.bots.values()).some(
           (b) => b.al && !b.d && b.i !== botId
         );
-        if (bot.hp <= 0 && isBattleRoyale && !bot.d && (hasOtherStandingBots || currentRoom.players.size > 1)) {
+        const canDownHere =
+          bot.hp <= 0 &&
+          isBattleRoyale &&
+          !bot.d &&
+          (hasOtherStandingBots || currentRoom.players.size > 1);
+        const shouldDown = canDownHere && (!isHeadshot || Math.random() < 0.65);
+        if (shouldDown) {
           bot.d = true;
           bot.hp = 80;
           broadcastRoom(currentRoom, {
@@ -2574,6 +3020,10 @@ async function startServer() {
             botId,
             hp: bot.hp,
             downed: true,
+            attackerUid: attacker.uid,
+            isHeadshot,
+            botName,
+            weaponName,
           });
         } else if (bot.hp <= 0) {
           bot.al = false;
@@ -2600,6 +3050,10 @@ async function startServer() {
             botId,
             hp: bot.hp,
             downed: Boolean(bot.d),
+            attackerUid: attacker.uid,
+            isHeadshot,
+            botName,
+            weaponName,
           });
         }
         return;

@@ -72,6 +72,12 @@ export const MatchmakingOverlay: React.FC<MatchmakingOverlayProps> = ({
                   ? 'Ilha de Treinamento'
                   : mapId === 'laguna'
                   ? 'Lagoa Paraíso (Pranchas)'
+                  : mapId === 'metropole'
+                  ? 'Metrópole C4 (Destrutível)'
+                  : mapId === 'ruina'
+                  ? 'Distrito Demolição (C4)'
+                  : mapId === 'sandbox'
+                  ? 'Modo Sandbox (Infinito)'
                   : mapId === 'bermuda'
                   ? 'Ilha Bermudas 100x'
                   : 'Bermuda #2 (3D Clássico)'}{' '}

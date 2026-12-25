@@ -139,9 +139,12 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                 <div className="grid grid-cols-1 gap-1.5">
                   {(
                     [
-                      { id: 'bermuda2', label: 'Bermuda #2 (3D Clássico)' },
-                      { id: 'laguna', label: 'Lagoa Paraíso (Pranchas)' },
-                      { id: 'bermuda', label: 'Ilha Bermudas 100x' },
+                      { id: 'bermuda2', label: 'Bermuda #2 · Natal na Neve' },
+                      { id: 'laguna', label: 'Lagoa Paraíso · Natal na Neve' },
+                      { id: 'bermuda', label: 'Ilha Bermudas 100x · Natal na Neve' },
+                      { id: 'metropole', label: 'Metrópole C4 · Prédios Destrutíveis' },
+                      { id: 'ruina', label: 'Distrito Demolição · Estruturas com Física' },
+                      { id: 'sandbox', label: 'Modo Sandbox · Imortal, Infinito e Mega Prédios' },
                     ] as Array<{ id: MapId; label: string }>
                   ).map((m) => (
                     <button

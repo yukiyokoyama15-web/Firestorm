@@ -23,6 +23,80 @@ import {
   WeaponSkinId,
 } from './types';
 
+const DEFAULT_REMOTE_SERVER_URL = 'https://ais-pre-lvvwkqev4fnxavonjgjwcy-146046715944.us-west2.run.app';
+const SERVER_URL_STORAGE_KEY = 'fsr_server_url';
+
+function normalizeServerOrigin(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+export function isPackagedNativeClient(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as unknown as {
+    Capacitor?: unknown;
+    firestormDesktop?: { isDesktop?: boolean };
+  };
+  if (w.Capacitor || w.firestormDesktop?.isDesktop) return true;
+  if (window.location.protocol === 'file:' || window.location.protocol === 'capacitor:') return true;
+  // Capacitor Android serves bundled dist/ over https://localhost
+  if (window.location.hostname === 'localhost' && window.location.protocol === 'https:') return true;
+  return false;
+}
+
+export function getCustomServerUrl(): string {
+  try {
+    return localStorage.getItem(SERVER_URL_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setCustomServerUrl(url: string): string {
+  const normalized = normalizeServerOrigin(url);
+  try {
+    if (normalized) {
+      localStorage.setItem(SERVER_URL_STORAGE_KEY, normalized);
+    } else {
+      localStorage.removeItem(SERVER_URL_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return normalized;
+}
+
+export function getServerBaseUrl(): string {
+  const custom = normalizeServerOrigin(getCustomServerUrl());
+  if (custom) return custom;
+
+  const envUrl = normalizeServerOrigin(String(import.meta.env.VITE_SERVER_URL || ''));
+  if (isPackagedNativeClient()) {
+    return envUrl || DEFAULT_REMOTE_SERVER_URL;
+  }
+
+  if (typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol)) {
+    return window.location.origin;
+  }
+
+  return envUrl || DEFAULT_REMOTE_SERVER_URL;
+}
+
+export function apiUrl(path: string): string {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  return `${getServerBaseUrl()}${cleanPath}`;
+}
+
+export function wsUrl(path = '/ws'): string {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  const base = getServerBaseUrl();
+  const parsed = new URL(base);
+  const proto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${parsed.host}${cleanPath}`;
+}
+
 export interface OnlineMatchBridge {
   myUid: string;
   myName: string;
@@ -208,7 +282,15 @@ export interface OnlineMatchHandlers {
     ey: number;
     ez: number;
   }) => void;
-  onBotDamaged: (data: { botId: string; hp: number; downed?: boolean }) => void;
+  onBotDamaged: (data: {
+    botId: string;
+    hp: number;
+    downed?: boolean;
+    attackerUid?: string;
+    isHeadshot?: boolean;
+    botName?: string;
+    weaponName?: string;
+  }) => void;
   onBotKilled: (data: {
     botId: string;
     killerUid: string;
@@ -303,9 +385,24 @@ class OnlineNetworkClient {
   }
 
   public async fetchHealth(): Promise<ServerHealthInfo> {
-    const res = await fetch('/api/health');
-    if (!res.ok) throw new Error('Servidor indisponível.');
-    return (await res.json()) as ServerHealthInfo;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(new Error('Health check timeout')), 6500);
+    try {
+      const res = await fetch(apiUrl('/api/health'), { signal: controller.signal });
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('application/json')) {
+        return { ok: false, googleClientId: '', onlinePlayers: 0, activeRooms: 0 };
+      }
+      const data = (await res.json()) as ServerHealthInfo;
+      if (!data || data.ok !== true) {
+        return { ok: false, googleClientId: '', onlinePlayers: 0, activeRooms: 0 };
+      }
+      return data;
+    } catch {
+      return { ok: false, googleClientId: '', onlinePlayers: 0, activeRooms: 0 };
+    } finally {
+      window.clearTimeout(timer);
+    }
   }
 
   public async fetchAuthChallenge(): Promise<{
@@ -314,7 +411,7 @@ class OnlineNetworkClient {
     powSalt: string;
     powPrefix: string;
   }> {
-    const res = await fetch('/api/auth/challenge');
+    const res = await fetch(apiUrl('/api/auth/challenge'));
     if (!res.ok) throw new Error('Falha ao obter desafio anti-bot.');
     return (await res.json()) as {
       challengeToken: string;
@@ -332,9 +429,11 @@ class OnlineNetworkClient {
     suggestions?: string[];
   }> {
     const res = await fetch(
-      `/api/auth/check-nick?name=${encodeURIComponent(name)}&excludeUid=${encodeURIComponent(
-        this.currentUser?.uid || ''
-      )}`
+      apiUrl(
+        `/api/auth/check-nick?name=${encodeURIComponent(name)}&excludeUid=${encodeURIComponent(
+          this.currentUser?.uid || ''
+        )}`
+      )
     );
     if (!res.ok) throw new Error('Erro ao verificar nick.');
     return (await res.json()) as {
@@ -376,23 +475,12 @@ class OnlineNetworkClient {
       if (this.authToken) {
         headers.Authorization = `Bearer ${this.authToken}`;
       }
-      const res = await fetch('/api/auth/me', {
+      const res = await fetch(apiUrl('/api/auth/me'), {
         method: 'GET',
         credentials: 'same-origin',
         headers,
       });
       if (!res.ok) {
-        const cached = localStorage.getItem('fsr_last_user');
-        if (cached) {
-          try {
-            const user = JSON.parse(cached) as ServerUser;
-            if (user && user.uid && user.name) {
-              this.currentUser = user;
-              this.connectWebSocket();
-              return user;
-            }
-          } catch {}
-        }
         return null;
       }
       const data = (await res.json()) as { token?: string; user?: ServerUser };
@@ -404,17 +492,6 @@ class OnlineNetworkClient {
       this.connectWebSocket();
       return data.user;
     } catch {
-      const cached = localStorage.getItem('fsr_last_user');
-      if (cached) {
-        try {
-          const user = JSON.parse(cached) as ServerUser;
-          if (user && user.uid && user.name) {
-            this.currentUser = user;
-            this.connectWebSocket();
-            return user;
-          }
-        } catch {}
-      }
       return null;
     }
   }
@@ -427,7 +504,7 @@ class OnlineNetworkClient {
     powNonce: string;
     website?: string;
   }): Promise<ServerUser> {
-    const res = await fetch('/api/auth/register', {
+    const res = await fetch(apiUrl('/api/auth/register'), {
       method: 'POST',
       credentials: 'same-origin',
       headers: this.authHeaders(),
@@ -457,7 +534,7 @@ class OnlineNetworkClient {
     powNonce: string;
     website?: string;
   }): Promise<ServerUser> {
-    const res = await fetch('/api/auth/login', {
+    const res = await fetch(apiUrl('/api/auth/login'), {
       method: 'POST',
       credentials: 'same-origin',
       headers: this.authHeaders(),
@@ -476,7 +553,7 @@ class OnlineNetworkClient {
   }
 
   public async loginWithGoogle(payload: { idToken?: string; accessToken?: string }): Promise<ServerUser> {
-    const res = await fetch('/api/auth/google', {
+    const res = await fetch(apiUrl('/api/auth/google'), {
       method: 'POST',
       credentials: 'same-origin',
       headers: this.authHeaders(),
@@ -494,8 +571,30 @@ class OnlineNetworkClient {
     return data.user;
   }
 
+  public async exchangeFirebaseToken(idToken: string, preferredName?: string): Promise<ServerUser | null> {
+    try {
+      const res = await fetch(apiUrl('/api/auth/firebase'), {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: this.authHeaders(),
+        body: JSON.stringify({ idToken, preferredName }),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { token?: string; user?: ServerUser };
+      if (!data.token || !data.user) return null;
+      this.authToken = data.token;
+      this.currentUser = data.user;
+      localStorage.setItem('fsr_auth_token', data.token);
+      localStorage.setItem('fsr_last_user', JSON.stringify(data.user));
+      this.connectWebSocket();
+      return data.user;
+    } catch {
+      return null;
+    }
+  }
+
   public async updateNickname(name: string): Promise<ServerUser> {
-    const res = await fetch('/api/profile/name', {
+    const res = await fetch(apiUrl('/api/profile/name'), {
       method: 'PATCH',
       credentials: 'same-origin',
       headers: this.authHeaders(),
@@ -510,7 +609,7 @@ class OnlineNetworkClient {
   }
 
   public async fetchRooms(): Promise<OnlineRoomSummary[]> {
-    const res = await fetch('/api/rooms');
+    const res = await fetch(apiUrl('/api/rooms'));
     if (!res.ok) throw new Error('Erro ao carregar salas.');
     const data = (await res.json()) as { rooms: OnlineRoomSummary[] };
     return data.rooms || [];
@@ -524,7 +623,7 @@ class OnlineNetworkClient {
     teamSize: TeamSize = 'solo',
     noBots = false
   ): Promise<OnlineRoomSummary> {
-    const res = await fetch('/api/rooms', {
+    const res = await fetch(apiUrl('/api/rooms'), {
       method: 'POST',
       credentials: 'same-origin',
       headers: this.authHeaders(),
@@ -542,7 +641,7 @@ class OnlineNetworkClient {
     incoming: FriendProfile[];
     sent: FriendProfile[];
   }> {
-    const res = await fetch('/api/friends', {
+    const res = await fetch(apiUrl('/api/friends'), {
       credentials: 'same-origin',
       headers: this.authHeaders(),
     });
@@ -561,7 +660,7 @@ class OnlineNetworkClient {
   }
 
   public async searchPlayers(query: string): Promise<FriendProfile[]> {
-    const res = await fetch(`/api/players/search?q=${encodeURIComponent(query)}`, {
+    const res = await fetch(apiUrl(`/api/players/search?q=${encodeURIComponent(query)}`), {
       credentials: 'same-origin',
       headers: this.authHeaders(),
     });
@@ -574,7 +673,7 @@ class OnlineNetworkClient {
     status: string;
     target: FriendProfile;
   }> {
-    const res = await fetch('/api/friends/request', {
+    const res = await fetch(apiUrl('/api/friends/request'), {
       method: 'POST',
       credentials: 'same-origin',
       headers: this.authHeaders(),
@@ -588,7 +687,7 @@ class OnlineNetworkClient {
   }
 
   public async respondFriendRequest(fromUid: string, accept: boolean): Promise<void> {
-    const res = await fetch('/api/friends/respond', {
+    const res = await fetch(apiUrl('/api/friends/respond'), {
       method: 'POST',
       credentials: 'same-origin',
       headers: this.authHeaders(),
@@ -601,7 +700,7 @@ class OnlineNetworkClient {
   }
 
   public async removeFriend(targetUid: string): Promise<void> {
-    const res = await fetch(`/api/friends/${encodeURIComponent(targetUid)}`, {
+    const res = await fetch(apiUrl(`/api/friends/${encodeURIComponent(targetUid)}`), {
       method: 'DELETE',
       credentials: 'same-origin',
       headers: this.authHeaders(),
@@ -612,7 +711,7 @@ class OnlineNetworkClient {
   }
 
   public async inviteFriendToRoom(friendUid: string, roomId: string): Promise<void> {
-    const res = await fetch('/api/friends/invite', {
+    const res = await fetch(apiUrl('/api/friends/invite'), {
       method: 'POST',
       credentials: 'same-origin',
       headers: this.authHeaders(),
@@ -625,7 +724,7 @@ class OnlineNetworkClient {
   }
 
   public async fetchLeaderboard(): Promise<LeaderboardEntry[]> {
-    const res = await fetch('/api/leaderboard');
+    const res = await fetch(apiUrl('/api/leaderboard'));
     if (!res.ok) throw new Error('Erro ao carregar ranking.');
     const data = (await res.json()) as { leaderboard: LeaderboardEntry[] };
     return data.leaderboard || [];
@@ -640,7 +739,7 @@ class OnlineNetworkClient {
   }): Promise<{ user: ServerUser; rpDelta: number; previousRp?: number; newRp?: number } | null> {
     if (!this.authToken) return null;
     try {
-      const res = await fetch('/api/match/report', {
+      const res = await fetch(apiUrl('/api/match/report'), {
         method: 'POST',
         credentials: 'same-origin',
         headers: this.authHeaders(),
@@ -662,7 +761,7 @@ class OnlineNetworkClient {
 
   public logout() {
     const headers = this.authHeaders();
-    fetch('/api/auth/logout', {
+    fetch(apiUrl('/api/auth/logout'), {
       method: 'POST',
       credentials: 'same-origin',
       headers,
@@ -689,14 +788,20 @@ class OnlineNetworkClient {
     this.appEvents.onConnectionChange?.(false);
   }
 
+  public reconnectNow() {
+    this.disconnectWebSocket();
+    if (this.authToken) {
+      this.connectWebSocket();
+    }
+  }
+
   private connectWebSocket() {
     if (!this.authToken) return;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
 
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+    const ws = new WebSocket(wsUrl('/ws'));
     this.ws = ws;
     this.wsAuthed = false;
 
@@ -775,6 +880,12 @@ class OnlineNetworkClient {
                 ? 'bermuda'
                 : msg.mapId === 'laguna'
                 ? 'laguna'
+                : msg.mapId === 'metropole'
+                ? 'metropole'
+                : msg.mapId === 'ruina'
+                ? 'ruina'
+                : msg.mapId === 'sandbox'
+                ? 'sandbox'
                 : 'bermuda2',
             noBots: Boolean(msg.noBots),
             hostUid: typeof msg.hostUid === 'string' ? msg.hostUid : null,
@@ -870,6 +981,10 @@ class OnlineNetworkClient {
               botId: String(msg.botId || ''),
               hp: Number(msg.hp) || 0,
               downed: Boolean(msg.downed),
+              attackerUid: typeof msg.attackerUid === 'string' ? msg.attackerUid : undefined,
+              isHeadshot: Boolean(msg.isHeadshot),
+              botName: typeof msg.botName === 'string' ? msg.botName : undefined,
+              weaponName: typeof msg.weaponName === 'string' ? msg.weaponName : undefined,
             })
           );
           break;

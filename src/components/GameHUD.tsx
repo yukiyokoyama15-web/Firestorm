@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   Backpack,
+  Bomb,
   Bus,
   Cake,
   Crosshair,
@@ -10,6 +11,7 @@ import {
   Flame,
   Footprints,
   Gift,
+  Hammer,
   Hand,
   Heart,
   LogOut,
@@ -19,6 +21,7 @@ import {
   Mic,
   MicOff,
   Pause,
+  Radio,
   RotateCcw,
   RotateCw,
   Shield,
@@ -39,7 +42,10 @@ import {
   ISLAND_RADIUS,
   LAGUNA_ISLAND_RADIUS,
   LAGUNA_POIS,
+  METROPOLE_POIS,
   POIS,
+  RUINA_POIS,
+  SANDBOX_POIS,
   WEAPONS,
 } from '../game/constants';
 import {
@@ -64,6 +70,15 @@ interface GameHUDProps {
   onUseMedkit: () => void;
   onDeployGloo: () => void;
   onThrowGrenade: () => void;
+  onThrowC4?: () => void;
+  onDetonateC4?: () => void;
+  onResetSandboxBuildings?: () => void;
+  onSelectElevatorFloor?: (floor: number) => void;
+  onCloseElevatorMenu?: () => void;
+  onToggleBuildMode?: () => void;
+  onSelectBuildPiece?: (piece: 'wall' | 'floor' | 'ramp' | 'roof' | 'rampas_es') => void;
+  onSelectBuildMaterial?: (mat: 'wood' | 'iron' | 'steel') => void;
+  onPlaceBuild?: () => void;
   onActivateSkill: () => void;
   onInteract: () => void;
   onJump: () => void;
@@ -130,6 +145,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onUseMedkit,
   onDeployGloo,
   onThrowGrenade,
+  onThrowC4,
+  onDetonateC4,
+  onResetSandboxBuildings,
+  onSelectElevatorFloor,
+  onCloseElevatorMenu,
+  onToggleBuildMode,
+  onSelectBuildPiece,
+  onSelectBuildMaterial,
+  onPlaceBuild,
   onActivateSkill,
   onInteract,
   onJump,
@@ -266,6 +290,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       ? 40
       : hud.mapId === 'laguna'
       ? LAGUNA_ISLAND_RADIUS
+      : hud.mapId === 'metropole'
+      ? 460
+      : hud.mapId === 'ruina'
+      ? 380
+      : hud.mapId === 'sandbox'
+      ? 560
       : hud.mapId === 'bermuda2'
       ? BERMUDA2_ISLAND_RADIUS
       : ISLAND_RADIUS;
@@ -616,46 +646,158 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* Animated Kill Streak / CAPA! Callout Banner */}
+      {/* Animated Kill Streak / Headshot Skull+Knives / Orange Downed Banner */}
       {killBanner && (
         <div
           key={killBanner.id}
           className={`fixed left-1/2 z-40 pointer-events-none flex flex-col items-center ${
             isMobile ? 'top-14' : 'top-16'
-          } ${killBanner.kind === 'kill' ? 'animate-kill-banner' : 'animate-capa-banner'}`}
+          } ${killBanner.kind === 'kill' || killBanner.kind === 'down' ? 'animate-kill-banner' : 'animate-capa-banner'}`}
         >
           {killBanner.kind === 'kill' ? (
             <div
-              className={`relative flex items-center gap-2.5 rounded-2xl border-2 px-4 py-1.5 shadow-[0_8px_32px_rgba(0,0,0,0.75)] ${
-                killBanner.streak >= 4
+              className={`relative flex items-center gap-2.5 rounded-2xl border-2 px-4 py-1.5 shadow-[0_8px_32px_rgba(0,0,0,0.78)] ${
+                killBanner.isHeadshot
+                  ? 'border-red-500 bg-gradient-to-r from-red-950/96 via-zinc-950/95 to-red-950/96 shadow-[0_0_28px_rgba(220,38,38,0.65)]'
+                  : killBanner.streak >= 4
                   ? 'border-red-400 bg-gradient-to-r from-red-950/95 via-orange-900/95 to-red-950/95'
                   : killBanner.streak >= 2
                   ? 'border-amber-400 bg-gradient-to-r from-amber-950/95 via-red-950/95 to-amber-950/95'
                   : 'border-amber-400/90 bg-zinc-950/92'
               }`}
             >
-              <div
-                className={`flex items-center justify-center rounded-xl border ${
-                  isMobile ? 'h-7 w-7' : 'h-9 w-9'
-                } ${
-                  killBanner.isHeadshot
-                    ? 'border-red-400 bg-red-500/25 text-red-400'
-                    : 'border-amber-400 bg-amber-500/25 text-amber-300'
-                }`}
-              >
-                {killBanner.isHeadshot ? (
-                  <Crosshair className={isMobile ? 'h-4 w-4' : 'h-5 w-5'} />
-                ) : (
+              {killBanner.isHeadshot ? (
+                <div className={`relative shrink-0 ${isMobile ? 'h-12 w-12 -my-1' : 'h-16 w-16 -my-2'}`}>
+                  <svg
+                    viewBox="0 0 96 96"
+                    className="h-full w-full drop-shadow-[0_0_10px_rgba(239,68,68,0.95)]"
+                    aria-hidden="true"
+                  >
+                    {/* Left crossed tactical knife (bottom-left to top-right) */}
+                    <g transform="rotate(42 48 48)">
+                      <path
+                        d="M44 4 L52 14 L51 58 L45 58 Z"
+                        fill="#e2e8f0"
+                        stroke="#475569"
+                        strokeWidth="1.4"
+                      />
+                      <path d="M48 4 L52 14 L51 58 L48 58 Z" fill="#94a3b8" />
+                      {/* Blood along blade */}
+                      <path
+                        d="M45 14 L51 19 L51 34 L48 29 L45 36 Z"
+                        fill="#dc2626"
+                      />
+                      {/* Crossguard & dark wrapped hilt */}
+                      <rect x="38" y="57" width="20" height="5" rx="1.8" fill="#1e293b" stroke="#94a3b8" strokeWidth="1" />
+                      <rect x="43" y="62" width="10" height="24" rx="2" fill="#0f172a" stroke="#334155" strokeWidth="1.2" />
+                      <path d="M43 68 L53 68 M43 74 L53 74 M43 80 L53 80" stroke="#7f1d1d" strokeWidth="1.6" />
+                      <circle cx="48" cy="87" r="3.5" fill="#475569" />
+                    </g>
+                    {/* Right crossed tactical knife (bottom-right to top-left) */}
+                    <g transform="rotate(-42 48 48)">
+                      <path
+                        d="M44 4 L52 14 L51 58 L45 58 Z"
+                        fill="#f1f5f9"
+                        stroke="#475569"
+                        strokeWidth="1.4"
+                      />
+                      <path d="M48 4 L52 14 L51 58 L48 58 Z" fill="#94a3b8" />
+                      {/* Blood along blade */}
+                      <path
+                        d="M45 10 L51 16 L51 38 L47 32 L45 40 Z"
+                        fill="#b91c1c"
+                      />
+                      {/* Crossguard & dark wrapped hilt */}
+                      <rect x="38" y="57" width="20" height="5" rx="1.8" fill="#1e293b" stroke="#94a3b8" strokeWidth="1" />
+                      <rect x="43" y="62" width="10" height="24" rx="2" fill="#0f172a" stroke="#334155" strokeWidth="1.2" />
+                      <path d="M43 68 L53 68 M43 74 L53 74 M43 80 L53 80" stroke="#7f1d1d" strokeWidth="1.6" />
+                      <circle cx="48" cy="87" r="3.5" fill="#475569" />
+                    </g>
+
+                    {/* Blood splatter halo behind skull */}
+                    <circle cx="28" cy="64" r="3.2" fill="#991b1b" />
+                    <circle cx="71" cy="60" r="2.8" fill="#dc2626" />
+                    <circle cx="66" cy="24" r="2.5" fill="#b91c1c" />
+                    <circle cx="31" cy="25" r="2.2" fill="#dc2626" />
+
+                    {/* Cranium (bone white soaked in crimson blood) */}
+                    <path
+                      d="M48 16 C32 16 23 28 23 41 C23 50 28 56 30 61 L30 70 C30 73 33 77 37 79 L59 79 C63 77 66 73 66 70 L66 61 C68 56 73 50 73 41 C73 28 64 16 48 16 Z"
+                      fill="#f5f0e6"
+                      stroke="#7f1d1d"
+                      strokeWidth="2.2"
+                    />
+                    {/* Heavy crimson blood soaking forehead & cracks */}
+                    <path
+                      d="M48 16 C34 16 25 26 24 37 C27 32 31 35 33 41 C35 33 38 28 42 36 C44 29 48 31 50 40 C53 31 57 30 60 39 C63 32 66 34 69 40 C72 28 62 16 48 16 Z"
+                      fill="#b91c1c"
+                      opacity="0.92"
+                    />
+                    <path
+                      d="M36 19 C43 17 55 18 61 23 C56 24 51 22 48 27 C45 21 40 23 36 19 Z"
+                      fill="#dc2626"
+                    />
+                    {/* Hollow angry eyes with dripping blood */}
+                    <path d="M30 40 L43 44 C42 52 33 54 29 47 Z" fill="#09090b" />
+                    <path d="M66 40 L53 44 C54 52 63 54 67 47 Z" fill="#09090b" />
+                    <circle cx="36" cy="46" r="2.2" fill="#ef4444" />
+                    <circle cx="60" cy="46" r="2.2" fill="#ef4444" />
+                    <path d="M32 50 L31 61 C31 63 34 63 34 60 L35 50 Z" fill="#dc2626" />
+                    <path d="M61 50 L62 63 C62 65 65 65 65 62 L64 49 Z" fill="#dc2626" />
+
+                    {/* Nasal cavity */}
+                    <path d="M48 48 L43.5 56.5 L47.2 55.2 L48 56.8 L48.8 55.2 L52.5 56.5 Z" fill="#09090b" />
+
+                    {/* Wide-open screaming bloody mouth */}
+                    <path
+                      d="M34 60 Q48 56 62 60 L60 76 Q48 82 36 76 Z"
+                      fill="#2a0404"
+                      stroke="#7f1d1d"
+                      strokeWidth="1.6"
+                    />
+                    {/* Upper jagged teeth */}
+                    <path
+                      d="M36 60.5 L38 65.5 L40.5 60 L43 66 L45.5 59.5 L48 66.2 L50.5 59.5 L53 66 L55.5 60 L58 65.5 L60 60.5 Z"
+                      fill="#f5f0e6"
+                    />
+                    {/* Lower jagged teeth */}
+                    <path
+                      d="M37 75.5 L39.5 70.5 L42.5 76.5 L45.5 70 L48 77 L50.5 70 L53.5 76.5 L56.5 70.5 L59 75.5 Z"
+                      fill="#e7e0d2"
+                    />
+                    {/* Dripping blood pouring from open mouth */}
+                    <path
+                      d="M38 66 C40 73 41 79 41 85 C41 87.5 37.5 87.5 37.5 85 C37.5 81 36 75 36 67 Z"
+                      fill="#dc2626"
+                    />
+                    <path
+                      d="M47 68 C49 76 50 83 50 90 C50 93 46 93 46 90 C46 84 45 77 45 69 Z"
+                      fill="#991b1b"
+                    />
+                    <path
+                      d="M57 65 C59 72 60 76 60 82 C60 84.5 56.8 84.5 56.8 82 C56.8 77 55.5 72 55 66 Z"
+                      fill="#ef4444"
+                    />
+                  </svg>
+                </div>
+              ) : (
+                <div
+                  className={`flex items-center justify-center rounded-xl border border-amber-400 bg-amber-500/25 text-amber-300 ${
+                    isMobile ? 'h-7 w-7' : 'h-9 w-9'
+                  }`}
+                >
                   <Skull className={isMobile ? 'h-4 w-4' : 'h-5 w-5'} />
-                )}
-              </div>
+                </div>
+              )}
               <div className="text-left leading-tight">
                 <div className="flex items-center gap-1.5">
                   <span
                     className={`font-display font-black italic tracking-wider drop-shadow ${
                       isMobile ? 'text-base' : 'text-2xl'
                     } ${
-                      killBanner.streak >= 4
+                      killBanner.isHeadshot
+                        ? 'text-red-400'
+                        : killBanner.streak >= 4
                         ? 'text-red-400'
                         : killBanner.streak >= 2
                         ? 'text-amber-300'
@@ -676,6 +818,51 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       isMobile ? 'text-[9px]' : 'text-[11px]'
                     } ${killBanner.isHeadshot ? 'text-red-300' : 'text-zinc-300'}`}
                   >
+                    {killBanner.subtitle}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : killBanner.kind === 'down' ? (
+            <div className="relative flex items-center gap-2.5 rounded-2xl border-2 border-orange-400 bg-gradient-to-r from-orange-950/96 via-amber-950/94 to-orange-950/96 px-4 py-1.5 shadow-[0_8px_28px_rgba(249,115,22,0.55)]">
+              {/* Orange Downed Emblem */}
+              <div className={`relative shrink-0 ${isMobile ? 'h-10 w-10 -my-0.5' : 'h-12 w-12 -my-1'}`}>
+                <svg
+                  viewBox="0 0 64 64"
+                  className="h-full w-full drop-shadow-[0_0_8px_rgba(249,115,22,0.9)]"
+                  aria-hidden="true"
+                >
+                  <circle cx="32" cy="32" r="28" fill="#431407" stroke="#fb923c" strokeWidth="3.5" />
+                  <circle cx="32" cy="32" r="22" fill="none" stroke="#f97316" strokeWidth="1.5" strokeDasharray="5 3" />
+                  {/* Knocked-down silhouette + big orange downward chevron */}
+                  <circle cx="32" cy="19" r="6.5" fill="#fb923c" />
+                  <path
+                    d="M21 31 C21 27 43 27 43 31 L41 37 L23 37 Z"
+                    fill="#f97316"
+                  />
+                  <path
+                    d="M17 38 L32 52 L47 38 L41 38 L32 46 L23 38 Z"
+                    fill="#fdba74"
+                  />
+                </svg>
+              </div>
+              <div className="text-left leading-tight">
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`font-display font-black italic tracking-wider text-orange-300 drop-shadow ${
+                      isMobile ? 'text-base' : 'text-xl'
+                    }`}
+                  >
+                    {killBanner.title}
+                  </span>
+                  {killBanner.isHeadshot && (
+                    <span className="rounded-md bg-orange-500 px-1.5 py-0.5 text-[9px] font-black text-zinc-950">
+                      CAPA!
+                    </span>
+                  )}
+                </div>
+                {killBanner.subtitle && (
+                  <div className={`font-semibold tracking-wide text-orange-100/90 ${isMobile ? 'text-[9px]' : 'text-[11px]'}`}>
                     {killBanner.subtitle}
                   </div>
                 )}
@@ -736,6 +923,62 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       cy={mapCoord(p.z)}
                       r="1.3"
                       fill="#fef08a"
+                    />
+                  ))}
+                </>
+              ) : hud.mapId === 'metropole' ? (
+                <>
+                  <rect width="100" height="100" fill="#1e293b" />
+                  <circle cx="50" cy="50" r="45" fill="#334155" stroke="#64748b" strokeWidth="1.5" />
+                  <line x1="50" y1="6" x2="50" y2="94" stroke="#94a3b8" strokeWidth="2.4" />
+                  <line x1="6" y1="50" x2="94" y2="50" stroke="#94a3b8" strokeWidth="2.4" />
+                  {METROPOLE_POIS.map((p) => (
+                    <rect
+                      key={p.name}
+                      x={mapCoord(p.x) - 2.2}
+                      y={mapCoord(p.z) - 2.2}
+                      width="4.4"
+                      height="4.4"
+                      fill="#38bdf8"
+                      stroke="#0f172a"
+                      strokeWidth="0.6"
+                    />
+                  ))}
+                </>
+              ) : hud.mapId === 'ruina' ? (
+                <>
+                  <rect width="100" height="100" fill="#292524" />
+                  <circle cx="50" cy="50" r="45" fill="#57534e" stroke="#f59e0b" strokeWidth="1.5" />
+                  <line x1="50" y1="8" x2="50" y2="92" stroke="#eab308" strokeWidth="2.0" strokeDasharray="3 2" />
+                  {RUINA_POIS.map((p) => (
+                    <rect
+                      key={p.name}
+                      x={mapCoord(p.x) - 2.3}
+                      y={mapCoord(p.z) - 2.3}
+                      width="4.6"
+                      height="4.6"
+                      fill="#f97316"
+                      stroke="#1c1917"
+                      strokeWidth="0.6"
+                    />
+                  ))}
+                </>
+              ) : hud.mapId === 'sandbox' ? (
+                <>
+                  <rect width="100" height="100" fill="#172554" />
+                  <circle cx="50" cy="50" r="46" fill="#334155" stroke="#22d3ee" strokeWidth="1.5" />
+                  <line x1="50" y1="6" x2="50" y2="94" stroke="#e2e8f0" strokeWidth="2.0" />
+                  <line x1="6" y1="50" x2="94" y2="50" stroke="#e2e8f0" strokeWidth="2.0" />
+                  {SANDBOX_POIS.map((p) => (
+                    <rect
+                      key={p.name}
+                      x={mapCoord(p.x) - 2.2}
+                      y={mapCoord(p.z) - 2.2}
+                      width="4.4"
+                      height="4.4"
+                      fill="#22d3ee"
+                      stroke="#0f172a"
+                      strokeWidth="0.6"
                     />
                   ))}
                 </>
@@ -1368,6 +1611,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                         {`DENTRO DO BATTLE BUS · ${
                           hud.mapId === 'laguna'
                             ? 'Lagoa Paraíso (Pranchas)'
+                            : hud.mapId === 'metropole'
+                            ? 'Metrópole C4 (Destrutível)'
+                            : hud.mapId === 'ruina'
+                            ? 'Distrito Demolição (C4)'
+                            : hud.mapId === 'sandbox'
+                            ? 'Modo Sandbox (Infinito)'
                             : hud.mapId === 'bermuda2'
                             ? 'Bermuda #2'
                             : 'Ilha Bermudas'
@@ -1757,6 +2006,186 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         )}
       </div>
 
+      {hud.collapseBanner && (
+        <div className="fixed left-1/2 top-20 md:top-24 -translate-x-1/2 z-40 rounded-lg border-2 border-amber-400 bg-zinc-950/92 px-3.5 py-1.5 text-center text-[11px] md:text-sm font-extrabold tracking-wider text-amber-300 shadow-lg pointer-events-none max-w-[92vw]">
+          {hud.collapseBanner}
+        </div>
+      )}
+
+      {hud.buildState?.active && !hud.elevatorMenuOpen && (
+        <div className="fixed left-1/2 bottom-24 md:bottom-20 -translate-x-1/2 z-40 flex flex-col items-center gap-1.5 pointer-events-auto max-w-[96vw]">
+          {/* Materials row: Madeira / Ferro / Aço */}
+          <div className="flex items-center gap-1.5 rounded-lg border border-sky-400/60 bg-slate-950/95 px-2 py-1 shadow-xl">
+            {(
+              [
+                { id: 'wood', label: 'MADEIRA', hp: '150', color: 'bg-amber-700 border-amber-400 text-amber-100' },
+                { id: 'iron', label: 'FERRO', hp: '300', color: 'bg-slate-600 border-slate-300 text-slate-100' },
+                { id: 'steel', label: 'AÇO', hp: '500', color: 'bg-sky-700 border-sky-300 text-sky-100' },
+              ] as const
+            ).map((m) => {
+              const selected = hud.buildState!.material === m.id;
+              const qty = hud.buildState!.infinite ? '∞' : hud.buildState!.mats[m.id];
+              return (
+                <button
+                  key={m.id}
+                  {...tapBind(() => onSelectBuildMaterial?.(m.id))}
+                  className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-[10px] md:text-xs font-extrabold border cursor-pointer active:scale-95 ${
+                    selected
+                      ? `${m.color} ring-2 ring-white`
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  <span>{m.label}</span>
+                  <span className="font-mono-num opacity-90">{qty}</span>
+                  <span className="hidden md:inline text-[9px] opacity-75">({m.hp}HP)</span>
+                </button>
+              );
+            })}
+            <span className="hidden md:inline pl-1 text-[10px] text-slate-400 font-semibold">[M/RMB]</span>
+          </div>
+
+          {/* Pieces row: Parede / Chão / Rampa / Cone + Place / Close */}
+          <div className="flex items-center gap-1 rounded-lg border-2 border-sky-400 bg-slate-950/95 p-1.5 shadow-2xl">
+            {(
+              [
+                { id: 'wall', label: 'PAREDE', key: '1' },
+                { id: 'floor', label: 'CHÃO', key: '2' },
+                { id: 'ramp', label: 'RAMPA', key: '3' },
+                { id: 'rampas_es', label: 'RAMPAS ES', key: '4' },
+                { id: 'roof', label: 'CONE', key: '5' },
+              ] as const
+            ).map((p) => {
+              const selected = hud.buildState!.piece === p.id;
+              return (
+                <button
+                  key={p.id}
+                  {...tapBind(() => onSelectBuildPiece?.(p.id))}
+                  className={`rounded px-2.5 md:px-3 py-1.5 text-[10px] md:text-xs font-extrabold border cursor-pointer active:scale-95 ${
+                    selected
+                      ? 'border-sky-200 bg-sky-600 text-white'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-sky-500/70'
+                  }`}
+                >
+                  <span>{p.label}</span>
+                  <span className="ml-1 text-[9px] opacity-80">[{p.key}]</span>
+                </button>
+              );
+            })}
+            {onPlaceBuild && (
+              <button
+                {...tapBind(onPlaceBuild)}
+                className={`ml-1 rounded px-3.5 py-1.5 text-xs md:text-sm font-black border cursor-pointer active:scale-95 shadow-lg ${
+                  hud.buildState.canPlace
+                    ? 'border-emerald-200 bg-emerald-500 text-white animate-pulse'
+                    : 'border-red-400 bg-red-900/90 text-red-100'
+                }`}
+              >
+                BOTAR
+              </button>
+            )}
+            {onToggleBuildMode && (
+              <button
+                {...tapBind(onToggleBuildMode)}
+                className="rounded border border-slate-600 bg-slate-800 px-2.5 py-1.5 text-[10px] md:text-xs font-bold text-slate-200 cursor-pointer active:scale-95"
+              >
+                SAIR [G]
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {(hud.nearbyDoorLabel || hud.nearbyElevatorLabel) && !hud.elevatorMenuOpen && (
+        <div className="fixed left-1/2 bottom-28 -translate-x-1/2 z-40 flex flex-col items-center gap-1.5 pointer-events-auto">
+          {hud.nearbyElevatorLabel && (
+            <button
+              {...tapBind(onInteract)}
+              className="rounded-lg border-2 border-cyan-400 bg-slate-950/95 px-4 py-2 text-xs md:text-sm font-extrabold tracking-wide text-cyan-200 hover:bg-cyan-900 cursor-pointer shadow-lg active:scale-95"
+            >
+              🛗 {hud.nearbyElevatorLabel}
+            </button>
+          )}
+          {hud.nearbyDoorLabel && (
+            <button
+              {...tapBind(onInteract)}
+              className="rounded-lg border-2 border-amber-400 bg-slate-950/95 px-4 py-1.5 text-xs font-extrabold tracking-wide text-amber-200 hover:bg-amber-900 cursor-pointer shadow-lg active:scale-95"
+            >
+              🚪 {hud.nearbyDoorLabel}
+            </button>
+          )}
+        </div>
+      )}
+
+      {hud.elevatorMenuOpen && hud.elevatorState && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 pointer-events-auto">
+          <div className="w-full max-w-md rounded-xl border-2 border-cyan-400 bg-slate-950 p-4 text-white shadow-2xl">
+            <div className="mb-3 flex items-center justify-between border-b border-slate-800 pb-2">
+              <div>
+                <h3 className="text-base font-black tracking-wide text-cyan-300">
+                  ELEVADOR — TORRE 100 ANDARES
+                </h3>
+                <p className="text-xs font-semibold text-slate-300">
+                  Andar atual: <span className="text-amber-300 font-extrabold">{hud.elevatorState.currentFloor}</span> / {hud.elevatorState.floors} · {hud.elevatorState.altitude}m
+                </p>
+              </div>
+              <button
+                onClick={() => onCloseElevatorMenu?.()}
+                className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-1 text-xs font-bold text-slate-200 hover:bg-slate-700 cursor-pointer"
+              >
+                FECHAR [ESC]
+              </button>
+            </div>
+
+            <div className="mb-3 grid grid-cols-5 gap-1.5">
+              {[
+                { f: 1, label: 'TÉRREO' },
+                { f: 25, label: '25º' },
+                { f: 50, label: 'MIRANTE 50' },
+                { f: 75, label: '75º' },
+                { f: 100, label: 'TOPO 100' },
+              ].map((q) => (
+                <button
+                  key={q.f}
+                  onClick={() => onSelectElevatorFloor?.(q.f)}
+                  className={`rounded-lg border px-1.5 py-2 text-[10px] font-black cursor-pointer active:scale-95 ${
+                    hud.elevatorState?.currentFloor === q.f
+                      ? 'border-amber-300 bg-amber-500 text-slate-950'
+                      : 'border-cyan-500/70 bg-cyan-950 text-cyan-200 hover:bg-cyan-800'
+                  }`}
+                >
+                  {q.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid max-h-64 grid-cols-10 gap-1 overflow-y-auto rounded-lg border border-slate-800 bg-slate-900 p-2">
+              {Array.from({ length: hud.elevatorState.floors }, (_, idx) => hud.elevatorState!.floors - idx).map((floor) => {
+                const isCur = hud.elevatorState?.currentFloor === floor;
+                const isTarget = hud.elevatorState?.targetFloor === floor && hud.elevatorState?.moving;
+                const isSpecial = floor === 1 || floor === 50 || floor === 100;
+                return (
+                  <button
+                    key={floor}
+                    onClick={() => onSelectElevatorFloor?.(floor)}
+                    className={`rounded py-1.5 text-[11px] font-extrabold cursor-pointer active:scale-95 ${
+                      isCur
+                        ? 'bg-amber-400 text-slate-950'
+                        : isTarget
+                        ? 'bg-emerald-500 text-slate-950'
+                        : isSpecial
+                        ? 'bg-cyan-700 text-white hover:bg-cyan-600'
+                        : 'bg-slate-800 text-slate-200 hover:bg-cyan-800'
+                    }`}
+                  >
+                    {floor}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Desktop Tactical Items Strip & Bottom-Left HP/EP Card */}
       {!isMobile && (
         <>
@@ -1788,9 +2217,63 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 title="Granada [5]"
               >
                 <Flame className="h-3.5 w-3.5 text-orange-400" />
-                <span className="font-mono-num font-bold">{hud.grenades}</span>
+                <span className="font-mono-num font-bold">
+                  {hud.mapId === 'sandbox' ? '∞' : hud.grenades}
+                </span>
                 <span className="text-[10px] text-zinc-400">[5]</span>
               </button>
+
+              {onThrowC4 && (
+                <button
+                  {...tapBind(onThrowC4)}
+                  className="flex items-center gap-1 rounded-lg border border-amber-500/70 bg-zinc-950/82 px-2.5 py-1.5 text-xs text-amber-200 hover:border-amber-400 cursor-pointer active:scale-95"
+                  title="Plantar / Lançar C4 [6 ou B]"
+                >
+                  <Bomb className="h-3.5 w-3.5 text-amber-400" />
+                  <span className="font-mono-num font-bold">
+                    {hud.mapId === 'sandbox' ? '∞' : hud.c4Count}
+                  </span>
+                  <span className="text-[10px] text-amber-300/80">C4 [6]</span>
+                </button>
+              )}
+
+              {onDetonateC4 && hud.activeC4Count > 0 && (
+                <button
+                  {...tapBind(onDetonateC4)}
+                  className="flex items-center gap-1.5 rounded-lg border-2 border-red-400 bg-red-600/90 px-3 py-1.5 text-xs font-extrabold tracking-wide text-white hover:bg-red-500 cursor-pointer active:scale-95 shadow-lg shadow-red-900/50"
+                  title="Detonar todas as C4 [X]"
+                >
+                  <Radio className="h-3.5 w-3.5 text-yellow-200" />
+                  <span>DETONAR ({hud.activeC4Count})</span>
+                  <span className="text-[10px] text-red-100">[X]</span>
+                </button>
+              )}
+
+              {onToggleBuildMode && hud.buildState && (
+                <button
+                  {...tapBind(onToggleBuildMode)}
+                  className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold cursor-pointer active:scale-95 ${
+                    hud.buildState.active
+                      ? 'border-sky-300 bg-sky-600 text-white'
+                      : 'border-sky-500/70 bg-zinc-950/85 text-sky-200 hover:border-sky-400'
+                  }`}
+                  title="Modo Construção [G]"
+                >
+                  <Hammer className="h-3.5 w-3.5 text-sky-200" />
+                  <span>BUILD [G]</span>
+                </button>
+              )}
+
+              {onResetSandboxBuildings && hud.mapId === 'sandbox' && (
+                <button
+                  {...tapBind(onResetSandboxBuildings)}
+                  className="flex items-center gap-1 rounded-lg border border-cyan-400/70 bg-cyan-950/85 px-2.5 py-1.5 text-xs font-bold text-cyan-200 hover:border-cyan-300 cursor-pointer active:scale-95"
+                  title="Reconstruir todos os prédios [Y]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 text-cyan-300" />
+                  <span>RECONSTRUIR [Y]</span>
+                </button>
+              )}
 
               {charCfg.skillType === 'active' && (
                 <button
@@ -2153,9 +2636,61 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 >
                   <Flame className="h-3.5 w-3.5 text-orange-400" />
                   <span className="font-mono-num text-[9px] font-bold leading-none mt-0.5">
-                    {hud.grenades}
+                    {hud.mapId === 'sandbox' ? '∞' : hud.grenades}
                   </span>
                 </button>
+
+                {onThrowC4 && (
+                  <button
+                    {...tapBind(onThrowC4)}
+                    className="h-10 w-10 rounded-full border border-amber-400/80 bg-zinc-950/82 text-amber-200 flex flex-col items-center justify-center active:scale-95 touch-none shadow"
+                    title="Lançar C4"
+                  >
+                    <Bomb className="h-3.5 w-3.5 text-amber-400" />
+                    <span className="font-mono-num text-[8px] font-bold leading-none mt-0.5">
+                      {hud.mapId === 'sandbox' ? 'C4:∞' : `C4:${hud.c4Count}`}
+                    </span>
+                  </button>
+                )}
+
+                {onDetonateC4 && hud.activeC4Count > 0 && (
+                  <button
+                    {...tapBind(onDetonateC4)}
+                    className="h-12 px-2.5 rounded-full border-2 border-red-300 bg-red-600 text-white flex flex-col items-center justify-center active:scale-95 touch-none shadow-lg shadow-red-900/60"
+                    title="Detonar C4"
+                  >
+                    <Radio className="h-4 w-4 text-yellow-200" />
+                    <span className="font-mono-num text-[8px] font-extrabold leading-none mt-0.5">
+                      BOOM({hud.activeC4Count})
+                    </span>
+                  </button>
+                )}
+
+                {onToggleBuildMode && hud.buildState && (
+                  <button
+                    {...tapBind(onToggleBuildMode)}
+                    className={`h-10 w-10 rounded-full border flex flex-col items-center justify-center active:scale-95 touch-none shadow ${
+                      hud.buildState.active
+                        ? 'border-sky-200 bg-sky-600 text-white'
+                        : 'border-sky-400/80 bg-zinc-950/85 text-sky-200'
+                    }`}
+                    title="Modo Construção"
+                  >
+                    <Hammer className="h-3.5 w-3.5" />
+                    <span className="text-[7px] font-bold leading-none mt-0.5">BUILD</span>
+                  </button>
+                )}
+
+                {onResetSandboxBuildings && hud.mapId === 'sandbox' && (
+                  <button
+                    {...tapBind(onResetSandboxBuildings)}
+                    className="h-10 w-10 rounded-full border border-cyan-400/80 bg-cyan-950/85 text-cyan-200 flex flex-col items-center justify-center active:scale-95 touch-none shadow"
+                    title="Reconstruir Prédios"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5 text-cyan-300" />
+                    <span className="text-[7px] font-bold leading-none mt-0.5">RESET</span>
+                  </button>
+                )}
 
                 {charCfg.skillType === 'active' && (
                   <button
@@ -2591,7 +3126,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
             {/* Action Buttons */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
-              {onRequestSquadHelp && (
+              {onRequestSquadHelp && hud.teamSize !== 'solo' && (
                 <button
                   {...tapBind(onRequestSquadHelp)}
                   className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-display font-black transition-all active:scale-95 cursor-pointer ${

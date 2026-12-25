@@ -2,9 +2,11 @@ import { initializeApp } from 'firebase/app';
 import {
   createUserWithEmailAndPassword,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   User as FirebaseUser,
@@ -90,9 +92,37 @@ export async function testConnection(): Promise<boolean> {
 
 void testConnection();
 
+let redirectCheckedOnce = false;
+
+export async function consumeFirebaseRedirectResult(): Promise<FirebaseUser | null> {
+  if (redirectCheckedOnce) return null;
+  redirectCheckedOnce = true;
+  try {
+    const result = await getRedirectResult(auth);
+    return result?.user ?? null;
+  } catch (err) {
+    console.warn('Firebase redirect result error:', err);
+    return null;
+  }
+}
+
 export async function signInWithGoogleFirebase(): Promise<FirebaseUser> {
-  const cred = await signInWithPopup(auth, googleProvider);
-  return cred.user;
+  try {
+    const cred = await signInWithPopup(auth, googleProvider);
+    return cred.user;
+  } catch (err: unknown) {
+    const code =
+      err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment' ||
+      code === 'auth/web-storage-unsupported'
+    ) {
+      await signInWithRedirect(auth, googleProvider);
+      return new Promise<FirebaseUser>(() => {});
+    }
+    throw err;
+  }
 }
 
 export async function createAccountWithEmailPasswordFirebase(

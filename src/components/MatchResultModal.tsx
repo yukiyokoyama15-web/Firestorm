@@ -23,6 +23,9 @@ const MAP_LABELS: Record<MapId, string> = {
   bermuda2: 'Bermuda #2',
   bermuda: 'Bermuda',
   laguna: 'Lagoa Paraíso',
+  metropole: 'Metrópole C4',
+  ruina: 'Distrito Demolição',
+  sandbox: 'Modo Sandbox',
 };
 
 function formatDisplayId(rawId?: string | null): string {

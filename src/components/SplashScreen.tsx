@@ -1,17 +1,21 @@
 import React, { useState } from 'react';
-import { Film, KeyRound, LogOut, User, UserCheck, X } from 'lucide-react';
+import { Film, KeyRound, LogOut, Music, Plane, Snowflake, Sparkles, TreePine, User, UserCheck, X } from 'lucide-react';
 import { GameSettings, ServerUser } from '../game/types';
 
 interface SplashScreenProps {
   user: ServerUser | null;
   settings: GameSettings;
   loadingProgress: number | null;
+  splashTheme?: 'christmas' | 'classic';
+  onChangeSplashTheme?: (theme: 'christmas' | 'classic') => void;
+  onChristmasAction?: (action: 'snowball' | 'party' | 'tree') => void;
   onUpdateSettings: (s: Partial<GameSettings>) => void;
   onStartGame: () => void;
   onPlayGuest?: () => void;
   onOpenAccount: () => void;
   onLogout: () => void;
   onOpenTrailer: () => void;
+  onOpenChristmasPack?: () => void;
   onOpenCutscene: () => void;
   onOpenBadApple?: () => void;
   onOpenPromo2015?: () => void;
@@ -23,18 +27,23 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   user,
   settings,
   loadingProgress,
+  splashTheme = 'christmas',
+  onChangeSplashTheme,
+  onChristmasAction,
   onUpdateSettings,
   onStartGame,
   onPlayGuest,
   onOpenAccount,
   onLogout,
   onOpenTrailer,
+  onOpenChristmasPack,
   onOpenCutscene,
   onOpenBadApple,
   onOpenPromo2015,
   onOpenElGato,
   onOpenTrailerCode,
 }) => {
+  const isXmas = splashTheme === 'christmas';
   const isLoading = loadingProgress !== null;
   const [showCodeModal, setShowCodeModal] = useState(false);
   const [codeValue, setCodeValue] = useState('');
@@ -85,23 +94,58 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         }}
       />
 
-      {/* Subtle foreground wind-streak particles matching skydiving momentum */}
-      <div className="pointer-events-none absolute inset-0 overflow-hidden opacity-45">
-        <div className="splash-wind-streak left-[18%]" style={{ animationDelay: '0s' }} />
-        <div className="splash-wind-streak left-[38%]" style={{ animationDelay: '0.45s' }} />
-        <div className="splash-wind-streak left-[66%]" style={{ animationDelay: '0.9s' }} />
-        <div className="splash-wind-streak left-[84%]" style={{ animationDelay: '0.25s' }} />
-      </div>
+      {/* Subtle foreground wind-streak particles when in classic skydiving theme */}
+      {!isXmas && (
+        <div className="pointer-events-none absolute inset-0 overflow-hidden opacity-45">
+          <div className="splash-wind-streak left-[18%]" style={{ animationDelay: '0s' }} />
+          <div className="splash-wind-streak left-[38%]" style={{ animationDelay: '0.45s' }} />
+          <div className="splash-wind-streak left-[66%]" style={{ animationDelay: '0.9s' }} />
+          <div className="splash-wind-streak left-[84%]" style={{ animationDelay: '0.25s' }} />
+        </div>
+      )}
 
-      {/* Top Row: Region Metadata (Left) & Log Out / Account Action (Right) */}
-      <header className="relative z-10 flex items-start justify-between px-4 sm:px-7 pt-4 sm:pt-6">
-        <div className="text-left leading-tight drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">
-          <div className="font-mono-num text-[11px] sm:text-xs font-bold tracking-wider text-white/90">
-            1.22.2
+      {/* Top Row: Region Metadata + Splash Theme Switcher (Left) & Log Out / Account Action (Right) */}
+      <header className="relative z-10 flex items-start justify-between px-4 sm:px-7 pt-4 sm:pt-6 gap-2">
+        <div className="flex flex-col items-start gap-2">
+          <div className="text-left leading-tight drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">
+            <div className="font-mono-num text-[11px] sm:text-xs font-bold tracking-wider text-white/90">
+              {isXmas ? '1.23.0 · NATAL' : '1.22.2 · CLÁSSICO'}
+            </div>
+            <div className="font-display text-xs sm:text-sm font-bold tracking-wide text-white">
+              REGIÃO: BRASIL
+            </div>
           </div>
-          <div className="font-display text-xs sm:text-sm font-bold tracking-wide text-white">
-            REGIÃO: BRASIL
-          </div>
+
+          {onChangeSplashTheme && (
+            <div className="pointer-events-auto flex items-center gap-1 rounded-md border border-white/20 bg-zinc-950/75 p-1 backdrop-blur-sm shadow-lg">
+              <button
+                type="button"
+                onClick={() => onChangeSplashTheme('christmas')}
+                className={`flex items-center gap-1 rounded px-2 py-1 font-display text-[10px] sm:text-xs font-bold tracking-wide transition-colors cursor-pointer ${
+                  isXmas
+                    ? 'bg-red-600 text-white shadow-[0_0_12px_rgba(220,38,38,0.6)]'
+                    : 'text-zinc-300 hover:text-white'
+                }`}
+                title="Tela Interativa de Natal com Kael na Neve"
+              >
+                <Snowflake className="h-3 w-3" />
+                <span>NATAL</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeSplashTheme('classic')}
+                className={`flex items-center gap-1 rounded px-2 py-1 font-display text-[10px] sm:text-xs font-bold tracking-wide transition-colors cursor-pointer ${
+                  !isXmas
+                    ? 'bg-sky-500 text-zinc-950 shadow-[0_0_12px_rgba(56,189,248,0.6)]'
+                    : 'text-zinc-300 hover:text-white'
+                }`}
+                title="Tela Clássica Voando no Céu"
+              >
+                <Plane className="h-3 w-3" />
+                <span>VOANDO NO CÉU</span>
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
@@ -184,8 +228,12 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
               <span>RESTORM</span>
             </div>
 
-            <div className="mt-0.5 font-display text-sm sm:text-xl md:text-2xl font-black italic tracking-[0.42em] text-amber-400">
-              ROYALE · BERMUDA
+            <div
+              className={`mt-0.5 font-display text-sm sm:text-xl md:text-2xl font-black italic tracking-[0.34em] ${
+                isXmas ? 'text-red-400 drop-shadow-[0_2px_8px_rgba(220,38,38,0.65)]' : 'text-amber-400'
+              }`}
+            >
+              {isXmas ? 'ESPECIAL DE NATAL · NEVE' : 'ROYALE · BERMUDA'}
             </div>
           </div>
 
@@ -224,6 +272,45 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                 </button>
               )}
 
+              {isXmas && onChristmasAction && (
+                <div className="pointer-events-auto mt-3 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onChristmasAction('snowball')}
+                    className="flex items-center gap-1.5 rounded-md border border-sky-300/40 bg-sky-950/80 hover:bg-sky-900 px-3 py-1.5 text-[11px] sm:text-xs font-display font-bold tracking-wide text-sky-100 shadow-lg transition-transform active:scale-95 cursor-pointer"
+                  >
+                    <Snowflake className="h-3.5 w-3.5 text-sky-300" />
+                    <span>BOLA DE NEVE</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChristmasAction('party')}
+                    className="flex items-center gap-1.5 rounded-md border border-red-400/50 bg-red-950/85 hover:bg-red-900 px-3 py-1.5 text-[11px] sm:text-xs font-display font-bold tracking-wide text-red-100 shadow-lg transition-transform active:scale-95 cursor-pointer"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+                    <span>FESTA COM KAEL</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChristmasAction('tree')}
+                    className="flex items-center gap-1.5 rounded-md border border-emerald-400/45 bg-emerald-950/85 hover:bg-emerald-900 px-3 py-1.5 text-[11px] sm:text-xs font-display font-bold tracking-wide text-emerald-100 shadow-lg transition-transform active:scale-95 cursor-pointer"
+                  >
+                    <TreePine className="h-3.5 w-3.5 text-emerald-300" />
+                    <span>BRILHAR ÁRVORE</span>
+                  </button>
+                  {onOpenChristmasPack && (
+                    <button
+                      type="button"
+                      onClick={onOpenChristmasPack}
+                      className="flex items-center gap-1.5 rounded-md border border-amber-300/60 bg-gradient-to-r from-amber-500/90 to-rose-600/90 hover:brightness-110 px-3 py-1.5 text-[11px] sm:text-xs font-display font-black tracking-wide text-white shadow-lg transition-transform active:scale-95 cursor-pointer"
+                    >
+                      <Music className="h-3.5 w-3.5 text-amber-200" />
+                      <span>MP3 & CAPA POSTAL</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div className="mt-2.5 flex items-center justify-center">
                 <button
                   onClick={() => {
@@ -254,7 +341,11 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
 
       {/* Bottom Quiet Attribution Bar */}
       <footer className="relative z-10 flex items-center justify-between px-4 sm:px-7 pb-4 text-[11px] sm:text-xs font-medium text-white/80 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
-        <span>Ilha Bermudas · Salto de Paraquedas Ao Vivo</span>
+        <span>
+          {isXmas
+            ? 'Clique na neve, na árvore ou nos personagens · Arraste para girar a câmera'
+            : 'Ilha Bermudas · Salto de Paraquedas Ao Vivo'}
+        </span>
         <span>Servidor Brasil Online</span>
       </footer>
 
