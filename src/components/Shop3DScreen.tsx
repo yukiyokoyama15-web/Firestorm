@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   ArrowLeft,
+  Car,
   Check,
   Coins,
   Crosshair,
@@ -40,24 +41,34 @@ import {
   createWeaponModel,
   updateGearVisuals,
 } from '../game/models';
+import {
+  CAR_MODELS,
+  CAR_SKINS,
+  getCarSkin,
+  getSkinsForCar,
+} from '../game/carCatalog';
+import { createCustomCarModel } from '../game/carModels';
 import { gameAudio } from '../game/audio';
 import { createContactShadowTexture, createGlooHexTexture, createLobbyFloorTexture } from '../game/textures';
 import {
+  CarModelId,
   CharacterId,
   ElGatoOutfitId,
   EmoteId,
+  EquippedCarConfig,
   GlooSkinId,
   WeaponId,
   WeaponSkinId,
 } from '../game/types';
 
-export type ShopTab = 'characters' | 'weapons' | 'skins' | 'emotes' | 'exclusive_emotes' | 'gloo';
+export type ShopTab = 'characters' | 'weapons' | 'skins' | 'cars' | 'emotes' | 'exclusive_emotes' | 'gloo';
 
 interface Shop3DScreenProps {
   selectedChar: CharacterId;
   selectedWeapon: WeaponId;
   selectedSkin: WeaponSkinId;
   selectedGlooSkin: GlooSkinId;
+  equippedCar?: EquippedCarConfig;
   userCoins?: number;
   onSpendCoins?: (amount: number) => void;
   onAddCoins?: (amount: number) => void;
@@ -67,6 +78,7 @@ interface Shop3DScreenProps {
   onEquipWeapon: (id: WeaponId) => void;
   onEquipSkin: (id: WeaponSkinId) => void;
   onEquipGlooSkin: (id: GlooSkinId) => void;
+  onEquipCar?: (cfg: EquippedCarConfig) => void;
   onTriggerEmote: (id: EmoteId) => void;
   initialTab?: ShopTab;
   initialEmote?: EmoteId;
@@ -122,6 +134,7 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
   selectedWeapon,
   selectedSkin,
   selectedGlooSkin,
+  equippedCar,
   userCoins = 1500,
   onSpendCoins,
   onAddCoins,
@@ -131,6 +144,7 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
   onEquipWeapon,
   onEquipSkin,
   onEquipGlooSkin,
+  onEquipCar,
   onTriggerEmote,
   initialTab,
   initialEmote,
@@ -138,7 +152,7 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
 
-  const [activeTab, setActiveTab] = useState<ShopTab>(initialTab ?? 'exclusive_emotes');
+  const [activeTab, setActiveTab] = useState<ShopTab>(initialTab ?? 'cars');
   const [previewChar, setPreviewChar] = useState<CharacterId>(selectedChar);
   const [previewElGatoOutfit, setPreviewElGatoOutfit] = useState<ElGatoOutfitId>(
     () => elGatoOutfit ?? loadElGatoOutfit()
@@ -146,6 +160,10 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
   const [previewWeapon, setPreviewWeapon] = useState<WeaponId>(selectedWeapon);
   const [previewSkin, setPreviewSkin] = useState<WeaponSkinId>(selectedSkin);
   const [previewGloo, setPreviewGloo] = useState<GlooSkinId>(selectedGlooSkin);
+  const [previewCarId, setPreviewCarId] = useState<CarModelId>(equippedCar?.carId ?? 'skyline_r34');
+  const [previewCarSkinId, setPreviewCarSkinId] = useState<string>(
+    equippedCar?.skinId ?? CAR_MODELS.skyline_r34.defaultSkinId
+  );
   const [previewEmote, setPreviewEmote] = useState<EmoteId>(initialEmote ?? 'breakdance');
   const [autoRotate, setAutoRotate] = useState(true);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
@@ -179,17 +197,23 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
     emoteTimer: number;
     emoteElapsed: number;
     glooTex: THREE.CanvasTexture | null;
+    pedestalGroup: THREE.Group | null;
+    contactShadow: THREE.Mesh | null;
+    carWheels: THREE.Group[];
   }>({
     stageGroup: new THREE.Group(),
     charRig: null,
     displayObj: null,
-    orbitYaw: 0.35,
+    orbitYaw: 0.58,
     orbitPitch: 0.16,
-    camDistance: 3.4,
-    targetY: 1.05,
+    camDistance: 5.4,
+    targetY: 0.9,
     emoteTimer: 0,
     emoteElapsed: 0,
     glooTex: null,
+    pedestalGroup: null,
+    contactShadow: null,
+    carWheels: [],
   });
 
   const showToast = (msg: string, type: 'success' | 'warn' = 'success') => {
@@ -297,13 +321,14 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
     floor.receiveShadow = true;
     scene.add(floor);
 
+    const pedestalGroup = new THREE.Group();
     const pedestal = new THREE.Mesh(
       new THREE.CylinderGeometry(1.35, 1.55, 0.24, 36),
       new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.3, metalness: 0.8 })
     );
     pedestal.position.y = 0.12;
     pedestal.receiveShadow = true;
-    scene.add(pedestal);
+    pedestalGroup.add(pedestal);
 
     const neonRing = new THREE.Mesh(
       new THREE.TorusGeometry(1.42, 0.03, 8, 48),
@@ -315,7 +340,8 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
     );
     neonRing.rotation.x = Math.PI / 2;
     neonRing.position.y = 0.24;
-    scene.add(neonRing);
+    pedestalGroup.add(neonRing);
+    scene.add(pedestalGroup);
 
     const contactTex = createContactShadowTexture();
     const contactShadow = new THREE.Mesh(
@@ -328,6 +354,8 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
 
     const glooTex = createGlooHexTexture(maxAniso);
     studioStateRef.current.glooTex = glooTex;
+    studioStateRef.current.pedestalGroup = pedestalGroup;
+    studioStateRef.current.contactShadow = contactShadow;
     scene.add(studioStateRef.current.stageGroup);
 
     // Drag to orbit camera
@@ -359,9 +387,9 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       studioStateRef.current.camDistance = THREE.MathUtils.clamp(
-        studioStateRef.current.camDistance + e.deltaY * 0.0025,
+        studioStateRef.current.camDistance + e.deltaY * 0.003,
         1.1,
-        5.5
+        8.6
       );
     };
 
@@ -437,6 +465,12 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
           if (st.displayObj && (curTab === 'weapons' || curTab === 'skins')) {
             st.displayObj.position.y = 1.05 + Math.sin(elapsed * 2.2) * 0.04;
           }
+          if (curTab === 'cars' && st.carWheels.length > 0) {
+            // Subtle showroom wheel idle sheen / gentle front wheel display pose
+            st.carWheels.forEach((w, idx) => {
+              if (idx < 2) w.rotation.y = Math.sin(elapsed * 0.55) * 0.14;
+            });
+          }
 
           const cosP = Math.cos(st.orbitPitch);
           camera.position.set(
@@ -501,8 +535,27 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
     }
     st.charRig = null;
     st.displayObj = null;
+    st.carWheels = [];
 
-    if (activeTab === 'weapons' || activeTab === 'skins') {
+    const isCarView = activeTab === 'cars';
+    if (st.pedestalGroup) {
+      st.pedestalGroup.scale.set(isCarView ? 2.15 : 1, 1, isCarView ? 2.15 : 1);
+    }
+    if (st.contactShadow) {
+      st.contactShadow.scale.set(isCarView ? 1.9 : 1, isCarView ? 3.55 : 1, 1);
+    }
+
+    if (activeTab === 'cars') {
+      const built = createCustomCarModel(previewCarId, previewCarSkinId);
+      built.group.position.set(0, 0.24, 0);
+      st.stageGroup.add(built.group);
+      st.displayObj = built.group;
+      st.carWheels = built.wheels;
+      st.camDistance = 5.45;
+      st.targetY = 0.85;
+      st.orbitPitch = 0.18;
+      st.orbitYaw = 0.58;
+    } else if (activeTab === 'weapons' || activeTab === 'skins') {
       const wModel = createWeaponModel(previewWeapon, previewSkin);
       wModel.scale.setScalar(2.4);
       wModel.position.set(0, 1.05, -0.15);
@@ -539,12 +592,15 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
       st.targetY = previewChar === 'rino' ? 1.22 : 1.12;
       st.orbitPitch = 0.15;
     }
-  }, [activeTab, previewChar, previewElGatoOutfit, previewWeapon, previewSkin, previewGloo]);
+  }, [activeTab, previewChar, previewElGatoOutfit, previewWeapon, previewSkin, previewGloo, previewCarId, previewCarSkinId]);
 
   const activeCharSpec = CHARACTERS[previewChar] || CHARACTERS.kael;
   const activeWeaponSpec = WEAPONS[previewWeapon] || WEAPONS.m4a1;
   const activeSkinSpec = WEAPON_SKINS[previewSkin] || WEAPON_SKINS.default;
   const activeGlooSpec = GLOO_SKINS[previewGloo] || GLOO_SKINS.default;
+  const activeCarSpec = CAR_MODELS[previewCarId] || CAR_MODELS.skyline_r34;
+  const activeCarSkinSpec = getCarSkin(previewCarSkinId);
+  const currentCarSkins = useMemo(() => getSkinsForCar(previewCarId), [previewCarId]);
   const activeEmoteSpec = useMemo(
     () => EMOTES.find((e) => e.id === previewEmote) || EMOTES[0],
     [previewEmote]
@@ -645,17 +701,30 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
       ? `skin:${previewSkin}`
       : activeTab === 'gloo'
       ? `gloo:${previewGloo}`
+      : activeTab === 'cars'
+      ? `car_skin:${previewCarSkinId}`
       : `emote:${previewEmote}`;
 
   const isEquipped =
     (activeTab === 'characters' && previewChar === selectedChar) ||
     (activeTab === 'weapons' && previewWeapon === selectedWeapon) ||
     (activeTab === 'skins' && previewSkin === selectedSkin) ||
-    (activeTab === 'gloo' && previewGloo === selectedGlooSkin);
+    (activeTab === 'gloo' && previewGloo === selectedGlooSkin) ||
+    (activeTab === 'cars' &&
+      equippedCar?.carId === previewCarId &&
+      equippedCar?.skinId === previewCarSkinId);
 
   const isExclusiveEmote = isEmoteTab && Boolean(activeEmoteSpec.isExclusive);
-  const emoteCost = activeEmoteSpec.priceCoins ?? 0;
-  const isClaimed = Boolean(claimedMap[currentClaimKey]) || (!isExclusiveEmote && emoteCost === 0) || isEquipped;
+  const isPaidCarSkin = activeTab === 'cars' && activeCarSkinSpec.priceCoins > 0;
+  const isPaidItem = isExclusiveEmote || isPaidCarSkin;
+  const itemCost = isExclusiveEmote
+    ? activeEmoteSpec.priceCoins ?? 0
+    : isPaidCarSkin
+    ? activeCarSkinSpec.priceCoins
+    : 0;
+  const emoteCost = itemCost;
+  const isClaimed =
+    Boolean(claimedMap[currentClaimKey]) || (!isPaidItem && itemCost === 0) || isEquipped;
 
   const handleTestEmote3D = (emId = previewEmote) => {
     studioStateRef.current.emoteElapsed = 0;
@@ -694,7 +763,24 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
   };
 
   const handlePrimaryAction = () => {
-    if (activeTab === 'characters') {
+    if (activeTab === 'cars') {
+      if (isPaidCarSkin && !isClaimed) {
+        if (userCoins < itemCost) {
+          showToast(`Ouros insuficientes! Faltam ${itemCost - userCoins} ouros.`, 'warn');
+          return;
+        }
+        onSpendCoins?.(itemCost);
+        markClaimed(`car_skin:${previewCarSkinId}`);
+        gameAudio.playPickup();
+        onEquipCar?.({ carId: previewCarId, skinId: previewCarSkinId });
+        showToast(`🏎️ ${activeCarSpec.name} · ${activeCarSkinSpec.name} comprado e equipado!`, 'success');
+        return;
+      }
+      markClaimed(`car_skin:${previewCarSkinId}`);
+      onEquipCar?.({ carId: previewCarId, skinId: previewCarSkinId });
+      gameAudio.playPickup();
+      showToast(`🏎️ ${activeCarSpec.name} · ${activeCarSkinSpec.name} equipado!`);
+    } else if (activeTab === 'characters') {
       markClaimed(`char:${previewChar}`);
       onEquipChar(previewChar);
       showToast(`Herói ${activeCharSpec.name} equipado!`);
@@ -981,6 +1067,55 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
               </>
             )}
 
+            {activeTab === 'cars' && (
+              <>
+                <div className="flex items-center gap-2">
+                  {activeCarSkinSpec.priceCoins === 0 ? (
+                    <span className="rounded bg-emerald-500 px-2 py-0.5 text-[10px] font-black text-zinc-950">
+                      GRÁTIS
+                    </span>
+                  ) : (
+                    <span className="rounded bg-amber-500 px-2 py-0.5 text-[10px] font-black text-zinc-950">
+                      {activeCarSkinSpec.priceCoins} OUROS
+                    </span>
+                  )}
+                  <span className="rounded border border-sky-500/40 bg-zinc-900 px-1.5 py-0.5 text-[10px] font-bold text-sky-300 uppercase">
+                    {activeCarSpec.year} · {activeCarSpec.origin}
+                  </span>
+                </div>
+                <h2 className="font-display text-xl font-black text-white leading-tight">
+                  {activeCarSpec.name}
+                </h2>
+                <div className="text-xs font-bold text-amber-300">{activeCarSkinSpec.name}</div>
+                <p className="text-[11px] text-zinc-300 leading-snug">
+                  {activeCarSpec.engine} — {activeCarSkinSpec.tagline}
+                </p>
+                <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 pt-1">
+                  {(
+                    [
+                      ['Velocidade', activeCarSpec.stats.speed],
+                      ['Aceleração', activeCarSpec.stats.accel],
+                      ['Controle', activeCarSpec.stats.handling],
+                      ['Blindagem', activeCarSpec.stats.armor],
+                    ] as const
+                  ).map(([lbl, val]) => (
+                    <div key={lbl}>
+                      <div className="flex justify-between text-[10px] text-zinc-400">
+                        <span>{lbl}</span>
+                        <span className="font-mono-num text-amber-400">{val}</span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-zinc-800 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-sky-500 to-amber-400"
+                          style={{ width: `${val}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+
             {activeTab === 'gloo' && (
               <>
                 <div className="flex items-center gap-2">
@@ -1005,10 +1140,11 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
         {/* Right Catalog Panel */}
         <aside className="w-full lg:w-[440px] border-t lg:border-t-0 lg:border-l border-zinc-800 bg-zinc-950 flex flex-col max-h-[50vh] lg:max-h-full">
           {/* Category Tabs */}
-          <div className="grid grid-cols-6 gap-1 border-b border-zinc-800 bg-zinc-900 p-1.5">
+          <div className="grid grid-cols-7 gap-1 border-b border-zinc-800 bg-zinc-900 p-1.5">
             {(
               [
-                ['exclusive_emotes', 'VIP Ouros', Sparkles, true, `${unlockedExclusiveCount}/${exclusiveEmotesList.length}`],
+                ['cars', 'Carros', Car, true, `${Object.keys(CAR_MODELS).length}`],
+                ['exclusive_emotes', 'VIP', Sparkles, false, `${unlockedExclusiveCount}/${exclusiveEmotesList.length}`],
                 ['emotes', 'Emotes', Smile, false, `${standardEmotesList.length}`],
                 ['characters', 'Heróis', UserCheck, false, `${Object.keys(CHARACTERS).length}`],
                 ['weapons', 'Armas', Crosshair, false, `${Object.keys(WEAPONS).length}`],
@@ -1028,19 +1164,19 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
                     handleTestEmote3D('booyah_dance');
                   }
                 }}
-                className={`relative flex flex-col items-center justify-center gap-0.5 rounded-lg py-2 px-1 text-[11px] font-bold transition-all cursor-pointer ${
+                className={`relative flex flex-col items-center justify-center gap-0.5 rounded-lg py-2 px-0.5 text-[10px] font-bold transition-all cursor-pointer ${
                   activeTab === tabKey
                     ? 'bg-amber-500 text-zinc-950 shadow-md'
                     : 'text-zinc-300 hover:bg-zinc-800'
                 }`}
               >
                 {isNew && (
-                  <span className="absolute -top-1 -right-0.5 rounded-full bg-red-500 px-1 text-[8px] font-black text-white leading-none animate-pulse">
+                  <span className="absolute -top-1 -right-0.5 rounded-full bg-red-500 px-1 text-[7px] font-black text-white leading-none">
                     NOVO
                   </span>
                 )}
-                <Icon className="h-4 w-4" />
-                <span className="truncate max-w-[62px] leading-tight">{label}</span>
+                <Icon className="h-3.5 w-3.5" />
+                <span className="truncate max-w-[54px] leading-tight">{label}</span>
                 <span className={`text-[9px] font-mono-num leading-none ${activeTab === tabKey ? 'text-zinc-900' : 'text-zinc-500'}`}>
                   {countLabel}
                 </span>
@@ -1408,6 +1544,153 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
                 );
               })}
 
+            {/* Cars & Skins Garage Tab */}
+            {activeTab === 'cars' && (
+              <div className="space-y-3">
+                <div className="rounded-xl border border-sky-500/40 bg-gradient-to-r from-sky-500/10 to-amber-500/10 p-2.5">
+                  <div className="flex items-center justify-between text-xs font-black text-sky-300">
+                    <span className="flex items-center gap-1.5">
+                      <Car className="h-4 w-4 text-sky-400" />
+                      GARAGEM JDM &amp; HIPERCARROS
+                    </span>
+                    <span className="font-mono-num text-[10px] text-amber-200">
+                      {CAR_SKINS.length} SKINS
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-zinc-300 mt-0.5 leading-snug">
+                    Gire em 360° para ver o R34 GT-R fiel com lanternas quádruplas, intercooler, carbono e pinturas!
+                  </p>
+                </div>
+
+                {/* Car Model Selector Grid */}
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-1.5">
+                    1. Escolha o Carro
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(Object.keys(CAR_MODELS) as CarModelId[]).map((cid) => {
+                      const car = CAR_MODELS[cid];
+                      const active = previewCarId === cid;
+                      const isEqCar = equippedCar?.carId === cid;
+                      return (
+                        <button
+                          key={cid}
+                          type="button"
+                          onClick={() => {
+                            setPreviewCarId(cid);
+                            const eqForThis =
+                              equippedCar?.carId === cid
+                                ? equippedCar.skinId
+                                : car.defaultSkinId;
+                            setPreviewCarSkinId(eqForThis);
+                          }}
+                          className={`rounded-xl border p-2.5 text-left transition-all cursor-pointer ${
+                            active
+                              ? 'border-amber-400 bg-amber-500/15 shadow-md shadow-amber-500/10'
+                              : 'border-zinc-800 bg-zinc-900/80 hover:border-sky-500/50'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-display text-xs font-black text-white truncate">
+                              {car.shortName}
+                            </span>
+                            {isEqCar && (
+                              <span className="rounded bg-emerald-500/25 border border-emerald-500/50 px-1 py-0.5 text-[8px] font-black text-emerald-300 shrink-0">
+                                ON
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-zinc-400 truncate mt-0.5">
+                            {car.engine}
+                          </div>
+                          <div className="text-[9px] text-amber-300/90 font-bold mt-1">
+                            {car.year} · VEL {car.stats.speed}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Car Skins Selector List */}
+                <div className="space-y-1.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                    2. Pinturas &amp; Skins ({activeCarSpec.shortName})
+                  </div>
+                  {currentCarSkins.map((sk) => {
+                    const isPreview = previewCarSkinId === sk.id;
+                    const isOwned =
+                      sk.priceCoins === 0 ||
+                      Boolean(claimedMap[`car_skin:${sk.id}`]) ||
+                      (equippedCar?.carId === previewCarId && equippedCar?.skinId === sk.id);
+                    const isEq =
+                      equippedCar?.carId === previewCarId && equippedCar?.skinId === sk.id;
+                    const canAfford = userCoins >= sk.priceCoins;
+                    return (
+                      <button
+                        key={sk.id}
+                        type="button"
+                        onClick={() => setPreviewCarSkinId(sk.id)}
+                        className={`w-full flex items-center justify-between gap-2.5 rounded-xl border p-2.5 text-left transition-all cursor-pointer ${
+                          isPreview
+                            ? 'border-amber-400 bg-amber-500/15'
+                            : 'border-zinc-800 bg-zinc-900/80 hover:border-zinc-600'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className="h-9 w-9 rounded-lg border border-white/25 shrink-0 shadow-inner"
+                            style={{ background: sk.swatchGradient }}
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-display text-xs font-black text-white truncate">
+                                {sk.name}
+                              </span>
+                              <span
+                                className={`rounded px-1 py-0.5 text-[8px] font-bold uppercase shrink-0 ${
+                                  sk.rarity === 'lendario'
+                                    ? 'bg-amber-500/25 text-amber-300'
+                                    : sk.rarity === 'epico'
+                                    ? 'bg-purple-500/25 text-purple-300'
+                                    : 'bg-sky-500/25 text-sky-300'
+                                }`}
+                              >
+                                {sk.rarity}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-zinc-400 truncate mt-0.5">
+                              {sk.tagline}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          {isEq ? (
+                            <span className="rounded bg-emerald-500/25 border border-emerald-500/40 px-1.5 py-0.5 text-[9px] font-black text-emerald-300">
+                              EQUIPADO
+                            </span>
+                          ) : isOwned ? (
+                            <span className="rounded bg-sky-500/20 border border-sky-500/40 px-1.5 py-0.5 text-[9px] font-black text-sky-300">
+                              {sk.priceCoins === 0 ? 'GRÁTIS' : 'LIBERADO'}
+                            </span>
+                          ) : (
+                            <span
+                              className={`inline-flex items-center gap-1 font-mono-num text-[11px] font-black ${
+                                canAfford ? 'text-amber-300' : 'text-zinc-500'
+                              }`}
+                            >
+                              <Coins className="h-3 w-3 text-amber-400" />
+                              {sk.priceCoins}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Gloo Walls Tab */}
             {activeTab === 'gloo' &&
               filteredGlooSkins.map((gid) => {
@@ -1454,7 +1737,7 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
                 Valor na Loja
               </div>
               <div className="flex items-center gap-1.5 font-display text-base font-black text-amber-300">
-                {isExclusiveEmote ? (
+                {isPaidItem ? (
                   isClaimed ? (
                     <span className="text-emerald-400 flex items-center gap-1">
                       <Check className="h-4 w-4" /> JÁ ADQUIRIDO
@@ -1462,7 +1745,7 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
                   ) : (
                     <span className="flex items-center gap-1">
                       <Coins className="h-4 w-4 text-amber-400" />
-                      {emoteCost} OUROS
+                      {itemCost} OUROS
                     </span>
                   )
                 ) : (
@@ -1491,8 +1774,8 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
                 className={`flex items-center gap-2 rounded-xl px-5 py-3 font-display text-sm font-black tracking-wide transition-all active:scale-95 cursor-pointer shadow-lg ${
                   isEquipped
                     ? 'border border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
-                    : isExclusiveEmote && !isClaimed
-                    ? userCoins >= emoteCost
+                    : isPaidItem && !isClaimed
+                    ? userCoins >= itemCost
                       ? 'bg-gradient-to-r from-amber-400 to-orange-500 text-zinc-950 hover:brightness-110 shadow-amber-500/20'
                       : 'border border-red-500/50 bg-red-950/40 text-red-300 hover:bg-red-900/50'
                     : 'bg-gradient-to-r from-amber-400 to-orange-500 text-zinc-950 hover:brightness-110'
@@ -1503,16 +1786,16 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
                     <Check className="h-4 w-4" />
                     EQUIPADO
                   </>
-                ) : isExclusiveEmote && !isClaimed ? (
-                  userCoins >= emoteCost ? (
+                ) : isPaidItem && !isClaimed ? (
+                  userCoins >= itemCost ? (
                     <>
                       <Coins className="h-4 w-4" />
-                      ADQUIRIR POR {emoteCost} OUROS
+                      ADQUIRIR POR {itemCost} OUROS
                     </>
                   ) : (
                     <>
                       <Flame className="h-4 w-4" />
-                      FALTAM {emoteCost - userCoins} OUROS
+                      FALTAM {itemCost - userCoins} OUROS
                     </>
                   )
                 ) : isEmoteTab ? (
@@ -1520,6 +1803,8 @@ export const Shop3DScreen: React.FC<Shop3DScreenProps> = ({
                     <Smile className="h-4 w-4" />
                     USAR EMOTE AGORA [T]
                   </>
+                ) : activeTab === 'cars' ? (
+                  'EQUIPAR CARRO'
                 ) : isClaimed ? (
                   'EQUIPAR NO LOBBY'
                 ) : (

@@ -4,6 +4,7 @@ import {
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
+  signInAnonymously,
   signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
@@ -142,6 +143,11 @@ export async function signInWithEmailPasswordFirebase(
   password: string
 ): Promise<FirebaseUser> {
   const cred = await signInWithEmailAndPassword(auth, email, password);
+  return cred.user;
+}
+
+export async function signInAnonymouslyFirebase(): Promise<FirebaseUser> {
+  const cred = await signInAnonymously(auth);
   return cred.user;
 }
 

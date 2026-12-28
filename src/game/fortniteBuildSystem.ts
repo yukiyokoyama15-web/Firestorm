@@ -549,7 +549,7 @@ export class FortniteBuildSystem {
       };
       decks.push(deck);
       this.worldDecks.push(deck);
-    } else if (type === 'ramp') {
+    } else if (type === 'ramp' || type === 'rampas_es') {
       const ramp: RampBox = {
         x: placement.x,
         z: placement.z,
@@ -558,6 +558,7 @@ export class FortniteBuildSystem {
         width: BUILD_GRID_SIZE,
         length: BUILD_GRID_SIZE + 0.2,
         height: BUILD_FLOOR_HEIGHT,
+        slippery: type === 'rampas_es',
       };
       ramps.push(ramp);
       this.worldRamps.push(ramp);

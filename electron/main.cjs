@@ -672,9 +672,11 @@ async function createWindow() {
   staticServer = server;
 
   if (mainWindow && !mainWindow.isDestroyed()) {
-    await mainWindow.loadURL(`http://127.0.0.1:${port}/`);
+    await mainWindow.loadURL(`http://localhost:${port}/`);
   }
 }
+
+app.commandLine.appendSwitch('host-resolver-rules', 'MAP localhost 127.0.0.1');
 
 app.whenReady().then(() => {
   liveDistDir = path.join(app.getPath('userData'), 'live-dist');

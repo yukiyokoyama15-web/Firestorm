@@ -20,6 +20,8 @@ import {
 } from './types';
 
 const RTC_CONFIG: RTCConfiguration = {
+  bundlePolicy: 'max-bundle',
+  iceCandidatePoolSize: 4,
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
@@ -278,6 +280,16 @@ export class FirebaseP2PMatchManager {
     pc.onicecandidate = (ev) => {
       if (ev.candidate && this.roomId) {
         void sendFirebaseRtcSignal(this.roomId, this.myName, uid, 'ice', ev.candidate.toJSON());
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === 'failed' && typeof pc.restartIce === 'function') {
+        try {
+          pc.restartIce();
+        } catch {
+          // watchdog will recreate the peer if restart fails
+        }
       }
     };
 

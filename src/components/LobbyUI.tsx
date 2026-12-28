@@ -11,6 +11,7 @@ import {
   KeyRound,
   LogOut,
   MessageSquare,
+  Move,
   Play,
   Plus,
   RefreshCw,
@@ -32,6 +33,15 @@ import {
 } from 'lucide-react';
 import { CHARACTERS, ELGATO_OUTFITS, EMOTES, GLADIATOR_ARENAS, WEAPON_SKINS, WEAPONS } from '../game/constants';
 import { getRankInfo } from '../game/ranks';
+import {
+  BATTLE_HUD_ITEMS,
+  BATTLE_HUD_PRESETS,
+  BattleHudItemId,
+  BattleHudLayout,
+  BattleHudPresetId,
+  getHudItemOffset,
+  getHudItemTransformStyle,
+} from '../game/battleHudLayout';
 import {
   BotDifficulty,
   CharacterId,
@@ -57,8 +67,6 @@ interface LobbyUIProps {
   user: ServerUser | null;
   wsConnected: boolean;
   p2pPeerCount?: number;
-  serverBaseUrl?: string;
-  onConfigureServerUrl?: (url: string) => Promise<boolean>;
   rooms: OnlineRoomSummary[];
   activeRoom: OnlineRoomDetail | null;
   chatMessages: RoomChatMessage[];
@@ -146,8 +154,6 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
   user,
   wsConnected,
   p2pPeerCount = 0,
-  serverBaseUrl = '',
-  onConfigureServerUrl,
   rooms,
   activeRoom,
   chatMessages,
@@ -206,6 +212,16 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
   const [rightTab, setRightTab] = useState<'online' | 'armory'>('online');
   const [showMobileDrawer, setShowMobileDrawer] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showHudEditor, setShowHudEditor] = useState(false);
+  const [draftHudLayout, setDraftHudLayout] = useState<BattleHudLayout>({});
+  const [selectedHudItem, setSelectedHudItem] = useState<BattleHudItemId>('fire');
+  const [hudDrag, setHudDrag] = useState<{
+    id: BattleHudItemId;
+    startX: number;
+    startY: number;
+    baseDx: number;
+    baseDy: number;
+  } | null>(null);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [chatInput, setChatInput] = useState('');
@@ -217,9 +233,6 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
   const [nickError, setNickError] = useState<string | null>(null);
   const [secretCode, setSecretCode] = useState('');
   const [secretCodeMsg, setSecretCodeMsg] = useState<string | null>(null);
-  const [serverDraft, setServerDraft] = useState(serverBaseUrl);
-  const [serverStatusMsg, setServerStatusMsg] = useState<string | null>(null);
-  const [serverTesting, setServerTesting] = useState(false);
   const [floatingReactions, setFloatingReactions] = useState<Array<{ id: number; symbol: string; isSticker: boolean; x: number; y: number }>>([]);
   const [showReactionPanel, setShowReactionPanel] = useState(false);
 
@@ -884,13 +897,23 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                           {activeRoom.name}
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400 mt-0.5">
-                          <span className={wsConnected || user ? 'text-emerald-400' : 'text-amber-400'}>
+                          <span
+                            className={
+                              wsConnected || activeRoom.useFirebaseP2P
+                                ? 'text-emerald-400'
+                                : user?.provider === 'guest' && user.uid.startsWith('guest_local_')
+                                ? 'text-amber-400'
+                                : 'text-emerald-400'
+                            }
+                          >
                             {wsConnected
                               ? 'Conectado (Servidor)'
                               : activeRoom.useFirebaseP2P
                               ? p2pPeerCount > 0
                                 ? `Online P2P (${p2pPeerCount} conectado${p2pPeerCount > 1 ? 's' : ''})`
                                 : 'Online (Firebase P2P)'
+                              : user?.provider === 'guest' && user.uid.startsWith('guest_local_')
+                              ? 'Offline (Convidado)'
                               : user
                               ? 'Online (Firebase)'
                               : 'Reconectando'}
@@ -1154,19 +1177,34 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
 
                   <div className="space-y-1.5 max-h-52 overflow-y-auto">
                     {rooms.length === 0 ? (
-                      <div className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-3 text-center space-y-2">
-                        <div className="text-[11px] text-zinc-400">
-                          Carregando salas online... Se demorar, crie uma nova sala abaixo.
+                      user?.provider === 'guest' && user.uid.startsWith('guest_local_') && !wsConnected ? (
+                        <div className="rounded-lg border border-amber-500/40 bg-amber-950/25 p-3 text-center space-y-2">
+                          <div className="text-[11px] font-semibold text-amber-200 leading-snug">
+                            Você está no modo Convidado local (offline). Entre com Google ou crie uma conta para jogar online no EXE/APK.
+                          </div>
+                          <button
+                            type="button"
+                            onClick={onOpenAuth}
+                            className="inline-flex items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 text-[11px] font-black text-zinc-950 hover:bg-amber-400 cursor-pointer"
+                          >
+                            ENTRAR PARA JOGAR ONLINE
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={onRefreshRooms}
-                          className="inline-flex items-center gap-1 rounded-md bg-zinc-800 px-2.5 py-1 text-[11px] font-bold text-amber-300 hover:bg-zinc-700 cursor-pointer"
-                        >
-                          <RefreshCw className="h-3 w-3" />
-                          Tentar novamente
-                        </button>
-                      </div>
+                      ) : (
+                        <div className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-3 text-center space-y-2">
+                          <div className="text-[11px] text-zinc-400">
+                            Carregando salas online... Se demorar, crie uma nova sala abaixo.
+                          </div>
+                          <button
+                            type="button"
+                            onClick={onRefreshRooms}
+                            className="inline-flex items-center gap-1 rounded-md bg-zinc-800 px-2.5 py-1 text-[11px] font-bold text-amber-300 hover:bg-zinc-700 cursor-pointer"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            Tentar novamente
+                          </button>
+                        </div>
+                      )
                     ) : (
                       rooms.map((r) => (
                         <div
@@ -1918,6 +1956,43 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
 
               <div>
                 <div className="flex justify-between text-xs text-zinc-300 mb-1.5">
+                  <span>Precisão de Mira (Estilo FF)</span>
+                  <span className="font-bold text-amber-400">
+                    {(settings.aimMode ?? 'padrao') === 'padrao'
+                      ? 'Padrão · Puxa Mira + Sobe Capa'
+                      : settings.aimMode === 'precisa'
+                      ? 'Precisa ao Mirar'
+                      : 'Controle Total'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'padrao', label: 'Padrão (FF)' },
+                      { id: 'precisa', label: 'Precisa ao Mirar' },
+                      { id: 'controle_total', label: 'Controle Total' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = (settings.aimMode ?? 'padrao') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        onClick={() => onUpdateSettings({ aimMode: opt.id })}
+                        className={`rounded-xl border py-2 px-1.5 text-xs font-bold cursor-pointer transition-colors ${
+                          active
+                            ? 'border-amber-400 bg-amber-500 text-zinc-950'
+                            : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="flex justify-between text-xs text-zinc-300 mb-1.5">
                   <span>Sensibilidade da Mira</span>
                   <span className="font-mono-num text-amber-400">{settings.sensitivity.toFixed(1)}x</span>
                 </div>
@@ -1982,6 +2057,43 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                 />
               </div>
 
+              <div className="rounded-xl border border-amber-500/35 bg-zinc-900/90 p-3 space-y-2.5">
+                <div className="flex items-center justify-between text-xs font-bold text-amber-300">
+                  <span className="flex items-center gap-1.5">
+                    <Move className="h-3.5 w-3.5" />
+                    Posição dos Botões de Batalha
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftHudLayout({ ...(settings.battleHudLayout ?? {}) });
+                      setSelectedHudItem('fire');
+                      setShowHudEditor(true);
+                    }}
+                    className="rounded-lg bg-amber-500 px-2.5 py-1 text-[10px] font-black text-zinc-950 hover:bg-amber-400 cursor-pointer"
+                  >
+                    Arrastar Botões
+                  </button>
+                </div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(Object.keys(BATTLE_HUD_PRESETS) as BattleHudPresetId[]).map((pid) => (
+                    <button
+                      key={pid}
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({
+                          battleHudLayout: { ...BATTLE_HUD_PRESETS[pid].layout },
+                          showTouchControls: true,
+                        })
+                      }
+                      className="rounded-lg border border-zinc-700 bg-zinc-950 py-1.5 text-[10px] font-bold text-zinc-200 hover:border-amber-400/70 hover:text-amber-300 cursor-pointer"
+                    >
+                      {BATTLE_HUD_PRESETS[pid].label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div>
                 <div className="flex justify-between text-xs text-zinc-300 mb-1.5">
                   <span>Tamanho da Tela Boyah / Morte</span>
@@ -2014,53 +2126,6 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                 />
               </div>
 
-              {onConfigureServerUrl && (
-                <div className="rounded-xl border border-zinc-800 bg-zinc-900/90 p-3 space-y-2">
-                  <div className="flex items-center justify-between text-xs font-bold text-emerald-300">
-                    <span className="flex items-center gap-1.5">
-                      <Globe className="h-3.5 w-3.5" />
-                      Servidor Multiplayer (APK / PC)
-                    </span>
-                    <span className="text-[10px] font-semibold text-zinc-400">
-                      {wsConnected ? 'WS Ativo' : 'Firebase P2P'}
-                    </span>
-                  </div>
-                  <p className="text-[10px] text-zinc-400 leading-snug">
-                    O APK joga online direto via Firebase P2P. Se hospedar seu próprio servidor, informe a URL abaixo:
-                  </p>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="url"
-                      value={serverDraft}
-                      onChange={(e) => setServerDraft(e.target.value)}
-                      placeholder={serverBaseUrl || 'https://seu-servidor.com'}
-                      className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-white placeholder:text-zinc-500 focus:border-emerald-400 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      disabled={serverTesting}
-                      onClick={async () => {
-                        setServerTesting(true);
-                        setServerStatusMsg(null);
-                        const ok = await onConfigureServerUrl(serverDraft);
-                        setServerStatusMsg(
-                          ok
-                            ? 'Conectado ao servidor dedicado!'
-                            : 'Servidor offline — mantendo Firebase P2P ativo.'
-                        );
-                        setServerTesting(false);
-                      }}
-                      className="shrink-0 rounded-lg bg-emerald-500 px-3 py-1.5 text-[11px] font-black text-zinc-950 hover:bg-emerald-400 disabled:opacity-60 cursor-pointer"
-                    >
-                      {serverTesting ? '...' : 'Conectar'}
-                    </button>
-                  </div>
-                  {serverStatusMsg && (
-                    <div className="text-[10px] font-semibold text-amber-300">{serverStatusMsg}</div>
-                  )}
-                </div>
-              )}
-
               <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 text-xs text-zinc-400">
                 <Shield className="h-4 w-4 text-amber-400 shrink-0" />
                 <span>Dica: Dê tiros na cabeça para causar dano vermelho (CAPA!) com multiplicador até 2.75x.</span>
@@ -2074,6 +2139,196 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
               SALVAR E FECHAR
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Lobby Interactive Battle HUD Button Position Editor */}
+      {showHudEditor && (
+        <div
+          className="fixed inset-0 z-[90] bg-zinc-950/92 backdrop-blur-sm touch-none select-none overflow-hidden"
+          onPointerMove={(e) => {
+            if (!hudDrag) return;
+            e.stopPropagation();
+            const dx = Math.max(-260, Math.min(260, hudDrag.baseDx + (e.clientX - hudDrag.startX)));
+            const dy = Math.max(-260, Math.min(260, hudDrag.baseDy + (e.clientY - hudDrag.startY)));
+            setDraftHudLayout((prev) => ({
+              ...prev,
+              [hudDrag.id]: {
+                dx: Math.round(dx),
+                dy: Math.round(dy),
+                scale: prev[hudDrag.id]?.scale ?? 1,
+              },
+            }));
+          }}
+          onPointerUp={() => setHudDrag(null)}
+          onPointerCancel={() => setHudDrag(null)}
+        >
+          <div className="fixed top-2 inset-x-2 z-[95] mx-auto max-w-xl rounded-2xl border border-amber-400/50 bg-zinc-950/95 p-2.5 shadow-2xl space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Move className="h-4 w-4 text-amber-400" />
+                <span className="font-display text-xs sm:text-sm font-black text-white">
+                  ARRASTE OS BOTÕES DE BATALHA
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setDraftHudLayout({})}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[10px] font-bold text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+                >
+                  Resetar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowHudEditor(false)}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[10px] font-bold text-zinc-300 hover:bg-zinc-800 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateSettings({
+                      battleHudLayout: draftHudLayout,
+                      showTouchControls: true,
+                    });
+                    setShowHudEditor(false);
+                  }}
+                  className="rounded-lg bg-amber-500 px-3 py-1 text-[10px] font-black text-zinc-950 hover:bg-amber-400 cursor-pointer"
+                >
+                  SALVAR
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(Object.keys(BATTLE_HUD_PRESETS) as BattleHudPresetId[]).map((pid) => (
+                <button
+                  key={pid}
+                  type="button"
+                  onClick={() => setDraftHudLayout({ ...BATTLE_HUD_PRESETS[pid].layout })}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-[10px] font-bold text-amber-200 hover:border-amber-400/60 cursor-pointer"
+                >
+                  {BATTLE_HUD_PRESETS[pid].label}
+                </button>
+              ))}
+              <div className="ml-auto flex items-center gap-2 text-[10px] text-zinc-300">
+                <span className="font-bold text-amber-300">
+                  {BATTLE_HUD_ITEMS.find((i) => i.id === selectedHudItem)?.label}:
+                </span>
+                <input
+                  type="range"
+                  min={0.65}
+                  max={1.6}
+                  step={0.05}
+                  value={getHudItemOffset(draftHudLayout, selectedHudItem).scale}
+                  onChange={(e) => {
+                    const s = parseFloat(e.target.value);
+                    setDraftHudLayout((prev) => ({
+                      ...prev,
+                      [selectedHudItem]: {
+                        dx: prev[selectedHudItem]?.dx ?? 0,
+                        dy: prev[selectedHudItem]?.dy ?? 0,
+                        scale: s,
+                      },
+                    }));
+                  }}
+                  className="w-20 accent-amber-500"
+                />
+                <span className="font-mono-num w-8 text-right">
+                  {Math.round(getHudItemOffset(draftHudLayout, selectedHudItem).scale * 100)}%
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {(
+            [
+              {
+                id: 'leftCombat' as BattleHudItemId,
+                cls: 'fixed left-24 sm:left-28 top-[118px] h-12 px-3 rounded-full',
+                label: 'CORRER / TIRO E.',
+              },
+              {
+                id: 'gearMed' as BattleHudItemId,
+                cls: 'fixed left-2 bottom-[158px] h-20 w-12 rounded-2xl',
+                label: 'MOCH./KIT',
+              },
+              {
+                id: 'tactical' as BattleHudItemId,
+                cls: 'fixed left-2 bottom-[112px] h-11 px-3 rounded-full',
+                label: 'GEL · GRAN · C4',
+              },
+              {
+                id: 'joystick' as BattleHudItemId,
+                cls: 'fixed left-2.5 bottom-2.5 h-24 w-24 rounded-full',
+                label: 'ANALÓGICO',
+              },
+              {
+                id: 'aim' as BattleHudItemId,
+                cls: 'fixed right-[110px] bottom-[82px] h-12 w-12 rounded-full',
+                label: 'MIRA',
+              },
+              {
+                id: 'jump' as BattleHudItemId,
+                cls: 'fixed right-[18px] bottom-[110px] h-12 w-12 rounded-full',
+                label: 'PULO',
+              },
+              {
+                id: 'crouch' as BattleHudItemId,
+                cls: 'fixed right-[110px] bottom-[18px] h-12 w-12 rounded-full',
+                label: 'AGACH',
+              },
+              {
+                id: 'prone' as BattleHudItemId,
+                cls: 'fixed right-[164px] bottom-[106px] h-11 w-11 rounded-full',
+                label: 'DEITAR',
+              },
+              {
+                id: 'reload' as BattleHudItemId,
+                cls: 'fixed right-[70px] bottom-[124px] h-11 w-11 rounded-full',
+                label: 'RECAR',
+              },
+              {
+                id: 'quickGel' as BattleHudItemId,
+                cls: 'fixed right-[158px] bottom-[48px] h-12 w-12 rounded-full',
+                label: 'GEL',
+              },
+              {
+                id: 'fire' as BattleHudItemId,
+                cls: 'fixed right-4 bottom-4 h-20 w-20 rounded-full',
+                label: 'ATIRAR',
+              },
+            ] as const
+          ).map((item) => {
+            const active = selectedHudItem === item.id;
+            return (
+              <div
+                key={item.id}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+                  const cur = getHudItemOffset(draftHudLayout, item.id);
+                  setSelectedHudItem(item.id);
+                  setHudDrag({
+                    id: item.id,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    baseDx: cur.dx,
+                    baseDy: cur.dy,
+                  });
+                }}
+                style={getHudItemTransformStyle(draftHudLayout, item.id)}
+                className={`${item.cls} z-[92] flex items-center justify-center text-center text-[9px] font-black leading-tight cursor-grab active:cursor-grabbing border-2 border-dashed shadow-xl ${
+                  active
+                    ? 'border-amber-300 bg-amber-500/45 text-white ring-4 ring-amber-400/30'
+                    : 'border-white/70 bg-zinc-900/75 text-zinc-100'
+                }`}
+              >
+                {item.label}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

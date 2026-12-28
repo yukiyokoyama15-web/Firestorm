@@ -27,20 +27,25 @@ import {
   attachSantaHatToRig,
   CharacterRig,
   createAirdropModel,
+  createBarrelModel,
   createBirthdayCakeModel,
   createC4Model,
   createCharacterModel,
   createGlooWallModel,
+  createJetPlaneModel,
   createMotorcycleModel,
   createNineTailsModel,
   createPlaneCabinModel,
   createPlaneModel,
+  createSupercarModel,
   createWeaponModel,
   createLootChestModel,
   LootChestModelData,
   NineTailsRig,
   updateGearVisuals,
 } from './models';
+import { CAR_MODELS, loadEquippedCar } from './carCatalog';
+import { createCustomCarModel } from './carModels';
 import { OnlineMatchBridge } from './network';
 import { createSeededRandom } from './rng';
 import {
@@ -73,8 +78,10 @@ import {
 } from './destructionWorld';
 import {
   BotDifficulty,
+  CarModelId,
   CharacterId,
   EmoteId,
+  EquippedCarConfig,
   EquippedWeapon,
   FloatingDamage,
   GameSettings,
@@ -132,6 +139,8 @@ const _rayOrigin = new THREE.Vector3();
 const _rayDir = new THREE.Vector3();
 const _raycaster = new THREE.Raycaster();
 const _projVec = new THREE.Vector3();
+const _crossOrigin = new THREE.Vector3();
+const _aimTarget = new THREE.Vector3();
 
 // 4-seat Jeep interior offsets in vehicle local space (+Z = forward, +X = left)
 const JEEP_SEAT_OFFSETS: ReadonlyArray<{ x: number; y: number; z: number }> = [
@@ -149,6 +158,16 @@ const MOTO_SEAT_OFFSETS: ReadonlyArray<{ x: number; y: number; z: number }> = [
 function getVehicleSeatWorldPos(v: VehicleEntity, seatIndex: number): { x: number; y: number; z: number } {
   if (v.kind === 'surfboard') {
     return { x: v.x, y: v.y + 0.14, z: v.z };
+  }
+  if (v.kind === 'plane') {
+    const offZ = seatIndex === 0 ? 1.6 : 0.4;
+    const cosY = Math.cos(v.yaw);
+    const sinY = Math.sin(v.yaw);
+    return {
+      x: v.x + offZ * sinY,
+      y: v.y + 1.55,
+      z: v.z + offZ * cosY,
+    };
   }
   if (v.kind === 'motorcycle') {
     const off = MOTO_SEAT_OFFSETS[Math.max(0, Math.min(1, seatIndex))];
@@ -170,13 +189,16 @@ function getVehicleSeatWorldPos(v: VehicleEntity, seatIndex: number): { x: numbe
     };
   }
   const off = JEEP_SEAT_OFFSETS[Math.max(0, Math.min(3, seatIndex))];
-  const seatY = v.kind === 'supercar' ? 0.28 : off.y;
+  const isSupercar = v.kind === 'supercar';
+  const seatX = isSupercar ? -off.x * 0.78 : off.x;
+  const seatY = isSupercar ? 0.24 : off.y;
+  const seatZ = isSupercar ? (seatIndex < 2 ? -0.14 : -0.78) : off.z;
   const cosY = Math.cos(v.yaw);
   const sinY = Math.sin(v.yaw);
   return {
-    x: v.x + off.x * cosY + off.z * sinY,
+    x: v.x + seatX * cosY + seatZ * sinY,
     y: v.y + seatY,
-    z: v.z - off.x * sinY + off.z * cosY,
+    z: v.z - seatX * sinY + seatZ * cosY,
   };
 }
 
@@ -492,6 +514,7 @@ export class FirestormEngine {
     autoLoot: true,
     soundEnabled: true,
     showTouchControls: false,
+    aimMode: 'padrao',
   };
 
   // Account-Creation 3D Onboarding & Plane Jump State
@@ -580,6 +603,7 @@ export class FirestormEngine {
   private lobbyWeaponId: WeaponId = 'm4a1';
   private lobbySkinId: WeaponSkinId = 'default';
   private glooSkinId: GlooSkinId = 'default';
+  private equippedCar: EquippedCarConfig = loadEquippedCar();
   private lobbyOrbitYaw = 0.08;
   private lobbyDragging = false;
   private lobbyLastX = 0;
@@ -658,12 +682,35 @@ export class FirestormEngine {
   private playerYaw = 0;
   private camYaw = 0;
   private camPitch = 0.22;
-  private camShoulderCurrent = 0.62;
+  private camShoulderCurrent = 0.88;
   private sniperBreathPhase = 0;
+  private aimAssistTargetId: string | null = null;
+  private aimOnTarget = false;
+  private capaPullUpStrength = 0;
+  private capaPullUpTimer = 0;
+  private capaHeadLockTimer = 0;
+  private wasAimEngaging = false;
+  private aimSnapPulseTimer = 0;
+  private aimSnappedTargetId: string | null = null;
+  private sprayShotCount = 0;
+  private sprayResetTimer = 0;
   private isGrounded = false;
   private isCrouching = false;
   private isProne = false;
   private isAiming = false;
+  private isRampSliding = false;
+  private rampSlideSpeed = 0;
+  private rampSlideVx = 0;
+  private rampSlideVz = 0;
+  private rampLaunchAirborne = false;
+  private wasOnAnyRamp = false;
+  private lastRampHeight = 0;
+  private lastRampLength = 0;
+  private lastRampYaw = 0;
+  private lastRampSlippery = false;
+  private lastRampFrac = 0;
+  private rampSlideVfxTimer = 0;
+  private rampVisualTilt = 0;
   private hp = 200;
   private maxHp = 200;
   private ep = 50;
@@ -803,6 +850,28 @@ export class FirestormEngine {
   private planeSmoking = false;
   private planeSmokeTimer = 0;
   private smokeParticles: Array<{ mesh: THREE.Mesh; vx: number; vy: number; vz: number; life: number; maxLife: number }> = [];
+  private shockwaveRings: Array<{ mesh: THREE.Mesh; life: number; maxLife: number; maxScale: number }> = [];
+  private dustHazeLevel = 0;
+  private baseFogColorHex: number | null = null;
+  private baseFogDensity: number | null = null;
+  private dustFogColor = new THREE.Color(0xcfc9c0);
+  private tmpBaseFogColor = new THREE.Color();
+  private sandboxAiJets: Array<{
+    group: THREE.Group;
+    propellers: THREE.Object3D[];
+    exhaustFlames: THREE.Mesh[];
+    x: number;
+    y: number;
+    z: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    targetX: number;
+    targetY: number;
+    targetZ: number;
+    smokeTimer: number;
+    life: number;
+  }> = [];
   private waterBubbles: Array<{ mesh: THREE.Mesh; vy: number; life: number; maxLife: number }> = [];
   private grassField: InteractiveGrassField | null = null;
   private physicsVfx: PhysicsVfxSystem | null = null;
@@ -851,10 +920,13 @@ export class FirestormEngine {
   private mouseDownLeft = false;
   private mouseDownRight = false;
   private pointerLocked = false;
+  private sandboxCursorUnlocked = false;
   private hudPublishTimer = 0;
   private touchMoveX = 0;
   private touchMoveY = 0;
   private touchWheelie = false;
+  private touchPlaneClimb = 0;
+  private touchPlaneThrottle = 0;
 
   // Shared tracer geometry & scratch arrays
   private tracerGeo = new THREE.CylinderGeometry(0.03, 0.03, 1, 6);
@@ -1135,7 +1207,13 @@ export class FirestormEngine {
       this.mouseDownLeft = false;
       this.mouseDownRight = false;
       this.isAiming = false;
+      if (this.mapId === 'sandbox') {
+        this.sandboxCursorUnlocked = true;
+      }
     } else {
+      if (this.mapId === 'sandbox') {
+        this.sandboxCursorUnlocked = false;
+      }
       this.lockGameKeys();
     }
     this.publishHud();
@@ -1143,6 +1221,9 @@ export class FirestormEngine {
 
   public requestPointerLock() {
     if (this.mode !== 'match' || this.phase === 'ended' || this.pointerLocked) return;
+    if (this.mapId === 'sandbox') {
+      this.sandboxCursorUnlocked = false;
+    }
     gameAudio.unlock();
     try {
       const maybePromise = this.renderer.domElement.requestPointerLock() as unknown;
@@ -1160,7 +1241,43 @@ export class FirestormEngine {
     }
   }
 
+  public setSandboxCursorUnlocked(unlocked: boolean) {
+    if (this.mapId !== 'sandbox') return;
+    this.sandboxCursorUnlocked = unlocked;
+    if (unlocked) {
+      this.mouseDownLeft = false;
+      this.mouseDownRight = false;
+      this.isAiming = false;
+      this.releasePointerLock();
+    } else {
+      this.requestPointerLock();
+    }
+    this.publishHud();
+  }
+
+  public toggleSandboxCursorLock() {
+    if (this.mapId !== 'sandbox' || this.phase !== 'combat') return;
+    if (this.pointerLocked || !this.sandboxCursorUnlocked) {
+      this.sandboxCursorUnlocked = true;
+      this.mouseDownLeft = false;
+      this.mouseDownRight = false;
+      this.isAiming = false;
+      this.releasePointerLock();
+      this.collapseBanner = 'CURSOR LIVRE · PRESSIONE [CTRL] PARA TRAVAR A MIRA';
+      this.collapseBannerTimer = 2.0;
+    } else {
+      this.sandboxCursorUnlocked = false;
+      this.requestPointerLock();
+      this.collapseBanner = 'MIRA TRAVADA · PRESSIONE [CTRL] PARA USAR O CURSOR';
+      this.collapseBannerTimer = 1.6;
+    }
+    this.publishHud();
+  }
+
   private onCanvasClick = () => {
+    if (this.mapId === 'sandbox' && this.sandboxCursorUnlocked) {
+      return;
+    }
     if (
       this.mode === 'match' &&
       !this.pointerLocked &&
@@ -1196,6 +1313,8 @@ export class FirestormEngine {
     }
 
     if (this.mode === 'match') {
+      if (e.target !== this.renderer.domElement) return;
+      if (this.mapId === 'sandbox' && this.sandboxCursorUnlocked) return;
       if (this.isDowned || this.isVendingOpen || this.isElevatorMenuOpen) return;
       if (this.phase === 'combat' && this.buildModeActive) {
         if (e.button === 0) {
@@ -1270,6 +1389,10 @@ export class FirestormEngine {
       const sens = 0.0022 * this.settings.sensitivity * zoomScale;
       this.camYaw -= e.movementX * sens;
       this.camPitch = THREE.MathUtils.clamp(this.camPitch + e.movementY * sens, -0.58, 1.15);
+      if (e.movementY < -1.2) {
+        this.capaPullUpStrength = Math.min(1.6, this.capaPullUpStrength + Math.min(0.65, -e.movementY * 0.03));
+        this.capaPullUpTimer = 0.3;
+      }
     }
   };
 
@@ -1322,6 +1445,15 @@ export class FirestormEngine {
       return;
     }
     if (this.phase !== 'combat') return;
+
+    if (
+      this.mapId === 'sandbox' &&
+      !e.repeat &&
+      (e.code === 'ControlLeft' || e.code === 'ControlRight')
+    ) {
+      this.toggleSandboxCursorLock();
+      return;
+    }
 
     if (this.isVendingOpen) {
       if (e.code === 'Escape' || e.code === 'KeyF') {
@@ -1399,11 +1531,23 @@ export class FirestormEngine {
     this.touchWheelie = active;
   }
 
+  public setTouchPlaneClimb(dir: -1 | 0 | 1) {
+    this.touchPlaneClimb = dir;
+  }
+
+  public setTouchPlaneThrottle(dir: -1 | 0 | 1) {
+    this.touchPlaneThrottle = dir;
+  }
+
   public rotateCameraBy(dx: number, dy: number) {
     const zoomScale = this.isAiming ? Math.max(0.28, Math.min(1, this.camera.fov / 62)) : 1;
     const sens = 0.004 * this.settings.sensitivity * zoomScale;
     this.camYaw -= dx * sens;
     this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * sens, -0.58, 1.15);
+    if (dy < -1.0) {
+      this.capaPullUpStrength = Math.min(1.6, this.capaPullUpStrength + Math.min(0.75, -dy * 0.038));
+      this.capaPullUpTimer = 0.32;
+    }
   }
 
   public triggerFire(active: boolean) {
@@ -2746,6 +2890,38 @@ export class FirestormEngine {
     }
   }
 
+  public setEquippedCar(cfg: EquippedCarConfig) {
+    this.equippedCar = cfg;
+    if (this.mode === 'match' && this.world) {
+      this.applyEquippedCarToWorldSupercars();
+    }
+  }
+
+  private applyEquippedCarToWorldSupercars() {
+    if (!this.world) return;
+    const { carId, skinId } = this.equippedCar;
+    const spec = CAR_MODELS[carId];
+    for (const v of this.world.vehicles) {
+      if (v.kind !== 'supercar') continue;
+      if (v.group.userData?.customSpawned) continue;
+      if (v.group.userData?.carId === carId && v.group.userData?.skinId === skinId) continue;
+      const custom = createCustomCarModel(carId, skinId);
+      custom.group.position.copy(v.group.position);
+      custom.group.rotation.copy(v.group.rotation);
+      custom.group.userData.carId = custom.carId;
+      custom.group.userData.skinId = custom.skinId;
+      custom.group.userData.carName = spec.shortName;
+      if (v.group.parent) {
+        v.group.parent.add(custom.group);
+        v.group.parent.remove(v.group);
+      } else {
+        this.world.group.add(custom.group);
+      }
+      v.group = custom.group;
+      v.wheels = custom.wheels;
+    }
+  }
+
   public triggerEmote(emoteId: EmoteId) {
     const spec = EMOTES.find((e) => e.id === emoteId);
     this.activeEmoteId = emoteId;
@@ -3383,6 +3559,7 @@ export class FirestormEngine {
     }
 
     this.matchGroup.add(this.world.group);
+    this.applyEquippedCarToWorldSupercars();
     if (!this.world.ramps) this.world.ramps = [];
     if (!this.world.walkableDecks) this.world.walkableDecks = [];
     this.buildSystem = new FortniteBuildSystem(this.maxAnisotropy);
@@ -3500,6 +3677,27 @@ export class FirestormEngine {
     this.isCrouching = false;
     this.isProne = false;
     this.isAiming = false;
+    this.isRampSliding = false;
+    this.rampSlideSpeed = 0;
+    this.rampSlideVx = 0;
+    this.rampSlideVz = 0;
+    this.rampLaunchAirborne = false;
+    this.wasOnAnyRamp = false;
+    this.lastRampFrac = 0;
+    this.rampSlideVfxTimer = 0;
+    this.rampVisualTilt = 0;
+    this.aimAssistTargetId = null;
+    this.aimOnTarget = false;
+    this.capaPullUpStrength = 0;
+    this.capaPullUpTimer = 0;
+    this.capaHeadLockTimer = 0;
+    this.wasAimEngaging = false;
+    this.aimSnapPulseTimer = 0;
+    this.aimSnappedTargetId = null;
+    this.sprayShotCount = 0;
+    this.sprayResetTimer = 0;
+    this.touchPlaneClimb = 0;
+    this.touchPlaneThrottle = 0;
     this.activeVehicle = null;
     this.activeVehicleSeatIndex = null;
     this.vehicleToast = null;
@@ -3534,6 +3732,7 @@ export class FirestormEngine {
     this.novoFuturoCount = 0;
     this.isVendingOpen = false;
     this.isElevatorMenuOpen = false;
+    this.sandboxCursorUnlocked = false;
     this.finisherTimer = 0;
     this.finisherDuration = 1.45;
     this.finisherTargetBotId = null;
@@ -5449,8 +5648,17 @@ export class FirestormEngine {
     }
     for (const c of this.c4Charges) this.matchGroup.remove(c.mesh);
     this.c4Charges = [];
+    for (const aj of this.sandboxAiJets) this.matchGroup.remove(aj.group);
+    this.sandboxAiJets = [];
+    for (const sr of this.shockwaveRings) {
+      this.matchGroup.remove(sr.mesh);
+      sr.mesh.geometry.dispose();
+      (sr.mesh.material as THREE.Material).dispose();
+    }
+    this.shockwaveRings = [];
     this.world = buildSandboxWorld(this.maxAnisotropy, seed);
     this.matchGroup.add(this.world.group);
+    this.applyEquippedCarToWorldSupercars();
     if (!this.world.ramps) this.world.ramps = [];
     if (!this.world.walkableDecks) this.world.walkableDecks = [];
     if (this.buildSystem) {
@@ -5465,7 +5673,14 @@ export class FirestormEngine {
     this.isElevatorMenuOpen = false;
     this.tremorIntensity = 0;
     this.tremorTimer = 0;
-    this.collapseBanner = 'PRÉDIOS E TORRE 100 ANDARES RECONSTRUÍDOS!';
+    this.dustHazeLevel = 0;
+    if (this.scene.fog instanceof THREE.FogExp2 && this.baseFogDensity !== null && this.baseFogColorHex !== null) {
+      this.scene.fog.density = this.baseFogDensity;
+      this.scene.fog.color.setHex(this.baseFogColorHex);
+    }
+    this.baseFogDensity = null;
+    this.baseFogColorHex = null;
+    this.collapseBanner = 'PRÉDIOS, JATOS E TORRE 100 ANDARES RECONSTRUÍDOS!';
     this.collapseBannerTimer = 2.8;
     this.publishHud();
   }
@@ -5671,12 +5886,24 @@ export class FirestormEngine {
     const v = this.activeVehicle;
     const seatIdx = this.activeVehicleSeatIndex ?? 0;
     const sideSign = seatIdx % 2 === 0 ? 1 : -1;
-    const exitX = v.x + Math.cos(v.yaw) * 2.25 * sideSign;
-    const exitZ = v.z - Math.sin(v.yaw) * 2.25 * sideSign;
+    const isPlane = v.kind === 'plane';
+    const exitOffset = isPlane ? 4.4 : 2.25;
+    const exitX = v.x + Math.cos(v.yaw) * exitOffset * sideSign;
+    const exitZ = v.z - Math.sin(v.yaw) * exitOffset * sideSign;
     const resolved = this.resolveCollisions(exitX, exitZ, 0.45, v.y);
+    const groundAtExit = this.getTerrainHeight(resolved.x, resolved.z);
     this.playerX = resolved.x;
     this.playerZ = resolved.z;
-    this.playerY = this.getTerrainHeight(this.playerX, this.playerZ);
+    const ejectHigh = isPlane && v.y - groundAtExit > 6;
+    if (ejectHigh) {
+      this.playerY = v.y + 3.2;
+      this.playerVy = 8.0;
+      this.isGrounded = false;
+      this.phase = 'parachute';
+      gameAudio.playParachuteDeploy();
+    } else {
+      this.playerY = groundAtExit;
+    }
 
     if (this.onlineBridge) {
       this.onlineBridge.sendVehicleExit(v.id);
@@ -5685,7 +5912,7 @@ export class FirestormEngine {
         if (v.seats[i] === 'player') v.seats[i] = null;
       }
       v.driverId = v.seats[0];
-      if (seatIdx === 0) {
+      if (seatIdx === 0 && !isPlane) {
         v.speed = 0;
         v.wheeliePitch = 0;
         v.targetWheeliePitch = 0;
@@ -5697,11 +5924,14 @@ export class FirestormEngine {
     }
 
     this.touchWheelie = false;
+    this.touchPlaneClimb = 0;
+    this.touchPlaneThrottle = 0;
     this.activeVehicle = null;
     this.activeVehicleSeatIndex = null;
     if (this.playerRig) {
       this.playerRig.root.visible = true;
       this.playerRig.root.rotation.x = 0;
+      this.playerRig.root.scale.setScalar(1);
     }
     this.publishHud();
   }
@@ -6923,9 +7153,15 @@ export class FirestormEngine {
         this.activeVehicle?.kind === 'motorcycle' ? (this.activeVehicle.wheeliePitch ?? 0) * 1.35 : 0;
       const vehDist =
         this.activeVehicleSeatIndex === 0
-          ? (this.activeVehicle?.kind === 'motorcycle' ? 5.6 + wheelieExtraDist : 6.2)
+          ? this.activeVehicle?.kind === 'plane'
+            ? 12.2
+            : this.activeVehicle?.kind === 'motorcycle'
+            ? 5.6 + wheelieExtraDist
+            : 6.2
           : this.isAiming
           ? 2.2
+          : this.activeVehicle?.kind === 'plane'
+          ? 11.5
           : 5.2;
       this.updateThirdPersonCamera(dt, this.activeVehicle ? vehDist : this.isAiming ? 1.85 : 3.45);
     }
@@ -6937,6 +7173,7 @@ export class FirestormEngine {
     this.updateGrenades(dt);
     this.updateC4Charges(dt);
     this.updateDestructibleBuildings(dt);
+    this.updateSandboxAiJets(dt);
     this.updateFX(dt);
 
     // Track directional sun shadow frustum smoothly around player
@@ -7141,7 +7378,8 @@ export class FirestormEngine {
           rp.y = pos.y;
           rp.z = pos.z;
           rp.yaw = rp.seatIndex === 0 ? veh.yaw : rp.targetYaw;
-          rp.rig.root.visible = true;
+          rp.rig.root.visible = veh.kind !== 'plane';
+          rp.rig.root.scale.setScalar(veh.kind === 'supercar' ? 0.6 : 1);
           rp.rig.root.rotation.order = 'YXZ';
           rp.rig.root.position.set(rp.x, rp.y, rp.z);
           rp.rig.root.rotation.y = rp.yaw;
@@ -7160,6 +7398,7 @@ export class FirestormEngine {
 
       const wasVisible = rp.rig.root.visible;
       rp.rig.root.visible = true;
+      rp.rig.root.scale.setScalar(1);
       const jumpDist = Math.hypot(rp.targetX - rp.x, rp.targetY - rp.y, rp.targetZ - rp.z);
       if (!wasVisible || jumpDist > 35) {
         rp.x = rp.targetX;
@@ -7910,6 +8149,9 @@ export class FirestormEngine {
     const lockedGladiatorsFreeze =
       this.matchMode === 'gladiadores' && (this.gladRoundCountdown > 0 || this.gladResetTimer > 0);
 
+    // Free Fire "Padrão" Aim Assist + Drag-Up "Subir Capa" before firing check
+    this.applyFreeFireAimAssist(dt);
+
     // Shooting (allowed on foot or as Jeep passenger; blocked only for driver)
     const canFireFromSeat =
       !this.activeVehicle || (this.activeVehicleSeatIndex !== null && this.activeVehicleSeatIndex > 0);
@@ -7984,8 +8226,8 @@ export class FirestormEngine {
       ? 9.6
       : 6.8;
     const rampInfo = sampleRampAndDeckHeight(this.playerX, this.playerZ, this.playerY, this.world?.ramps, this.world?.walkableDecks);
-    if (rampInfo.onRamp) {
-      baseSpeed *= 1.55; // Slide down ramps with raised edges and side rails!
+    if (rampInfo.onRamp && rampInfo.slippery) {
+      baseSpeed *= 1.5; // Extra momentum on icy slide ramps ("RAMPAS ES")
     }
     if (!this.isDowned) {
       if (this.lobbyCharacterId === 'kelly') {
@@ -8015,10 +8257,123 @@ export class FirestormEngine {
       }
     }
 
-    this.playerSpeed = Math.hypot(targetVx, targetVz);
+    // Real tilted downhill slide on "RAMPAS ES" — lets you walk UP from the bottom freely!
+    let carriedVx = targetVx;
+    let carriedVz = targetVz;
+    const isNowOnSlide = rampInfo.onRamp && rampInfo.slippery && !this.isDowned && !this.isSwimming;
+    const isNowOnKicker = rampInfo.onRamp && !rampInfo.slippery && !this.isDowned && !this.isSwimming;
 
-    const nextX = this.playerX + targetVx * dt;
-    const nextZ = this.playerZ + targetVz * dt;
+    if (isNowOnSlide) {
+      const downX = -Math.sin(rampInfo.rampYaw);
+      const downZ = -Math.cos(rampInfo.rampYaw);
+      // Right-hand side perpendicular vector to steer inside the slide chute
+      const sideX = Math.cos(rampInfo.rampYaw);
+      const sideZ = -Math.sin(rampInfo.rampYaw);
+      const dotMoveDown = targetVx * downX + targetVz * downZ;
+      const pushingUphill = dotMoveDown < -1.5;
+      const wantSlide =
+        this.isRampSliding ||
+        this.isCrouching ||
+        this.isProne ||
+        dotMoveDown > 1.0 ||
+        (rampInfo.rampFrac >= 0.42 && !pushingUphill);
+
+      // If walking uphill from the bottom and not already sliding fast, allow normal climbing!
+      if (!wantSlide || (pushingUphill && (!this.isRampSliding || this.rampSlideSpeed < 10.5))) {
+        this.isRampSliding = false;
+        this.rampSlideSpeed = 0;
+        this.rampSlideVx = 0;
+        this.rampSlideVz = 0;
+        this.rampLaunchAirborne = false;
+      } else {
+        this.isRampSliding = true;
+        this.rampLaunchAirborne = false;
+        this.rampSlideSpeed = Math.min(30, Math.max(8.5, this.rampSlideSpeed) + 18 * dt);
+        const steerAmt = (finalSide * Math.cos(this.camYaw - rampInfo.rampYaw) - moveFwd * Math.sin(this.camYaw - rampInfo.rampYaw)) * 5.2;
+        this.rampSlideVx = downX * this.rampSlideSpeed + sideX * steerAmt;
+        this.rampSlideVz = downZ * this.rampSlideSpeed + sideZ * steerAmt;
+        carriedVx = this.rampSlideVx;
+        carriedVz = this.rampSlideVz;
+        this.rampSlideVfxTimer -= dt;
+        if (this.rampSlideVfxTimer <= 0) {
+          this.rampSlideVfxTimer = 0.065;
+          this.physicsVfx?.spawnDustPuff(this.playerX, this.playerY + 0.1, this.playerZ, 0x7dd3fc, 0.72);
+        }
+        if (this.isHealing) this.isHealing = false;
+      }
+    } else if (isNowOnKicker && this.rampSlideSpeed > 8.5) {
+      // Carry slide momentum straight up a kicker ramp ("ramp" / Mega Rampa)!
+      this.isRampSliding = false;
+      this.rampLaunchAirborne = false;
+      this.rampSlideSpeed = Math.max(9.0, this.rampSlideSpeed - 1.6 * dt);
+      const curLen = Math.hypot(this.rampSlideVx, this.rampSlideVz);
+      if (curLen > 0.1) {
+        const dirX = this.rampSlideVx / curLen;
+        const dirZ = this.rampSlideVz / curLen;
+        this.rampSlideVx = dirX * this.rampSlideSpeed + targetVx * 0.22;
+        this.rampSlideVz = dirZ * this.rampSlideSpeed + targetVz * 0.22;
+        carriedVx = this.rampSlideVx;
+        carriedVz = this.rampSlideVz;
+      }
+    } else if (this.rampLaunchAirborne) {
+      // Flying through the air off a ramp lip with carried horizontal speed + gentle air control!
+      this.isRampSliding = false;
+      const airDrag = Math.exp(-0.26 * dt);
+      this.rampSlideVx = this.rampSlideVx * airDrag + targetVx * 0.55 * dt;
+      this.rampSlideVz = this.rampSlideVz * airDrag + targetVz * 0.55 * dt;
+      this.rampSlideSpeed = Math.hypot(this.rampSlideVx, this.rampSlideVz);
+      carriedVx = this.rampSlideVx;
+      carriedVz = this.rampSlideVz;
+    } else if (this.rampSlideSpeed > 0.5 && this.isGrounded) {
+      // Short exhilarating ground skid after exiting a slide onto flat ground
+      this.isRampSliding = false;
+      const skidDamp = Math.exp(-4.2 * dt);
+      this.rampSlideVx *= skidDamp;
+      this.rampSlideVz *= skidDamp;
+      this.rampSlideSpeed = Math.hypot(this.rampSlideVx, this.rampSlideVz);
+      if (this.rampSlideSpeed < 2.2) {
+        this.rampSlideSpeed = 0;
+        this.rampSlideVx = 0;
+        this.rampSlideVz = 0;
+      } else {
+        carriedVx = this.rampSlideVx + targetVx * 0.35;
+        carriedVz = this.rampSlideVz + targetVz * 0.35;
+      }
+    } else {
+      this.isRampSliding = false;
+      if (!rampInfo.onRamp) {
+        this.rampSlideSpeed = 0;
+        this.rampSlideVx = 0;
+        this.rampSlideVz = 0;
+      }
+    }
+
+    // Launch into the air ONLY when flying off the HIGH lip of a kicker ramp with real slide momentum!
+    if (this.wasOnAnyRamp && !rampInfo.onRamp && !this.isDowned && !this.isSwimming) {
+      const carrySpeed = Math.hypot(this.rampSlideVx, this.rampSlideVz);
+      if (!this.lastRampSlippery && this.lastRampFrac > 0.75 && carrySpeed > 10.5) {
+        const slopeRatio = this.lastRampHeight / Math.max(2, this.lastRampLength);
+        const launchVy = Math.min(22.0, carrySpeed * (slopeRatio * 1.05 + 0.36) + 4.5);
+        this.playerVy = Math.max(this.playerVy, launchVy);
+        this.isGrounded = false;
+        this.rampLaunchAirborne = true;
+        this.physicsVfx?.spawnDustPuff(this.playerX, this.playerY + 0.2, this.playerZ, 0xe0f2fe, 1.55);
+        gameAudio.playJump();
+      }
+    }
+    this.wasOnAnyRamp = rampInfo.onRamp;
+    if (rampInfo.onRamp) {
+      this.lastRampHeight = rampInfo.rampHeight;
+      this.lastRampLength = rampInfo.rampLength;
+      this.lastRampYaw = rampInfo.rampYaw;
+      this.lastRampSlippery = rampInfo.slippery;
+      this.lastRampFrac = rampInfo.rampFrac;
+    }
+
+    this.playerSpeed = Math.hypot(carriedVx, carriedVz);
+
+    const nextX = this.playerX + carriedVx * dt;
+    const nextZ = this.playerZ + carriedVz * dt;
     const resolved = this.resolveCollisions(nextX, nextZ, 0.45, this.playerY);
     this.playerX = resolved.x;
     this.playerZ = resolved.z;
@@ -8109,6 +8464,10 @@ export class FirestormEngine {
       this.playerVy = 0;
       this.isGrounded = true;
       this.isSwimming = false;
+      if (this.rampLaunchAirborne && !rampInfo.onRamp) {
+        this.rampLaunchAirborne = false;
+        this.physicsVfx?.spawnDustPuff(this.playerX, gyEffective + 0.12, this.playerZ, 0xe2e8f0, 1.5);
+      }
       if (!wasGrounded && prevVy < -4.2) {
         const surf = this.getFootstepSurface(this.playerX, this.playerY, this.playerZ);
         gameAudio.playLand(surf);
@@ -8180,12 +8539,26 @@ export class FirestormEngine {
     const isWaterOrLandAim = !this.isDowned && (this.isAiming || this.mouseDownLeft || this.recoilAmount > 0.05);
 
     if (this.playerRig) {
+      const targetTilt = this.isRampSliding
+        ? -1.12
+        : this.rampLaunchAirborne
+        ? THREE.MathUtils.clamp(-this.playerVy * 0.048, -0.58, 0.58)
+        : 0;
+      this.rampVisualTilt = THREE.MathUtils.lerp(this.rampVisualTilt, targetTilt, 1 - Math.exp(-12 * dt));
+      const slideFacingYaw =
+        (this.isRampSliding || this.rampLaunchAirborne) && Math.hypot(this.rampSlideVx, this.rampSlideVz) > 2.5
+          ? Math.atan2(this.rampSlideVx, this.rampSlideVz)
+          : this.playerYaw;
       this.playerRig.root.rotation.order = 'YXZ';
-      this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
-      this.playerRig.root.rotation.y = this.playerYaw;
-      this.playerRig.root.rotation.x = 0;
+      this.playerRig.root.position.set(
+        this.playerX,
+        this.playerY + (this.isRampSliding ? 0.36 : 0),
+        this.playerZ
+      );
+      this.playerRig.root.rotation.y = slideFacingYaw;
+      this.playerRig.root.rotation.x = this.rampVisualTilt;
       this.playerRig.torso.rotation.x =
-        this.isDowned || this.isProne || (this.isSwimming && !isWaterOrLandAim)
+        this.isDowned || this.isProne || this.isRampSliding || (this.isSwimming && !isWaterOrLandAim)
           ? 0
           : THREE.MathUtils.clamp(-this.camPitch * 0.45, -0.4, 0.4);
       if (
@@ -8230,10 +8603,212 @@ export class FirestormEngine {
 
   private updateVehicleDriving(dt: number, v: VehicleEntity, elapsed: number) {
     const kind = v.kind ?? 'jeep';
-    const maxFwd = kind === 'motorcycle' ? 39 : kind === 'supercar' ? 37 : kind === 'surfboard' ? 28 : 25;
-    const maxRev = kind === 'motorcycle' ? -7 : kind === 'surfboard' ? -6 : kind === 'supercar' ? -13 : -10;
-    const accelRate = kind === 'motorcycle' ? 30 : kind === 'supercar' ? 28 : kind === 'surfboard' ? 24 : 18;
-    const steerRate = kind === 'motorcycle' ? 2.6 : kind === 'surfboard' ? 2.65 : kind === 'supercar' ? 2.35 : 2.1;
+    if (kind === 'plane') {
+      const maxFwd = 96;
+      const throttle =
+        (this.keys['KeyW'] || this.keys['ArrowUp'] ? 1 : 0) -
+        (this.keys['KeyS'] || this.keys['ArrowDown'] ? 1 : 0) -
+        this.touchMoveY +
+        this.touchPlaneThrottle;
+      const steer =
+        (this.keys['KeyA'] || this.keys['ArrowLeft'] ? 1 : 0) -
+        (this.keys['KeyD'] || this.keys['ArrowRight'] ? 1 : 0) -
+        this.touchMoveX;
+      const climb =
+        (this.keys['Space'] || this.keys['ShiftLeft'] ? 1 : 0) -
+        (this.keys['KeyC'] ? 1 : 0) +
+        this.touchPlaneClimb;
+
+      if (throttle > 0.05) {
+        v.speed = THREE.MathUtils.clamp(v.speed + throttle * 38 * dt, 0, maxFwd);
+      } else if (throttle < -0.05) {
+        v.speed = THREE.MathUtils.clamp(v.speed + throttle * 30 * dt, 0, maxFwd);
+      } else {
+        v.speed = Math.max(0, v.speed - 9 * dt);
+      }
+
+      if (Math.abs(v.speed) > 1.0) {
+        v.yaw += steer * (v.speed > 20 ? 1.9 : 1.45) * dt;
+      }
+
+      const groundY = this.getTerrainHeight(v.x, v.z, v.y);
+      const isAirborne = (v.y ?? 0) > groundY + 0.65;
+      const liftRate = v.speed > 22 ? Math.min(4.2, (v.speed - 22) * 0.1) : -12;
+      const verticalVel = climb !== 0 ? climb * (v.speed > 14 ? 30 : 8) : isAirborne ? liftRate * 0.55 : 0;
+
+      v.x += Math.sin(v.yaw) * v.speed * dt;
+      v.z += Math.cos(v.yaw) * v.speed * dt;
+      v.y = THREE.MathUtils.clamp((v.y ?? 0) + verticalVel * dt, groundY, 260);
+
+      // Keep jet inside Sandbox outer mountains with gentle bounce
+      const boundDist = Math.hypot(v.x, v.z);
+      if (boundDist > SANDBOX_RADIUS + 60) {
+        v.yaw += Math.PI * 0.85 * dt;
+      }
+
+      // Spin intake turbofans & scale twin afterburners
+      const flameOn = throttle > 0.05 || v.speed > 16;
+      v.propellers?.forEach((p) => {
+        p.rotation.z += Math.max(4, v.speed * 1.4) * dt * 2.5;
+      });
+      v.exhaustFlames?.forEach((f, idx) => {
+        f.visible = flameOn;
+        if (flameOn) {
+          const flick = 0.85 + Math.sin(elapsed * 46 + idx * 1.7) * 0.25;
+          const thrustScale = THREE.MathUtils.clamp(v.speed / 55, 0.45, 1.85) * flick;
+          f.scale.set(1, thrustScale, 1);
+        }
+      });
+      v.wheels.forEach((w) => {
+        if (w.children[0]) w.children[0].rotation.x += v.speed * dt * 2.2;
+      });
+
+      // Subtle engine thrust audio pulse & contrail smoke at high speed
+      if (v.speed > 28) {
+        this.jetpackSfxTimer -= dt;
+        if (this.jetpackSfxTimer <= 0) {
+          this.jetpackSfxTimer = 0.22;
+          gameAudio.playJetpackThrust();
+        }
+        if (Math.random() < 0.45) {
+          const puff = new THREE.Mesh(
+            new THREE.DodecahedronGeometry(0.48 + Math.random() * 0.45, 0),
+            new THREE.MeshBasicMaterial({
+              color: throttle > 0.2 ? 0xf8fafc : 0x94a3b8,
+              transparent: true,
+              opacity: 0.42,
+            })
+          );
+          puff.position.set(
+            v.x - Math.sin(v.yaw) * 5.6 + (Math.random() - 0.5) * 1.2,
+            v.y + 1.15,
+            v.z - Math.cos(v.yaw) * 5.6 + (Math.random() - 0.5) * 1.2
+          );
+          this.matchGroup.add(puff);
+          this.smokeParticles.push({
+            mesh: puff,
+            vx: (Math.random() - 0.5) * 1.4,
+            vy: 1.2 + Math.random() * 1.4,
+            vz: (Math.random() - 0.5) * 1.4,
+            life: 0,
+            maxLife: 0.9,
+          });
+        }
+      }
+
+      // Smooth bank roll & pitch attitude
+      v.group.rotation.order = 'YXZ';
+      v.group.position.set(v.x, v.y, v.z);
+      v.group.rotation.y = v.yaw;
+      const targetPitch = THREE.MathUtils.clamp(-climb * 0.42, -0.52, 0.52);
+      const targetRoll = THREE.MathUtils.clamp(-steer * (v.speed > 15 ? 0.58 : 0.08), -0.65, 0.65);
+      v.group.rotation.x = THREE.MathUtils.lerp(v.group.rotation.x, targetPitch, 1 - Math.exp(-8 * dt));
+      v.group.rotation.z = THREE.MathUtils.lerp(v.group.rotation.z, targetRoll, 1 - Math.exp(-8 * dt));
+
+      // Real 3D crash/collision detection when flying fast
+      let crashed = false;
+      if (v.speed > 14 && this.world) {
+        // 1) Dive slam into ground
+        if (v.y <= groundY + 0.5 && climb < -0.25 && v.speed > 26) {
+          crashed = true;
+        }
+        // 2) Collision with any standing destructible building
+        if (!crashed && this.world.destructibleSystem) {
+          const hitBldg = this.world.destructibleSystem.findBuildingAtPoint(v.x, v.y + 1.0, v.z, 3.8);
+          if (hitBldg) {
+            crashed = true;
+            const hitFloor = Math.max(
+              0,
+              Math.min(hitBldg.floors - 1, Math.floor((v.y + 1.0 - hitBldg.baseY) / hitBldg.floorHeight))
+            );
+            if (hitBldg.floors >= 5 || hitFloor >= 2) {
+              this.world.destructibleSystem.igniteBuilding(hitBldg, hitFloor, this.getDestructionCallbacks());
+            } else {
+              this.world.destructibleSystem.triggerControlledImplosion(hitBldg, this.getDestructionCallbacks());
+            }
+          }
+        }
+        // 3) Collision with 100-story Mega Tower
+        if (!crashed && this.world.megaTower) {
+          const mt = this.world.megaTower;
+          if (
+            mt.collapseState === 'standing' &&
+            Math.abs(v.x - mt.x) <= mt.width * 0.5 + 4.0 &&
+            Math.abs(v.z - mt.z) <= mt.depth * 0.5 + 4.0 &&
+            v.y >= mt.baseY - 1 &&
+            v.y <= mt.baseY + mt.floors * mt.floorHeight + 3.0
+          ) {
+            crashed = true;
+            const hitFloor = Math.max(
+              0,
+              Math.min(mt.floors - 1, Math.floor((v.y + 1.0 - mt.baseY) / mt.floorHeight))
+            );
+            mt.ignite(hitFloor, {
+              ...this.getDestructionCallbacks(),
+              onSpawnMinicubes: (mx, my, mz, count, color, power) =>
+                this.world?.destructibleSystem?.spawnDebrisBurst(mx, my, mz, count, color, power),
+              onSpawnDust: (mx, my, mz, count, scale, outward) =>
+                this.world?.destructibleSystem?.spawnDustPlume(mx, my, mz, count, scale, outward),
+              onSpawnFire: (mx, my, mz, w, d) =>
+                this.world?.destructibleSystem?.spawnFireBurst(mx, my, mz, w, d),
+              onSpawnGroundSurge: (mx, my, mz, r, cnt) =>
+                this.world?.destructibleSystem?.spawnGroundSurge(mx, my, mz, r, cnt),
+            });
+          }
+        }
+        // 4) Collision with Fortnite player-built structures
+        if (!crashed && this.buildSystem) {
+          for (const piece of this.buildSystem.pieces) {
+            if (piece.state !== 'intact') continue;
+            if (
+              Math.abs(v.x - piece.x) < 3.6 &&
+              Math.abs(v.z - piece.z) < 3.6 &&
+              Math.abs(v.y + 1.0 - piece.y) < 3.2
+            ) {
+              crashed = true;
+              break;
+            }
+          }
+        }
+        // 5) Collision with other alive vehicles (chain explosions!)
+        if (!crashed) {
+          for (const v2 of this.world.vehicles) {
+            if (v2 === v || v2.hp <= 0) continue;
+            if (Math.hypot(v.x - v2.x, v.z - v2.z) < 5.2 && Math.abs(v.y - v2.y) < 3.4) {
+              v2.hp = 0;
+              v2.group.visible = false;
+              this.triggerRealisticImplosion(v2.x, v2.y + 1.2, v2.z, 22, 260);
+              crashed = true;
+              break;
+            }
+          }
+        }
+      }
+
+      if (crashed) {
+        this.explodePlane(v, true);
+        return;
+      }
+
+      const seatPos = getVehicleSeatWorldPos(v, 0);
+      this.playerX = seatPos.x;
+      this.playerY = seatPos.y;
+      this.playerZ = seatPos.z;
+      this.playerYaw = v.yaw;
+      this.playerSpeed = 0;
+      return;
+    }
+    const carSpec =
+      kind === 'supercar' && v.group.userData?.carId
+        ? CAR_MODELS[v.group.userData.carId as CarModelId]
+        : undefined;
+    const maxFwd =
+      kind === 'motorcycle' ? 39 : kind === 'supercar' ? (carSpec?.maxFwdSpeed ?? 42) : kind === 'surfboard' ? 28 : 25;
+    const maxRev = kind === 'motorcycle' ? -7 : kind === 'surfboard' ? -6 : kind === 'supercar' ? -14 : -10;
+    const accelRate =
+      kind === 'motorcycle' ? 30 : kind === 'supercar' ? (carSpec?.accelRate ?? 32) : kind === 'surfboard' ? 24 : 18;
+    const steerRate =
+      kind === 'motorcycle' ? 2.6 : kind === 'surfboard' ? 2.65 : kind === 'supercar' ? (carSpec?.steerRate ?? 2.5) : 2.1;
 
     const throttle =
       (this.keys['KeyW'] || this.keys['ArrowUp'] ? 1 : 0) -
@@ -8431,6 +9006,7 @@ export class FirestormEngine {
     if (this.playerRig) {
       this.playerRig.root.rotation.order = 'YXZ';
       this.playerRig.root.visible = true;
+      this.playerRig.root.scale.setScalar(kind === 'supercar' ? 0.6 : 1);
       this.playerRig.root.position.set(seatPos.x, seatPos.y, seatPos.z);
       this.playerRig.root.rotation.y = v.yaw;
       this.playerRig.root.rotation.x = kind === 'motorcycle' ? -wheeliePitch * 0.85 : 0;
@@ -8481,7 +9057,8 @@ export class FirestormEngine {
     if (this.playerRig) {
       const spec = this.getActiveWeaponSpec();
       this.playerRig.root.rotation.order = 'YXZ';
-      this.playerRig.root.visible = !(this.isAiming && spec.id === 'awm');
+      this.playerRig.root.visible = v.kind !== 'plane' && !(this.isAiming && spec.id === 'awm');
+      this.playerRig.root.scale.setScalar(v.kind === 'supercar' ? 0.6 : 1);
       this.playerRig.root.position.set(seatPos.x, seatPos.y, seatPos.z);
       this.playerRig.root.rotation.y = this.playerYaw;
       this.playerRig.root.rotation.x = v.kind === 'motorcycle' ? -(v.wheeliePitch ?? 0) * 0.85 : 0;
@@ -8620,10 +9197,12 @@ export class FirestormEngine {
     // Hide player mesh only once sniper scope zooms close in (smooth transition, no instant blink!)
     if (this.playerRig && this.phase === 'combat') {
       if (isDriver) {
-        this.playerRig.root.visible = true;
+        this.playerRig.root.visible = this.activeVehicle?.kind !== 'plane';
+        this.playerRig.root.scale.setScalar(this.activeVehicle?.kind === 'supercar' ? 0.6 : 1);
       } else {
         const hideForScope = isSniperAim && this.camera.fov < 38;
         this.playerRig.root.visible = !(firstPersonStreetView || hideForScope);
+        if (!this.activeVehicle) this.playerRig.root.scale.setScalar(1);
       }
     }
 
@@ -8645,7 +9224,30 @@ export class FirestormEngine {
     }
 
     // Smoothly glide shoulder offset to center when scoping AWM (zero snap jump!)
-    const targetShoulder = this.activeVehicle ? 0 : isSniperAim ? 0 : 0.62;
+    // On mobile / iPhone (or narrow portrait screens), push the camera further right & slightly back
+    // so the crosshair always sits cleanly BESIDE the character — never inside the body!
+    const isMobileView = this.settings.showTouchControls || this.camera.aspect < 1.25;
+    const isPortraitPhone = this.camera.aspect < 0.85;
+    const effTargetDist =
+      this.activeVehicle || isSniperAim
+        ? targetDist
+        : isPortraitPhone
+        ? targetDist + (this.isAiming ? 0.65 : 1.15)
+        : isMobileView
+        ? targetDist + (this.isAiming ? 0.45 : 0.4)
+        : targetDist;
+    const baseShoulder = isPortraitPhone
+      ? this.isAiming
+        ? 0.92
+        : 1.02
+      : isMobileView
+      ? this.isAiming
+        ? 0.98
+        : 1.12
+      : this.isAiming
+      ? 0.82
+      : 0.9;
+    const targetShoulder = this.activeVehicle ? 0 : isSniperAim ? 0 : baseShoulder;
     this.camShoulderCurrent = THREE.MathUtils.lerp(
       this.camShoulderCurrent,
       targetShoulder,
@@ -8670,13 +9272,15 @@ export class FirestormEngine {
     const eCosP = Math.cos(effPitch);
     const eSinP = Math.sin(effPitch);
 
+    const mobileLift = !this.activeVehicle && !isSniperAim && isMobileView ? 0.14 : 0;
     const pivotY =
       this.playerY +
+      mobileLift +
       (this.activeVehicle ? 1.9 : this.isDowned ? 0.65 : this.isProne ? 0.68 : this.isCrouching ? 1.15 : 1.55);
 
-    const desiredX = this.playerX - eSinY * eCosP * targetDist - eCosY * shoulderOffset;
-    const desiredY = Math.max(this.getTerrainHeight(this.playerX, this.playerZ) + 0.6, pivotY + eSinP * targetDist);
-    const desiredZ = this.playerZ - eCosY * eCosP * targetDist + eSinY * shoulderOffset;
+    const desiredX = this.playerX - eSinY * eCosP * effTargetDist - eCosY * shoulderOffset;
+    const desiredY = Math.max(this.getTerrainHeight(this.playerX, this.playerZ) + 0.6, pivotY + eSinP * effTargetDist);
+    const desiredZ = this.playerZ - eCosY * eCosP * effTargetDist + eSinY * shoulderOffset;
 
     const camPosLambda = isSniperAim ? 16 : 20;
     const smooth = 1 - Math.exp(-camPosLambda * dt);
@@ -8691,10 +9295,244 @@ export class FirestormEngine {
       this.camera.position.y += (Math.random() - 0.5) * sh * (tremorStrength > 0.2 ? 1.25 : 1);
     }
 
-    const lookX = this.playerX + eSinY * 22 - eCosY * shoulderOffset * 0.5;
-    const lookY = pivotY - eSinP * 22;
-    const lookZ = this.playerZ + eCosY * 22 + eSinY * shoulderOffset * 0.5;
-    this.camera.lookAt(lookX, lookY, lookZ);
+    // Keep lookAt parallel to camera forward (eSinY*eCosP, -eSinP, eCosY*eCosP) from smoothed camera.position
+    // so movement lerp & micro-shake NEVER twist the crosshair crooked off-axis!
+    const lookDirX = eSinY * eCosP;
+    const lookDirY = -eSinP;
+    const lookDirZ = eCosY * eCosP;
+    this.camera.lookAt(
+      this.camera.position.x + lookDirX * 40,
+      this.camera.position.y + lookDirY * 40,
+      this.camera.position.z + lookDirZ * 40
+    );
+  }
+
+  private applyFreeFireAimAssist(dt: number) {
+    this.capaPullUpTimer = Math.max(0, this.capaPullUpTimer - dt);
+    if (this.capaPullUpTimer <= 0) {
+      this.capaPullUpStrength = Math.max(0, this.capaPullUpStrength - dt * 5.0);
+    }
+    this.capaHeadLockTimer = Math.max(0, this.capaHeadLockTimer - dt);
+    this.aimSnapPulseTimer = Math.max(0, this.aimSnapPulseTimer - dt);
+    if (this.sprayResetTimer > 0) {
+      this.sprayResetTimer = Math.max(0, this.sprayResetTimer - dt);
+      if (this.sprayResetTimer === 0) this.sprayShotCount = 0;
+    }
+
+    const canAssist =
+      this.phase === 'combat' &&
+      !this.isDowned &&
+      !this.buildModeActive &&
+      !this.isVendingOpen &&
+      !this.isElevatorMenuOpen &&
+      this.activeVehicleSeatIndex !== 0;
+
+    if (!canAssist) {
+      this.aimOnTarget = false;
+      this.aimAssistTargetId = null;
+      this.wasAimEngaging = false;
+      this.aimSnapPulseTimer = 0;
+      this.aimSnappedTargetId = null;
+      return;
+    }
+
+    const spec = this.getActiveWeaponSpec();
+    if (spec.id === 'katana' || spec.id === 'marreta') {
+      this.aimOnTarget = false;
+      this.aimAssistTargetId = null;
+      this.wasAimEngaging = false;
+      this.aimSnapPulseTimer = 0;
+      this.aimSnappedTargetId = null;
+      return;
+    }
+
+    const isActivelyEngaging = this.mouseDownLeft || this.isAiming;
+    if (!isActivelyEngaging) {
+      this.aimSnapPulseTimer = 0;
+      this.aimSnappedTargetId = null;
+    } else if (!this.wasAimEngaging) {
+      this.aimSnappedTargetId = null;
+      this.aimSnapPulseTimer = 0;
+    }
+    this.wasAimEngaging = isActivelyEngaging;
+
+    const aimMode = this.settings.aimMode ?? 'padrao';
+    const isSniperAim = this.isAiming && spec.id === 'awm';
+    const camX = this.camera.position.x;
+    const camY = this.camera.position.y;
+    const camZ = this.camera.position.z;
+    const maxRange = Math.min(spec.range, isSniperAim ? 140 : 95);
+    // Natural Free Fire chest-grab cone when firing/aiming, never moves camera when idle
+    const activeCone = isActivelyEngaging ? (isSniperAim ? 0.085 : 0.175) : 0.11;
+
+    interface AimCand {
+      id: string;
+      x: number;
+      chestY: number;
+      headY: number;
+      z: number;
+      targetYaw: number;
+      chestPitch: number;
+      headPitch: number;
+      angDist: number;
+      dist: number;
+    }
+
+    let best: AimCand | null = null;
+    let bestScore = Infinity;
+
+    const consider = (
+      id: string,
+      tx: number,
+      ty: number,
+      tz: number,
+      crouching: boolean,
+      downedOrProne: boolean
+    ) => {
+      const horiz = Math.hypot(tx - camX, tz - camZ);
+      if (horiz < 0.8 || horiz > maxRange) return;
+      const chestY = ty + (downedOrProne ? 0.34 : crouching ? 0.78 : 1.08);
+      const headY = ty + (downedOrProne ? 0.56 : crouching ? 1.18 : 1.54);
+      const targetYaw = Math.atan2(tx - camX, tz - camZ);
+      const chestPitch = -Math.atan2(chestY - camY, horiz);
+      const headPitch = -Math.atan2(headY - camY, horiz);
+      let yawDiff = targetYaw - this.camYaw;
+      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+      const pitchDiff = chestPitch - this.camPitch;
+      const angDist = Math.hypot(yawDiff, pitchDiff * 0.85);
+      if (angDist > activeCone) return;
+      const stickyBias = id === this.aimAssistTargetId ? 0.88 : 1.0;
+      const score = angDist * stickyBias + horiz * 0.00045;
+      if (score < bestScore) {
+        bestScore = score;
+        best = {
+          id,
+          x: tx,
+          chestY,
+          headY,
+          z: tz,
+          targetYaw,
+          chestPitch,
+          headPitch,
+          angDist,
+          dist: horiz,
+        };
+      }
+    };
+
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i];
+      if (!b.alive || b.isAlly || b.inPlane || b.isParachuting) continue;
+      consider(b.id, b.x, b.y, b.z, Boolean(b.isCrouching), Boolean(b.isDowned));
+    }
+    this.remotePlayers.forEach((rp) => {
+      if (!rp.alive || rp.phase === 'plane' || rp.isAlly) return;
+      consider(rp.uid, rp.x, rp.y, rp.z, Boolean(rp.crouching), Boolean(rp.downed || rp.prone));
+    });
+
+    const chosen = best as AimCand | null;
+    if (!chosen) {
+      this.aimOnTarget = false;
+      this.aimAssistTargetId = null;
+      return;
+    }
+
+    // Verify unobstructed line-of-sight so aim never pulls through solid buildings/gloo walls
+    const sinY = Math.sin(this.camYaw);
+    const cosY = Math.cos(this.camYaw);
+    const cosP = Math.cos(this.camPitch);
+    const sinP = Math.sin(this.camPitch);
+    const camFwdX = sinY * cosP;
+    const camFwdY = -sinP;
+    const camFwdZ = cosY * cosP;
+    const fwdAdvance = Math.max(
+      0.2,
+      (this.playerX - camX) * camFwdX +
+        (this.playerY + 1.25 - camY) * camFwdY +
+        (this.playerZ - camZ) * camFwdZ
+    );
+    _crossOrigin.set(
+      camX + camFwdX * fwdAdvance,
+      camY + camFwdY * fwdAdvance,
+      camZ + camFwdZ * fwdAdvance
+    );
+    _aimTarget.set(chosen.x, chosen.chestY, chosen.z);
+    const losDist = _crossOrigin.distanceTo(_aimTarget);
+    if (losDist > 1.2) {
+      _rayDir.copy(_aimTarget).sub(_crossOrigin).normalize();
+      _raycaster.set(_crossOrigin, _rayDir);
+      _raycaster.far = losDist - 0.55;
+      const blockers: THREE.Object3D[] = [];
+      for (const gw of this.glooWalls) blockers.push(gw.colliderMesh);
+      if (this.world) {
+        for (const sm of this.world.shootableMeshes) blockers.push(sm);
+      }
+      if (blockers.length > 0 && _raycaster.intersectObjects(blockers, true).length > 0) {
+        this.aimOnTarget = false;
+        this.aimAssistTargetId = null;
+        return;
+      }
+    }
+
+    this.aimAssistTargetId = chosen.id;
+    this.aimOnTarget = chosen.angDist < 0.065;
+
+    // Never move the camera when idle/not firing or not aiming (only keep red crosshair feedback)
+    if (!isActivelyEngaging) return;
+
+    // Controle Total = 100% manual; Precisa = no aim-pull while ADS/scoped
+    if (aimMode === 'controle_total') return;
+    if (aimMode === 'precisa' && this.isAiming) return;
+
+    // If the player starts dragging UP for a headshot ("Subir Capa"), cancel chest snap immediately
+    const isDraggingUp = this.capaPullUpTimer > 0 && this.capaPullUpStrength > 0.12;
+    if (isDraggingUp) {
+      this.aimSnapPulseTimer = 0;
+      this.aimSnappedTargetId = chosen.id;
+    } else if (chosen.id !== this.aimSnappedTargetId) {
+      // Trigger a single crisp snap to the chest for this enemy during this fire/ADS press
+      this.aimSnappedTargetId = chosen.id;
+      this.aimSnapPulseTimer = 0.22;
+    }
+
+    // Crisp one-time snap straight to the CHEST — releases immediately once aligned (never tracks/follows!)
+    if (this.aimSnapPulseTimer > 0) {
+      let yawDiff = chosen.targetYaw - this.camYaw;
+      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+      const chestPitch = THREE.MathUtils.clamp(chosen.chestPitch, -0.58, 1.15);
+      const pitchToChest = chestPitch - this.camPitch;
+
+      const snapYawRate = isSniperAim ? 9.0 : 16.0;
+      const snapPitchRate = isSniperAim ? 8.0 : 14.0;
+      this.camYaw += yawDiff * (1 - Math.exp(-snapYawRate * dt));
+      this.camPitch = THREE.MathUtils.clamp(
+        this.camPitch + pitchToChest * (1 - Math.exp(-snapPitchRate * dt)),
+        -0.58,
+        1.15
+      );
+
+      // Once squarely on the chest, stop pulling immediately so it never follows moving enemies
+      if (Math.hypot(yawDiff, pitchToChest) < 0.018) {
+        this.aimSnapPulseTimer = 0;
+      }
+      return;
+    }
+
+    // Gentle vertical-only "Subir Capa" nudge ONLY while the player is actively swiping/dragging UP during fire
+    if (isDraggingUp && chosen.angDist < 0.12) {
+      const headPitch = THREE.MathUtils.clamp(chosen.headPitch, -0.58, 1.15);
+      // Only assist upward toward head height; never lock or drag the player sideways/back down
+      if (this.camPitch > headPitch) {
+        const pitchToHead = headPitch - this.camPitch;
+        this.camPitch = THREE.MathUtils.clamp(
+          this.camPitch + pitchToHead * (1 - Math.exp(-7.5 * dt)),
+          -0.58,
+          1.15
+        );
+      }
+    }
   }
 
   private firePlayerWeapon() {
@@ -8722,7 +9560,10 @@ export class FirestormEngine {
     }
 
     this.fireCooldown = 1 / spec.fireRate;
-    this.recoilAmount = Math.min(1, this.recoilAmount + 0.45);
+    this.recoilAmount = Math.min(1, this.recoilAmount + (spec.id === 'awm' ? 0.92 : 0.56));
+    if (spec.id === 'awm') {
+      this.camShakeAmount = Math.min(0.85, this.camShakeAmount + 0.34);
+    }
     this.shotsFired++;
     this.isHealing = false;
 
@@ -8828,11 +9669,23 @@ export class FirestormEngine {
       return;
     }
 
-    // Raycast pellets from center of camera
+    // First-shot pinpoint accuracy + tight controlled bloom (no crooked walking spray!)
+    const isFirstShot = this.sprayShotCount === 0 && spec.pellets === 1;
+    this.sprayShotCount = Math.min(12, this.sprayShotCount + 1);
+    this.sprayResetTimer = 0.28;
+
+    const bloomFactor = isFirstShot
+      ? this.isAiming
+        ? 0.0
+        : 0.1
+      : Math.min(1.0, 0.24 + this.sprayShotCount * 0.12);
+
     const spreadMult =
-      (this.isAiming ? 0.35 : 1.0) *
-      (this.isProne ? 0.45 : this.isCrouching ? 0.65 : 1.0) *
-      (this.playerSpeed > 5 ? 1.45 : 1.0);
+      bloomFactor *
+      (this.isAiming ? 0.24 : 0.48) *
+      (this.isProne ? 0.55 : this.isCrouching ? 0.72 : 1.0) *
+      (!this.isGrounded ? 1.55 : this.playerSpeed > 8.4 ? 1.18 : 1.0);
+
     const hitTargets = this.hitTargetsScratch;
     hitTargets.length = 0;
     this.bots.forEach((b) => {
@@ -8852,29 +9705,72 @@ export class FirestormEngine {
       this.world.barrels.forEach((br) => {
         if (!br.exploded) hitTargets.push(br.mesh);
       });
+      this.world.vehicles.forEach((veh) => {
+        if (veh.hp > 0 && veh.kind === 'plane') hitTargets.push(veh.group);
+      });
       this.world.shootableMeshes.forEach((m) => hitTargets.push(m));
       if (this.world.oceanMesh) hitTargets.push(this.world.oceanMesh);
     }
 
+    // Exact current crosshair direction from (camYaw, camPitch) — zero 1-frame camera lag!
+    const aimSinY = Math.sin(this.camYaw);
+    const aimCosY = Math.cos(this.camYaw);
+    const aimCosP = Math.cos(this.camPitch);
+    const aimSinP = Math.sin(this.camPitch);
+    const camFwdX = aimSinY * aimCosP;
+    const camFwdY = -aimSinP;
+    const camFwdZ = aimCosY * aimCosP;
+
+    // Start center crosshair raycast from player depth plane so geometry behind/beside camera never blocks shots!
+    const forwardAdvance = Math.max(
+      0.2,
+      (this.playerX - this.camera.position.x) * camFwdX +
+        (this.playerY + 1.25 - this.camera.position.y) * camFwdY +
+        (this.playerZ - this.camera.position.z) * camFwdZ
+    );
+    _crossOrigin.set(
+      this.camera.position.x + camFwdX * forwardAdvance,
+      this.camera.position.y + camFwdY * forwardAdvance,
+      this.camera.position.z + camFwdZ * forwardAdvance
+    );
+    _rayDir.set(camFwdX, camFwdY, camFwdZ);
+    _raycaster.set(_crossOrigin, _rayDir);
+    _raycaster.far = spec.range;
+    const centerHits = _raycaster.intersectObjects(hitTargets, true);
+    if (centerHits.length > 0 && centerHits[0].distance > 0.35) {
+      _aimTarget.copy(centerHits[0].point);
+    } else {
+      _aimTarget.copy(_crossOrigin).addScaledVector(_rayDir, Math.min(spec.range, 95));
+    }
+
     // Muzzle world origin for tracer visual
     _v2.set(
-      this.playerX + Math.sin(this.camYaw) * 0.7 - Math.cos(this.camYaw) * 0.25,
+      this.playerX + aimSinY * 0.7 - aimCosY * 0.25,
       this.playerY + (this.isProne ? 0.42 : this.isCrouching ? 1.05 : 1.42),
-      this.playerZ + Math.cos(this.camYaw) * 0.7 + Math.sin(this.camYaw) * 0.25
+      this.playerZ + aimCosY * 0.7 + aimSinY * 0.25
     );
 
+    const useCrosshairOrigin = _v2.distanceTo(_aimTarget) < 2.2;
     let hitAnyTarget = false;
     let bestHeadshot = false;
     let lastEndPoint = _v3.copy(_v2);
 
     for (let p = 0; p < spec.pellets; p++) {
-      _rayOrigin.copy(this.camera.position);
-      this.camera.getWorldDirection(_rayDir);
+      if (useCrosshairOrigin) {
+        _rayOrigin.copy(_crossOrigin);
+        _rayDir.set(camFwdX, camFwdY, camFwdZ);
+      } else {
+        // Converge muzzle directly onto exact crosshair target so bullets never fire crooked!
+        _rayOrigin.copy(_v2);
+        _rayDir.copy(_aimTarget).sub(_v2).normalize();
+      }
       const sp = spec.spread * spreadMult;
-      _rayDir.x += (Math.random() - 0.5) * sp;
-      _rayDir.y += (Math.random() - 0.5) * sp;
-      _rayDir.z += (Math.random() - 0.5) * sp;
-      _rayDir.normalize();
+      if (sp > 0.0001) {
+        _rayDir.x += (Math.random() - 0.5) * sp;
+        _rayDir.y += (Math.random() - 0.5) * sp;
+        _rayDir.z += (Math.random() - 0.5) * sp;
+        _rayDir.normalize();
+      }
 
       _raycaster.set(_rayOrigin, _rayDir);
       _raycaster.far = spec.range;
@@ -8991,6 +9887,29 @@ export class FirestormEngine {
                 }
               }
               if (!hitBarrel) {
+                // Check parked/flying fighter jet hit
+                let obj: THREE.Object3D | null = hit.object;
+                let hitPlane: VehicleEntity | null = null;
+                while (obj) {
+                  const found = this.world.vehicles.find(
+                    (veh) => veh.hp > 0 && veh.kind === 'plane' && veh.group === obj
+                  );
+                  if (found) {
+                    hitPlane = found;
+                    break;
+                  }
+                  obj = obj.parent;
+                }
+                if (hitPlane) {
+                  hitPlane.hp -= spec.damage * 2.2;
+                  this.physicsVfx?.spawnImpact(hit.point.x, hit.point.y, hit.point.z, 'metal');
+                  if (hitPlane.hp <= 0) {
+                    this.explodePlane(hitPlane, hitPlane === this.activeVehicle);
+                  }
+                  hitBarrel = true;
+                }
+              }
+              if (!hitBarrel) {
                 const wl = this.getWaterLevel();
                 if (hit.object === this.world.oceanMesh || (wl > -500 && hit.point.y <= wl + 0.28)) {
                   this.physicsVfx?.spawnImpact(hit.point.x, wl, hit.point.z, 'water');
@@ -9003,6 +9922,40 @@ export class FirestormEngine {
                     hit.point.z,
                     surf === 'metal' || surf === 'concrete' ? 'metal' : 'dirt'
                   );
+                  // Sandbox AWM incendiary shots ignite regular destructible buildings at the struck floor!
+                  if (this.mapId === 'sandbox' && spec.id === 'awm' && this.world?.destructibleSystem) {
+                    const hitBldg = this.world.destructibleSystem.findBuildingAtPoint(
+                      hit.point.x,
+                      hit.point.y,
+                      hit.point.z,
+                      2.6
+                    );
+                    if (hitBldg && !hitBldg.collapsed) {
+                      const hitFloor = Math.max(
+                        0,
+                        Math.min(
+                          hitBldg.floors - 1,
+                          Math.floor((hit.point.y - hitBldg.baseY) / hitBldg.floorHeight)
+                        )
+                      );
+                      this.world.destructibleSystem.igniteBuilding(
+                        hitBldg,
+                        hitFloor,
+                        this.getDestructionCallbacks()
+                      );
+                      this.world.destructibleSystem.spawnFireBurst(
+                        hit.point.x,
+                        hit.point.y,
+                        hit.point.z,
+                        hitBldg.width * 0.55,
+                        hitBldg.depth * 0.55,
+                        hitBldg.id
+                      );
+                      this.world.destructibleSystem.spawnDustPlume(hit.point.x, hit.point.y, hit.point.z, 8, 1.8, true);
+                      this.camShakeAmount = Math.min(0.95, this.camShakeAmount + 0.28);
+                      hitAnyTarget = true;
+                    }
+                  }
                 }
               }
             }
@@ -9010,8 +9963,52 @@ export class FirestormEngine {
         }
       }
 
+      // Sandbox AWM incendiary check against the 100-story MegaTower bounding volume!
+      if (this.mapId === 'sandbox' && spec.id === 'awm' && this.world?.megaTower && this.world.megaTower.collapseState === 'standing') {
+        const mt = this.world.megaTower;
+        const boxMinX = mt.x - mt.width * 0.5;
+        const boxMaxX = mt.x + mt.width * 0.5;
+        const boxMinY = mt.baseY;
+        const boxMaxY = mt.baseY + mt.floors * mt.floorHeight;
+        const boxMinZ = mt.z - mt.depth * 0.5;
+        const boxMaxZ = mt.z + mt.depth * 0.5;
+        const invX = Math.abs(_rayDir.x) > 1e-5 ? 1 / _rayDir.x : 1e9;
+        const invY = Math.abs(_rayDir.y) > 1e-5 ? 1 / _rayDir.y : 1e9;
+        const invZ = Math.abs(_rayDir.z) > 1e-5 ? 1 / _rayDir.z : 1e9;
+        const t1 = (boxMinX - _rayOrigin.x) * invX;
+        const t2 = (boxMaxX - _rayOrigin.x) * invX;
+        const t3 = (boxMinY - _rayOrigin.y) * invY;
+        const t4 = (boxMaxY - _rayOrigin.y) * invY;
+        const t5 = (boxMinZ - _rayOrigin.z) * invZ;
+        const t6 = (boxMaxZ - _rayOrigin.z) * invZ;
+        const tmin = Math.max(Math.min(t1, t2), Math.min(t3, t4), Math.min(t5, t6));
+        const tmax = Math.min(Math.max(t1, t2), Math.max(t3, t4), Math.max(t5, t6));
+        const maxHitDist = hits.length > 0 ? hits[0].distance + 1.5 : spec.range;
+        if (tmax >= 0 && tmin >= 0 && tmin <= tmax && tmin <= maxHitDist) {
+          const mx = _rayOrigin.x + _rayDir.x * tmin;
+          const my = _rayOrigin.y + _rayDir.y * tmin;
+          const mz = _rayOrigin.z + _rayDir.z * tmin;
+          endPoint = _v3.set(mx, my, mz);
+          const hitFloor = Math.max(0, Math.min(mt.floors - 1, Math.floor((my - mt.baseY) / mt.floorHeight)));
+          mt.ignite(hitFloor, {
+            ...this.getDestructionCallbacks(),
+            onSpawnMinicubes: (cx, cy, cz, count, color, power) =>
+              this.world?.destructibleSystem?.spawnDebrisBurst(cx, cy, cz, count, color, power),
+            onSpawnDust: (cx, cy, cz, count, scale, outward) =>
+              this.world?.destructibleSystem?.spawnDustPlume(cx, cy, cz, count, scale, outward),
+            onSpawnFire: (cx, cy, cz, w, d) =>
+              this.world?.destructibleSystem?.spawnFireBurst(cx, cy, cz, w, d),
+            onSpawnGroundSurge: (cx, cy, cz, r, cnt) =>
+              this.world?.destructibleSystem?.spawnGroundSurge(cx, cy, cz, r, cnt),
+          });
+          this.world.destructibleSystem?.spawnFireBurst(mx, my, mz, 14, 14);
+          this.camShakeAmount = Math.min(0.95, this.camShakeAmount + 0.3);
+          hitAnyTarget = true;
+        }
+      }
+
       lastEndPoint = endPoint;
-      this.spawnTracer(_v2, endPoint, 0xfef08a);
+      this.spawnTracer(_v2, endPoint, this.mapId === 'sandbox' && spec.id === 'awm' ? 0xf97316 : 0xfef08a);
     }
 
     this.onlineBridge?.sendFire({
@@ -10329,9 +11326,9 @@ export class FirestormEngine {
 
   private getDestructionCallbacks() {
     return {
-      onTremor: (intensity: number, duration = 1.6) => {
-        this.tremorIntensity = Math.min(1.65, Math.max(this.tremorIntensity, intensity));
-        this.tremorTimer = Math.max(this.tremorTimer, duration);
+      onTremor: (intensity: number, duration = 1.8) => {
+        this.tremorIntensity = Math.min(2.45, Math.max(this.tremorIntensity, intensity * 1.15));
+        this.tremorTimer = Math.max(this.tremorTimer, duration * 1.15);
       },
       onCollapseAudio: (bx: number, _by: number, bz: number, intensity: number) => {
         const d = Math.hypot(bx - this.playerX, bz - this.playerZ);
@@ -10360,6 +11357,19 @@ export class FirestormEngine {
         this.collapseBanner = text;
         this.collapseBannerTimer = 3.2;
         this.publishHud();
+      },
+      onShockwave: (sx: number, sy: number, sz: number, radius: number) => {
+        this.spawnShockwaveRing(sx, sy + 0.35, sz, radius);
+        this.physicsVfx?.spawnExplosionBurst(sx, sy + 1.0, sz, Math.min(26, radius * 0.65));
+      },
+      onChargeFlash: (fx: number, fy: number, fz: number, radius: number) => {
+        const flash = new THREE.Mesh(
+          new THREE.SphereGeometry(Math.max(0.8, radius * 0.32), 10, 8),
+          new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.95 })
+        );
+        flash.position.set(fx, fy, fz);
+        this.matchGroup.add(flash);
+        this.explosions.push({ mesh: flash, life: 0, maxLife: 0.22 });
       },
     };
   }
@@ -10496,11 +11506,39 @@ export class FirestormEngine {
     let ridingCollapse = false;
     let landedFromCollapse = false;
     if (dest) {
+      const interactors: Array<{ x: number; y: number; z: number; vx: number; vy: number; vz: number; radius: number }> = [
+        {
+          x: this.playerX,
+          y: this.playerY + 1.1,
+          z: this.playerZ,
+          vx: this.playerVelX,
+          vy: this.playerVy,
+          vz: this.playerVelZ,
+          radius: 3.4,
+        },
+      ];
+      if (this.world?.vehicles) {
+        for (const veh of this.world.vehicles) {
+          if (veh.hp > 0 && Math.abs(veh.speed) > 1.5) {
+            interactors.push({
+              x: veh.x,
+              y: veh.y + 1.2,
+              z: veh.z,
+              vx: Math.sin(veh.yaw) * veh.speed,
+              vy: 0,
+              vz: Math.cos(veh.yaw) * veh.speed,
+              radius: veh.kind === 'plane' ? 6.2 : 4.0,
+            });
+          }
+        }
+      }
+
       const dRes = dest.update(
         dt,
         (x, z) => this.getTerrainHeight(x, z, undefined, true),
         this.getDestructionCallbacks(),
-        { x: this.playerX, y: this.playerY, z: this.playerZ }
+        { x: this.playerX, y: this.playerY, z: this.playerZ },
+        interactors
       );
       if (dRes.ridingCollapse || dRes.landedFromCollapse) {
         this.playerX += dRes.rideDeltaX;
@@ -10513,6 +11551,32 @@ export class FirestormEngine {
         }
         if (dRes.landedFromCollapse) landedFromCollapse = true;
       }
+
+      // Smoothly thicken warm-gray concrete dust fog when running near/inside dense collapse plumes & corridors
+      if (this.scene.fog instanceof THREE.FogExp2 && this.phase === 'combat') {
+        const rawDust = dest.sampleDustDensityAt(this.playerX, this.playerY + 1.5, this.playerZ);
+        if (rawDust > 0.1 && Math.hypot(this.playerVelX, this.playerVelZ) > 1.8 && Math.random() < 0.62) {
+          dest.spawnDustPlume(this.playerX, this.playerY + 0.6, this.playerZ, 2, 1.35, false);
+        }
+        if (rawDust > 0.01 && this.baseFogDensity === null) {
+          this.baseFogDensity = this.scene.fog.density;
+          this.baseFogColorHex = this.scene.fog.color.getHex();
+        }
+        const lerpRate = rawDust > this.dustHazeLevel ? 1 - Math.exp(-4.5 * dt) : 1 - Math.exp(-0.75 * dt);
+        this.dustHazeLevel = THREE.MathUtils.lerp(this.dustHazeLevel, rawDust, lerpRate);
+        if (this.baseFogDensity !== null && this.baseFogColorHex !== null) {
+          if (this.dustHazeLevel > 0.008) {
+            this.scene.fog.density = THREE.MathUtils.lerp(this.baseFogDensity, 0.056, this.dustHazeLevel);
+            this.tmpBaseFogColor.setHex(this.baseFogColorHex);
+            this.scene.fog.color.lerpColors(this.tmpBaseFogColor, this.dustFogColor, this.dustHazeLevel * 0.96);
+          } else {
+            this.scene.fog.density = this.baseFogDensity;
+            this.scene.fog.color.setHex(this.baseFogColorHex);
+            this.baseFogDensity = null;
+            this.baseFogColorHex = null;
+          }
+        }
+      }
     }
     const mt = this.world?.megaTower;
     if (mt) {
@@ -10523,6 +11587,10 @@ export class FirestormEngine {
           this.world?.destructibleSystem?.spawnDebrisBurst(mx, my, mz, count, color, power),
         onSpawnDust: (mx, my, mz, count, scale, outward) =>
           this.world?.destructibleSystem?.spawnDustPlume(mx, my, mz, count, scale, outward),
+        onSpawnFire: (mx, my, mz, w, d) =>
+          this.world?.destructibleSystem?.spawnFireBurst(mx, my, mz, w, d),
+        onSpawnGroundSurge: (mx, my, mz, r, cnt) =>
+          this.world?.destructibleSystem?.spawnGroundSurge(mx, my, mz, r, cnt),
       });
       if (
         res.ridingCollapse ||
@@ -10608,6 +11676,506 @@ export class FirestormEngine {
     }
   }
 
+  private spawnShockwaveRing(x: number, y: number, z: number, maxRadius: number) {
+    const geo = new THREE.RingGeometry(0.8, 2.0, 32);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xfde68a,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(geo, mat);
+    ring.position.set(x, y, z);
+    this.matchGroup.add(ring);
+    this.shockwaveRings.push({
+      mesh: ring,
+      life: 0,
+      maxLife: 0.85,
+      maxScale: Math.max(4, maxRadius * 0.55),
+    });
+  }
+
+  private explodePlane(v: VehicleEntity, ejectPlayer: boolean) {
+    if (v.hp <= 0 && !v.group.visible) return;
+    v.hp = 0;
+    v.speed = 0;
+    v.group.visible = false;
+    for (let i = 0; i < 4; i++) v.seats[i] = null;
+    v.driverId = null;
+
+    if (ejectPlayer && this.activeVehicle === v) {
+      const groundAt = this.getTerrainHeight(v.x, v.z);
+      this.playerX = v.x + Math.cos(v.yaw) * 4.5;
+      this.playerZ = v.z - Math.sin(v.yaw) * 4.5;
+      this.playerY = Math.max(groundAt + 12, v.y + 8);
+      this.playerVy = 11.5;
+      this.isGrounded = false;
+      this.activeVehicle = null;
+      this.activeVehicleSeatIndex = null;
+      this.phase = 'parachute';
+      if (this.playerRig) {
+        this.playerRig.root.visible = true;
+        this.playerRig.root.rotation.x = 0;
+      }
+      gameAudio.playParachuteDeploy();
+    }
+
+    this.triggerRealisticImplosion(v.x, v.y + 1.4, v.z, 46, 850);
+    this.collapseBanner = 'JATO DESTRUÍDO! IMPACTO CATASTRÓFICO!';
+    this.collapseBannerTimer = 2.8;
+    this.publishHud();
+  }
+
+  private triggerRealisticImplosion(x: number, y: number, z: number, radius = 42, damage = 600) {
+    const distToPlayer = Math.hypot(x - this.playerX, z - this.playerZ);
+    const pan = this.getSpatialAudioPan(x, z);
+    this.camShakeAmount = Math.min(2.2, this.camShakeAmount + 1.55);
+    this.tremorIntensity = Math.min(1.8, Math.max(this.tremorIntensity, 1.35));
+    this.tremorTimer = Math.max(this.tremorTimer, 1.8);
+    gameAudio.playExplosion(distToPlayer, pan);
+    gameAudio.playBuildingCollapseRumble(1.0, distToPlayer, pan);
+
+    // Multi-layered fireball + blinding core + expanding ground shockwave ring
+    const core = new THREE.Mesh(
+      new THREE.SphereGeometry(2.2, 16, 12),
+      new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.96 })
+    );
+    core.position.set(x, y, z);
+    this.matchGroup.add(core);
+    this.explosions.push({ mesh: core, life: 0, maxLife: 0.55 });
+
+    const fireball = new THREE.Mesh(
+      new THREE.SphereGeometry(3.4, 16, 12),
+      new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.88 })
+    );
+    fireball.position.set(x, y + 1.2, z);
+    this.matchGroup.add(fireball);
+    this.explosions.push({ mesh: fireball, life: 0, maxLife: 0.92 });
+
+    this.spawnShockwaveRing(x, Math.max(0.35, y * 0.15 + 0.35), z, radius);
+    this.physicsVfx?.spawnExplosionBurst(x, y, z, radius);
+
+    // Heavy billowing smoke plume
+    for (let i = 0; i < 14; i++) {
+      const puff = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(2.0 + Math.random() * 2.4, 0),
+        new THREE.MeshBasicMaterial({
+          color: i % 3 === 0 ? 0xf97316 : i % 2 === 0 ? 0x334155 : 0x57534e,
+          transparent: true,
+          opacity: 0.82,
+        })
+      );
+      puff.position.set(
+        x + (Math.random() - 0.5) * 10,
+        y + Math.random() * 6,
+        z + (Math.random() - 0.5) * 10
+      );
+      this.matchGroup.add(puff);
+      this.smokeParticles.push({
+        mesh: puff,
+        vx: (Math.random() - 0.5) * 9,
+        vy: 6 + Math.random() * 11,
+        vz: (Math.random() - 0.5) * 9,
+        life: 0,
+        maxLife: 1.9 + Math.random() * 1.4,
+      });
+    }
+
+    const destCb = this.getDestructionCallbacks();
+    if (this.world?.destructibleSystem) {
+      const groundAt = this.getTerrainHeight(x, z);
+      this.world.destructibleSystem.spawnDustPlume(x, y + 1.5, z, 36, 3.25, true);
+      this.world.destructibleSystem.spawnGroundSurge(x, groundAt, z, Math.max(36, radius * 1.25), 68);
+      this.world.destructibleSystem.applyExplosion(x, y, z, radius, damage, true, destCb);
+      const hitB = this.world.destructibleSystem.findBuildingAtPoint(x, y, z, 8);
+      if (hitB && !hitB.collapsed) {
+        const hitFloor = Math.max(
+          0,
+          Math.min(hitB.floors - 1, Math.floor((y - hitB.baseY) / hitB.floorHeight))
+        );
+        if (hitB.floors >= 5 || hitFloor >= 2) {
+          this.world.destructibleSystem.igniteBuilding(hitB, hitFloor, destCb);
+        } else {
+          this.world.destructibleSystem.triggerControlledImplosion(hitB, destCb);
+        }
+      }
+    }
+    if (this.world?.megaTower) {
+      this.world.megaTower.applyExplosion(x, y, z, radius, damage, true, {
+        ...destCb,
+        onSpawnMinicubes: (mx, my, mz, count, color, power) =>
+          this.world?.destructibleSystem?.spawnDebrisBurst(mx, my, mz, count, color, power),
+        onSpawnDust: (mx, my, mz, count, scale, outward) =>
+          this.world?.destructibleSystem?.spawnDustPlume(mx, my, mz, count, scale, outward),
+        onSpawnFire: (mx, my, mz, w, d) =>
+          this.world?.destructibleSystem?.spawnFireBurst(mx, my, mz, w, d),
+        onSpawnGroundSurge: (mx, my, mz, r, cnt) =>
+          this.world?.destructibleSystem?.spawnGroundSurge(mx, my, mz, r, cnt),
+      });
+    }
+    if (this.buildSystem) {
+      this.buildSystem.applyExplosion(x, y, z, radius, damage, true, this.getBuildCallbacks());
+    }
+
+    // Chain-detonate nearby explosive barrels & vehicles
+    if (this.world) {
+      for (const br of this.world.barrels) {
+        if (!br.exploded && Math.hypot(br.x - x, br.z - z) < radius * 0.65) {
+          this.explodeBarrel(br);
+        }
+      }
+      for (const veh of this.world.vehicles) {
+        if (veh.hp <= 0 || veh === this.activeVehicle) continue;
+        if (Math.hypot(veh.x - x, veh.z - z) < radius * 0.45 && Math.abs(veh.y - y) < 12) {
+          veh.hp = 0;
+          veh.group.visible = false;
+          this.physicsVfx?.spawnExplosionBurst(veh.x, veh.y + 1.0, veh.z, 16);
+        }
+      }
+    }
+  }
+
+  private updateSandboxAiJets(dt: number) {
+    if (!this.sandboxAiJets.length) return;
+    for (let i = this.sandboxAiJets.length - 1; i >= 0; i--) {
+      const aj = this.sandboxAiJets[i];
+      aj.life -= dt;
+      aj.x += aj.vx * dt;
+      aj.y += aj.vy * dt;
+      aj.z += aj.vz * dt;
+      aj.group.position.set(aj.x, aj.y, aj.z);
+      aj.propellers.forEach((p) => {
+        p.rotation.z += dt * 45;
+      });
+      aj.exhaustFlames.forEach((f, idx) => {
+        f.visible = true;
+        f.scale.set(1, 1.55 + Math.sin(performance.now() * 0.04 + idx) * 0.35, 1);
+      });
+
+      aj.smokeTimer -= dt;
+      if (aj.smokeTimer <= 0) {
+        aj.smokeTimer = 0.05;
+        const puff = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(0.95, 0),
+          new THREE.MeshBasicMaterial({ color: 0xf1f5f9, transparent: true, opacity: 0.55 })
+        );
+        puff.position.set(aj.x, aj.y, aj.z);
+        this.matchGroup.add(puff);
+        this.smokeParticles.push({
+          mesh: puff,
+          vx: (Math.random() - 0.5) * 2,
+          vy: 1.5,
+          vz: (Math.random() - 0.5) * 2,
+          life: 0,
+          maxLife: 1.2,
+        });
+      }
+
+      const dist = Math.hypot(aj.x - aj.targetX, aj.y - aj.targetY, aj.z - aj.targetZ);
+      const hitGround = aj.y <= this.getTerrainHeight(aj.x, aj.z) + 1.2;
+      if (dist < 8.5 || hitGround || aj.life <= 0) {
+        this.matchGroup.remove(aj.group);
+        this.sandboxAiJets.splice(i, 1);
+        this.triggerRealisticImplosion(aj.x, aj.y, aj.z, 50, 950);
+      }
+    }
+  }
+
+  public spawnSandboxPlane() {
+    if (this.mapId !== 'sandbox' || !this.world) return;
+    const dist = 16;
+    const sx = this.playerX + Math.sin(this.camYaw) * dist;
+    const sz = this.playerZ + Math.cos(this.camYaw) * dist;
+    const sy = this.getTerrainHeight(sx, sz);
+    const palette: Array<[number, number]> = [
+      [0x475569, 0xf59e0b],
+      [0x991b1b, 0xfacc15],
+      [0x1e3a8a, 0x38bdf8],
+      [0x065f46, 0x4ade80],
+    ];
+    const [body, accent] = palette[this.world.vehicles.length % palette.length];
+    const jet = createJetPlaneModel(body, accent);
+    const yaw = this.camYaw + Math.PI * 0.5;
+    jet.group.position.set(sx, sy, sz);
+    jet.group.rotation.y = yaw;
+    this.world.group.add(jet.group);
+    this.world.vehicles.push({
+      id: `sandbox_plane_${Date.now()}_${Math.random()}`,
+      kind: 'plane',
+      x: sx,
+      y: sy,
+      z: sz,
+      yaw,
+      speed: 0,
+      hp: 600,
+      maxHp: 600,
+      driverId: null,
+      seats: [null, null, null, null],
+      group: jet.group,
+      wheels: jet.wheels,
+      propellers: jet.propellers,
+      exhaustFlames: jet.exhaustFlames,
+    });
+    this.physicsVfx?.spawnDustPuff(sx, sy + 0.5, sz, 0xcbd5e1, 2.2);
+    gameAudio.playPickup();
+    this.collapseBanner = 'JATO DE COMBATE ENTREGUE! [F] PARA PILOTAR!';
+    this.collapseBannerTimer = 2.4;
+    this.publishHud();
+  }
+
+  public launchSandboxAirstrike() {
+    if (this.mapId !== 'sandbox' || !this.world) return;
+    const dirX = Math.sin(this.camYaw);
+    const dirZ = Math.cos(this.camYaw);
+
+    let tx = this.playerX + dirX * 65;
+    let tz = this.playerZ + dirZ * 65;
+    let ty = this.getTerrainHeight(tx, tz) + 12;
+
+    const targetBldg = this.world.destructibleSystem?.findStandingBuildingNear(
+      this.playerX,
+      this.playerZ,
+      dirX,
+      dirZ,
+      240
+    );
+    if (targetBldg) {
+      tx = targetBldg.x;
+      tz = targetBldg.z;
+      ty = targetBldg.baseY + Math.min(24, targetBldg.floors * targetBldg.floorHeight * 0.35);
+    } else if (this.world.megaTower && this.world.megaTower.collapseState === 'standing') {
+      const mt = this.world.megaTower;
+      const dx = mt.x - this.playerX;
+      const dz = mt.z - this.playerZ;
+      const d = Math.hypot(dx, dz) || 1;
+      if ((dx * dirX + dz * dirZ) / d > 0.65 && d < 280) {
+        tx = mt.x;
+        tz = mt.z;
+        ty = mt.baseY + 26;
+      }
+    }
+
+    const approachAngle = this.camYaw + Math.PI * 0.35;
+    const sx = tx - Math.sin(approachAngle) * 145;
+    const sz = tz - Math.cos(approachAngle) * 145;
+    const sy = ty + 78;
+
+    const dx = tx - sx;
+    const dy = ty - sy;
+    const dz = tz - sz;
+    const dist = Math.hypot(dx, dy, dz) || 1;
+    const speed = 105;
+
+    const jet = createJetPlaneModel(0x991b1b, 0xfacc15);
+    jet.group.position.set(sx, sy, sz);
+    jet.group.lookAt(tx, ty, tz);
+    this.matchGroup.add(jet.group);
+    this.sandboxAiJets.push({
+      group: jet.group,
+      propellers: jet.propellers,
+      exhaustFlames: jet.exhaustFlames,
+      x: sx,
+      y: sy,
+      z: sz,
+      vx: (dx / dist) * speed,
+      vy: (dy / dist) * speed,
+      vz: (dz / dist) * speed,
+      targetX: tx,
+      targetY: ty,
+      targetZ: tz,
+      smokeTimer: 0,
+      life: 4.5,
+    });
+    gameAudio.playJetpackThrust();
+    this.collapseBanner = targetBldg
+      ? `ATAQUE AÉREO A CAMINHO: ${targetBldg.name.toUpperCase()}!`
+      : 'ATAQUE AÉREO DE JATO A CAMINHO!';
+    this.collapseBannerTimer = 2.6;
+    this.publishHud();
+  }
+
+  public triggerSandboxImplosion() {
+    if (this.mapId !== 'sandbox' || !this.world) return;
+    const dirX = Math.sin(this.camYaw);
+    const dirZ = Math.cos(this.camYaw);
+
+    const targetBldg = this.world.destructibleSystem?.findStandingBuildingNear(
+      this.playerX,
+      this.playerZ,
+      dirX,
+      dirZ,
+      240
+    );
+    if (targetBldg && this.world.destructibleSystem) {
+      this.world.destructibleSystem.triggerControlledImplosion(targetBldg, this.getDestructionCallbacks());
+      this.publishHud();
+      return;
+    }
+    const tx = this.playerX + dirX * 45;
+    const tz = this.playerZ + dirZ * 45;
+    const ty = this.getTerrainHeight(tx, tz) + 2;
+    this.triggerRealisticImplosion(tx, ty, tz, 48, 800);
+    this.publishHud();
+  }
+
+  public spawnSandboxBuilding(
+    preset: 'tower12' | 'skyscraper24' | 'apartment' | 'warehouse' | 'bunker' | 'watchtower'
+  ) {
+    if (this.mapId !== 'sandbox' || !this.world?.destructibleSystem) return;
+    const cfgMap = {
+      tower12: { name: 'Torre 12F', w: 16, d: 14, floors: 12, fh: 4.0, style: 'tower' as const, color: 0xe2e8f0, accent: 0x0ea5e9 },
+      skyscraper24: { name: 'Arranha-Céu 24F', w: 20, d: 18, floors: 24, fh: 4.1, style: 'tower' as const, color: 0xf8fafc, accent: 0xef4444 },
+      apartment: { name: 'Residencial', w: 16, d: 14, floors: 7, fh: 3.9, style: 'apartment' as const, color: 0xfed7aa, accent: 0xea580c },
+      warehouse: { name: 'Galpão', w: 20, d: 15, floors: 3, fh: 4.6, style: 'warehouse' as const, color: 0xc2410c, accent: 0xfacc15 },
+      bunker: { name: 'Bunker', w: 15, d: 12, floors: 3, fh: 3.9, style: 'bunker' as const, color: 0x64748b, accent: 0xeab308 },
+      watchtower: { name: 'Torre Vigia', w: 10, d: 10, floors: 9, fh: 4.0, style: 'watchtower' as const, color: 0x475569, accent: 0xef4444 },
+    };
+    const cfg = cfgMap[preset];
+    const dist = Math.max(cfg.w, cfg.d) + 14;
+    const bx = this.playerX + Math.sin(this.camYaw) * dist;
+    const bz = this.playerZ + Math.cos(this.camYaw) * dist;
+    const by = sandboxGroundHeightAt(bx, bz);
+
+    this.world.destructibleSystem.addBuilding({
+      id: `sb_dyn_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+      name: cfg.name,
+      x: bx,
+      z: bz,
+      baseY: by,
+      width: cfg.w,
+      depth: cfg.d,
+      floors: cfg.floors,
+      floorHeight: cfg.fh,
+      style: cfg.style,
+      wallColor: cfg.color,
+      accentColor: cfg.accent,
+      snowy: false,
+    });
+    this.physicsVfx?.spawnDustPuff(bx, by + 1.0, bz, 0xe2e8f0, 3.2);
+    gameAudio.playLand('concrete');
+    this.collapseBanner = `${cfg.name.toUpperCase()} CONSTRUÍDO!`;
+    this.collapseBannerTimer = 2.4;
+    this.publishHud();
+  }
+
+  public spawnSandboxProp(prop: 'barrels' | 'supercar' | 'r34' | 'supra' | 'rx7' | 'hyper' | 'motorcycle' | 'ramp') {
+    if (this.mapId !== 'sandbox' || !this.world) return;
+    const sx = this.playerX + Math.sin(this.camYaw) * (prop === 'ramp' ? 14 : 9);
+    const sz = this.playerZ + Math.cos(this.camYaw) * (prop === 'ramp' ? 14 : 9);
+    const sy = this.getTerrainHeight(sx, sz);
+
+    if (prop === 'barrels') {
+      const offsets: Array<[number, number]> = [
+        [0, 0],
+        [-1.3, 0.9],
+        [1.3, 0.9],
+        [-0.8, -1.1],
+        [0.8, -1.1],
+      ];
+      offsets.forEach(([ox, oz], idx) => {
+        const bx = sx + ox;
+        const bz = sz + oz;
+        const by = this.getTerrainHeight(bx, bz);
+        const mesh = createBarrelModel();
+        mesh.position.set(bx, by, bz);
+        this.world!.group.add(mesh);
+        this.world!.barrels.push({
+          id: `sb_barrel_${Date.now()}_${idx}`,
+          x: bx,
+          y: by,
+          z: bz,
+          hp: 35,
+          exploded: false,
+          mesh,
+        });
+      });
+      this.collapseBanner = '5 BARRIS EXPLOSIVOS ADICIONADOS!';
+    } else if (prop === 'supercar' || prop === 'r34' || prop === 'supra' || prop === 'rx7' || prop === 'hyper') {
+      const targetCarId: CarModelId =
+        prop === 'r34'
+          ? 'skyline_r34'
+          : prop === 'supra'
+          ? 'supra_mk4'
+          : prop === 'rx7'
+          ? 'rx7_fd'
+          : prop === 'hyper'
+          ? 'apex_hyper'
+          : this.equippedCar.carId;
+      const spec = CAR_MODELS[targetCarId];
+      const targetSkinId =
+        this.equippedCar.carId === targetCarId ? this.equippedCar.skinId : spec.defaultSkinId;
+      const car = createCustomCarModel(targetCarId, targetSkinId);
+      car.group.userData.carId = car.carId;
+      car.group.userData.skinId = car.skinId;
+      car.group.userData.carName = spec.shortName;
+      car.group.userData.customSpawned = prop !== 'supercar';
+      car.group.position.set(sx, sy, sz);
+      car.group.rotation.y = this.camYaw + Math.PI * 0.5;
+      this.world.group.add(car.group);
+      this.world.vehicles.push({
+        id: `sb_car_${targetCarId}_${Date.now()}`,
+        kind: 'supercar',
+        x: sx,
+        y: sy,
+        z: sz,
+        yaw: this.camYaw + Math.PI * 0.5,
+        speed: 0,
+        hp: 300,
+        maxHp: 300,
+        driverId: null,
+        seats: [null, null, null, null],
+        group: car.group,
+        wheels: car.wheels,
+      });
+      this.collapseBanner = `${spec.name.toUpperCase()} PRONTO!`;
+    } else if (prop === 'motorcycle') {
+      const moto = createMotorcycleModel(0xef4444);
+      moto.group.position.set(sx, sy, sz);
+      moto.group.rotation.y = this.camYaw + Math.PI * 0.5;
+      this.world.group.add(moto.group);
+      this.world.vehicles.push({
+        id: `sb_moto_${Date.now()}`,
+        kind: 'motorcycle',
+        x: sx,
+        y: sy,
+        z: sz,
+        yaw: this.camYaw + Math.PI * 0.5,
+        speed: 0,
+        hp: 180,
+        maxHp: 180,
+        driverId: null,
+        seats: [null, null, null, null],
+        group: moto.group,
+        wheels: moto.wheels,
+        wheeliePivot: moto.wheeliePivot,
+        exhaustFlames: moto.exhaustFlames,
+      });
+      this.collapseBanner = 'MOTO ESPORTIVA PRONTA!';
+    } else if (prop === 'ramp') {
+      if (!this.world.ramps) this.world.ramps = [];
+      const w = 6.5;
+      const len = 12;
+      const h = 3.8;
+      this.world.ramps.push({ x: sx, z: sz, baseY: sy, yaw: this.camYaw, width: w, length: len, height: h });
+      const rampMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(w, 0.45, Math.hypot(len, h)),
+        new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.55, metalness: 0.35 })
+      );
+      rampMesh.position.set(sx, sy + h * 0.5, sz);
+      rampMesh.rotation.order = 'YXZ';
+      rampMesh.rotation.y = this.camYaw;
+      rampMesh.rotation.x = -Math.atan2(h, len);
+      this.world.group.add(rampMesh);
+      this.collapseBanner = 'MEGA RAMPA CONSTRUÍDA!';
+    }
+    this.physicsVfx?.spawnDustPuff(sx, sy + 0.5, sz, 0xfde68a, 1.8);
+    gameAudio.playPickup();
+    this.collapseBannerTimer = 2.2;
+    this.publishHud();
+  }
+
   private triggerExplosion(
     x: number,
     y: number,
@@ -10652,6 +12220,10 @@ export class FirestormEngine {
     // Apply structural destruction & cascading collapse physics to nearby buildings AND the 100-story Mega Tower!
     const destCb = this.getDestructionCallbacks();
     if (this.world?.destructibleSystem) {
+      this.world.destructibleSystem.spawnDustPlume(x, y + 0.6, z, isC4 ? 10 : 6, isC4 ? 1.55 : 1.15, true);
+      if (isC4) {
+        this.world.destructibleSystem.spawnGroundSurge(x, this.getTerrainHeight(x, z), z, Math.max(12, radius * 1.1), 16);
+      }
       this.world.destructibleSystem.applyExplosion(
         x,
         y,
@@ -11095,6 +12667,22 @@ export class FirestormEngine {
       }
     }
 
+    for (let i = this.shockwaveRings.length - 1; i >= 0; i--) {
+      const sr = this.shockwaveRings[i];
+      sr.life += dt;
+      const p = sr.life / sr.maxLife;
+      if (p >= 1) {
+        this.matchGroup.remove(sr.mesh);
+        sr.mesh.geometry.dispose();
+        (sr.mesh.material as THREE.Material).dispose();
+        this.shockwaveRings.splice(i, 1);
+      } else {
+        const ease = 1 - Math.pow(1 - p, 2.2);
+        sr.mesh.scale.setScalar(1 + ease * sr.maxScale);
+        (sr.mesh.material as THREE.MeshBasicMaterial).opacity = 0.85 * (1 - p);
+      }
+    }
+
     for (let i = this.skillVfxMeshes.length - 1; i >= 0; i--) {
       const fx = this.skillVfxMeshes[i];
       fx.life += dt;
@@ -11477,7 +13065,7 @@ export class FirestormEngine {
             : kind === 'motorcycle'
             ? 'Sair da Moto [F]'
             : kind === 'supercar'
-            ? 'Sair do Supercarro [F]'
+            ? `Sair do ${(this.activeVehicle.group.userData?.carName as string) || 'Supercarro'} [F]`
             : 'Sair do Jipe [F]',
         category: 'vehicle',
       };
@@ -11531,8 +13119,8 @@ export class FirestormEngine {
             : 'Entrar Garupa [E]'
           : vKind === 'supercar'
           ? nearbyVeh.seats[0] === null
-            ? 'Dirigir Supercarro [F]'
-            : 'Entrar Supercarro [E]'
+            ? `Dirigir ${(nearbyVeh.group.userData?.carName as string) || 'Supercarro'} [F]`
+            : `Entrar ${(nearbyVeh.group.userData?.carName as string) || 'Supercarro'} [E]`
           : nearbyVeh.seats[0] === null
           ? 'Dirigir Jipe [F]'
           : 'Entrar Passageiro [E]';
@@ -11834,6 +13422,7 @@ export class FirestormEngine {
         (this.playerSpeed > 4 ? 8 : 0) +
         this.recoilAmount * 14 -
         (this.isProne ? 6 : this.isCrouching ? 4 : 0),
+      crosshairOnTarget: this.aimOnTarget,
       damageFlash: this.damageFlash,
       outsideGasFlash: outsideZone && this.phase === 'combat' ? 1 : 0,
       hitMarker: {

@@ -69,6 +69,7 @@ export interface RampBox {
   width: number;
   length: number;
   height: number;
+  slippery?: boolean;
 }
 
 export interface WalkableDeck {
@@ -81,7 +82,7 @@ export interface WalkableDeck {
 
 export interface VehicleEntity {
   id: string;
-  kind?: 'jeep' | 'supercar' | 'surfboard' | 'motorcycle';
+  kind?: 'jeep' | 'supercar' | 'surfboard' | 'motorcycle' | 'plane';
   vy?: number;
   x: number;
   y: number;
@@ -103,6 +104,7 @@ export interface VehicleEntity {
   wheels: THREE.Group[];
   wheeliePivot?: THREE.Group;
   exhaustFlames?: THREE.Mesh[];
+  propellers?: THREE.Object3D[];
 }
 
 export interface VendingMachineEntity {
@@ -179,12 +181,16 @@ export function sampleRampAndDeckHeight(
 ): {
   height: number | null;
   onRamp: boolean;
+  slippery: boolean;
+  rampYaw: number;
   rampFrac: number;
   rampHeight: number;
   rampLength: number;
 } {
   let bestHeight: number | null = null;
   let onRamp = false;
+  let slippery = false;
+  let rampYaw = 0;
   let rampFrac = 0;
   let rampHeight = 0;
   let rampLength = 0;
@@ -192,9 +198,11 @@ export function sampleRampAndDeckHeight(
   if (decks) {
     for (let i = 0; i < decks.length; i++) {
       const d = decks[i];
-      if (x >= d.minX && x <= d.maxX && z >= d.minZ && z <= d.maxZ && d.topY <= currentY + 1.45) {
+      if (x >= d.minX && x <= d.maxX && z >= d.minZ && z <= d.maxZ && d.topY <= currentY + 0.72) {
         if (bestHeight === null || d.topY > bestHeight) {
           bestHeight = d.topY;
+          onRamp = false;
+          slippery = false;
         }
       }
     }
@@ -209,12 +217,16 @@ export function sampleRampAndDeckHeight(
       const sinY = Math.sin(r.yaw);
       const lx = dx * cosY - dz * sinY;
       const lz = dx * sinY + dz * cosY;
-      if (Math.abs(lx) <= r.width * 0.5 + 0.5 && Math.abs(lz) <= r.length * 0.5 + 0.5) {
+      const sidePad = r.slippery ? 0.08 : 0.45;
+      const lenPad = r.slippery ? 0.15 : 0.45;
+      if (Math.abs(lx) <= r.width * 0.5 + sidePad && Math.abs(lz) <= r.length * 0.5 + lenPad) {
         const frac = THREE.MathUtils.clamp((lz + r.length * 0.5) / r.length, 0, 1);
         const ry = r.baseY + frac * r.height + 0.18;
-        if (ry <= currentY + 1.95 && (bestHeight === null || ry > bestHeight)) {
+        if (ry <= currentY + 0.72 && (bestHeight === null || ry > bestHeight)) {
           bestHeight = ry;
           onRamp = true;
+          slippery = Boolean(r.slippery);
+          rampYaw = r.yaw;
           rampFrac = frac;
           rampHeight = r.height;
           rampLength = r.length;
@@ -223,7 +235,7 @@ export function sampleRampAndDeckHeight(
     }
   }
 
-  return { height: bestHeight, onRamp, rampFrac, rampHeight, rampLength };
+  return { height: bestHeight, onRamp, slippery, rampYaw, rampFrac, rampHeight, rampLength };
 }
 
 export function buildIslandWorld(maxAnisotropy: number, seed = 12345): WorldData {

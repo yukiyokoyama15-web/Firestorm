@@ -68,7 +68,7 @@ export interface DestructibleBuilding {
   rubbleHeight: number;
   crushWaveFloor: number;
   crushWaveTimer: number;
-  collapseMode: 'standing' | 'toppling' | 'pancaking' | 'fallen';
+  collapseMode: 'standing' | 'toppling' | 'pancaking' | 'imploding' | 'fallen';
   toppleState: 'standing' | 'toppling' | 'fallen' | 'pancaking';
   topplePivot: THREE.Group | null;
   toppleAxis: THREE.Vector3;
@@ -80,6 +80,15 @@ export interface DestructibleBuilding {
   toppleSpallTimer: number;
   toppleImpactY: number;
   topplePartList: DestructiblePart[];
+  implosionPreTimer?: number;
+  implosionPrePops?: number;
+  fireActive?: boolean;
+  fireFloor?: number;
+  fireTimer?: number;
+  fireEmitTimer?: number;
+  fireSfxTimer?: number;
+  downCrushFloor?: number;
+  upCrushFloor?: number;
   parts: DestructiblePart[];
   pillarsByFloor: Map<number, DestructiblePart[]>;
 }
@@ -98,7 +107,7 @@ interface DebrisChunk {
 }
 
 interface DustPlume {
-  mesh: THREE.Mesh;
+  sprite: THREE.Sprite;
   vx: number;
   vy: number;
   vz: number;
@@ -106,6 +115,33 @@ interface DustPlume {
   maxLife: number;
   startScale: number;
   endScale: number;
+  baseOpacity: number;
+  rotSpeed: number;
+  radius: number;
+  isGroundSurge?: boolean;
+  isFire?: boolean;
+  sourceBuildingId?: string;
+}
+
+export interface DustInteractor {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  radius: number;
+}
+
+interface DustGrit {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
 }
 
 export interface DestructionCallbacks {
@@ -114,11 +150,62 @@ export interface DestructionCallbacks {
   onPartBreakAudio?: (x: number, y: number, z: number) => void;
   onCrushArea?: (x: number, y: number, z: number, radius: number, dmg: number) => void;
   onBanner?: (text: string) => void;
+  onShockwave?: (x: number, y: number, z: number, radius: number) => void;
+  onChargeFlash?: (x: number, y: number, z: number, radius: number) => void;
 }
 
-const MAX_DEBRIS = 220;
-const MAX_DUST = 90;
+const MAX_DEBRIS = 420;
+const MAX_DUST = 900;
+const MAX_GRIT = 1200;
 const GRAVITY = 15.8;
+
+function makeSoftDustTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  // Thick overlapping soft radial puffs create a dense billowing concrete dust cloud with zero hard edges
+  const lobes = [
+    { x: 128, y: 128, r: 108, a: 0.68 },
+    { x: 92, y: 112, r: 84, a: 0.54 },
+    { x: 164, y: 116, r: 86, a: 0.54 },
+    { x: 114, y: 158, r: 80, a: 0.48 },
+    { x: 154, y: 152, r: 78, a: 0.46 },
+    { x: 128, y: 86, r: 74, a: 0.46 },
+    { x: 76, y: 144, r: 62, a: 0.36 },
+    { x: 180, y: 144, r: 64, a: 0.36 },
+  ];
+  for (const lb of lobes) {
+    const grad = ctx.createRadialGradient(lb.x, lb.y, 4, lb.x, lb.y, lb.r);
+    grad.addColorStop(0, `rgba(255, 252, 248, ${lb.a})`);
+    grad.addColorStop(0.5, `rgba(222, 217, 210, ${lb.a * 0.72})`);
+    grad.addColorStop(1, 'rgba(196, 190, 182, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(lb.x, lb.y, lb.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Subtle internal grain specks for dusty concrete texture
+  for (let i = 0; i < 160; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const rad = Math.random() * 88;
+    const px = 128 + Math.cos(ang) * rad;
+    const py = 128 + Math.sin(ang) * rad;
+    const pr = 1.5 + Math.random() * 3.5;
+    ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.08)' : 'rgba(90,82,76,0.08)';
+    ctx.beginPath();
+    ctx.arc(px, py, pr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
 
 function makeConcreteTexture(
   baseHex: string,
@@ -266,9 +353,14 @@ export class DestructibleBuildingSystem {
 
   private debris: DebrisChunk[] = [];
   private dustClouds: DustPlume[] = [];
+  private dustGrit: DustGrit[] = [];
+  private gritGeo: THREE.BufferGeometry;
+  private gritPositions: Float32Array;
+  private gritPoints: THREE.Points;
+  private gritMat: THREE.PointsMaterial;
 
   private debrisGeo = new THREE.BoxGeometry(1, 1, 1);
-  private dustGeo = new THREE.DodecahedronGeometry(1, 0);
+  private softDustTex: THREE.CanvasTexture;
   private textures: THREE.Texture[] = [];
   private materials: THREE.Material[] = [];
   private pillarMat: THREE.MeshStandardMaterial;
@@ -278,7 +370,7 @@ export class DestructibleBuildingSystem {
   private windowWallTex: THREE.CanvasTexture;
   private brickWallTex: THREE.CanvasTexture;
   private rubbleMat: THREE.MeshStandardMaterial;
-  private dustMatTemplate: THREE.MeshBasicMaterial;
+  private dustPalette = [0xe7e5e4, 0xd6d3d1, 0xbcb8b1, 0xa8a29e, 0x8d8882, 0x6b655f];
   private maxAnisotropy: number;
 
   constructor(maxAnisotropy: number) {
@@ -315,19 +407,32 @@ export class DestructibleBuildingSystem {
       roughness: 0.95,
       metalness: 0.04,
     });
-    this.dustMatTemplate = new THREE.MeshBasicMaterial({
+    this.softDustTex = makeSoftDustTexture();
+    this.textures.push(this.softDustTex);
+
+    this.gritPositions = new Float32Array(MAX_GRIT * 3);
+    this.gritGeo = new THREE.BufferGeometry();
+    this.gritGeo.setAttribute('position', new THREE.BufferAttribute(this.gritPositions, 3));
+    this.gritGeo.setDrawRange(0, 0);
+    this.gritMat = new THREE.PointsMaterial({
       color: 0xd6d3d1,
+      size: 0.42,
       transparent: true,
-      opacity: 0.56,
+      opacity: 0.72,
       depthWrite: false,
+      sizeAttenuation: true,
     });
+    this.gritPoints = new THREE.Points(this.gritGeo, this.gritMat);
+    this.gritPoints.frustumCulled = false;
+    this.group.add(this.gritPoints);
+
     this.materials.push(
       this.pillarMat,
       this.slabMat,
       this.steelMat,
       this.snowCapMat,
       this.rubbleMat,
-      this.dustMatTemplate
+      this.gritMat
     );
   }
 
@@ -724,13 +829,16 @@ export class DestructibleBuildingSystem {
 
     if (part.role === 'slab' || part.role === 'roof') {
       if (straightImplosion) {
-        // Heavy vertical slam! Minimal sideways drift so slabs crush straight downward like real demolitions
-        part.vx = (Math.random() - 0.5) * 0.9;
-        part.vy = -1.2;
-        part.vz = (Math.random() - 0.5) * 0.9;
-        part.vrx = (Math.random() - 0.5) * 0.14;
-        part.vry = (Math.random() - 0.5) * 0.06;
-        part.vrz = (Math.random() - 0.5) * 0.14;
+        // Real structural implosion: slabs drop purely straight down inside footprint with tiny inward pull!
+        const distOut = Math.hypot(dx, dz) || 1;
+        const ix = -dx / distOut;
+        const iz = -dz / distOut;
+        part.vx = ix * (0.25 + Math.random() * 0.45);
+        part.vy = -2.4 - Math.random() * 0.9;
+        part.vz = iz * (0.25 + Math.random() * 0.45);
+        part.vrx = (Math.random() - 0.5) * 0.08;
+        part.vry = 0;
+        part.vrz = (Math.random() - 0.5) * 0.08;
       } else {
         part.vx = nx * power * 0.42 + lateralSpread * 0.4;
         part.vy = 0.5 + Math.random() * 0.9;
@@ -739,16 +847,25 @@ export class DestructibleBuildingSystem {
         part.vry = (Math.random() - 0.5) * 0.18;
         part.vrz = (Math.random() - 0.5) * 0.45;
       }
+    } else if (straightImplosion) {
+      // Real implosion: columns & walls buckle INWARD toward the center and drop with gravity — NO exploding outward!
+      const distOut = Math.hypot(dx, dz) || 1;
+      const ix = -dx / distOut;
+      const iz = -dz / distOut;
+      const inwardPull = 1.6 + Math.random() * 2.2;
+      part.vx = ix * inwardPull + (Math.random() - 0.5) * 0.4;
+      part.vy = -1.6 - Math.random() * 1.4;
+      part.vz = iz * inwardPull + (Math.random() - 0.5) * 0.4;
+      part.vrx = (Math.random() - 0.5) * 1.5;
+      part.vry = (Math.random() - 0.5) * 0.6;
+      part.vrz = (Math.random() - 0.5) * 1.5;
     } else {
-      // Walls and pillars blow violently OUTWARD under crushing vertical slab compression!
-      const outMult = straightImplosion ? 1.45 + Math.random() * 1.15 : 0.85 + Math.random() * 0.85;
+      const outMult = 0.85 + Math.random() * 0.85;
       const distOut = Math.hypot(dx, dz) || 1;
       const ox = dx / distOut;
       const oz = dz / distOut;
       part.vx = ox * power * outMult + lateralSpread;
-      part.vy = straightImplosion
-        ? 0.4 + Math.random() * 2.8
-        : 1.6 + Math.random() * 3.4 + power * 0.28;
+      part.vy = 1.6 + Math.random() * 3.4 + power * 0.28;
       part.vz = oz * power * outMult + lateralSpread;
       part.vrx = (Math.random() - 0.5) * 3.8;
       part.vry = (Math.random() - 0.5) * 2.8;
@@ -834,41 +951,311 @@ export class DestructibleBuildingSystem {
     }
   }
 
-  public spawnDustPlume(x: number, y: number, z: number, count: number, scaleMult = 1, outwardBurst = false) {
+  public getSoftDustTexture(): THREE.CanvasTexture {
+    return this.softDustTex;
+  }
+
+  public spawnDustGrit(x: number, y: number, z: number, count: number, spread = 8) {
     for (let i = 0; i < count; i++) {
+      if (this.dustGrit.length >= MAX_GRIT) {
+        this.dustGrit.shift();
+      }
+      this.dustGrit.push({
+        x: x + (Math.random() - 0.5) * spread,
+        y: y + Math.random() * 5,
+        z: z + (Math.random() - 0.5) * spread,
+        vx: (Math.random() - 0.5) * 4.2,
+        vy: -0.6 - Math.random() * 2.2,
+        vz: (Math.random() - 0.5) * 4.2,
+        life: 0,
+        maxLife: 4.5 + Math.random() * 5.0,
+      });
+    }
+  }
+
+  public spawnDustPlume(x: number, y: number, z: number, count: number, scaleMult = 1, outwardBurst = false) {
+    const actualCount = Math.min(Math.round(count * (outwardBurst ? 2.6 : 1.55)), 92);
+    for (let i = 0; i < actualCount; i++) {
       if (this.dustClouds.length >= MAX_DUST) {
         const old = this.dustClouds.shift();
         if (old) {
-          this.group.remove(old.mesh);
-          (old.mesh.material as THREE.Material).dispose();
+          this.group.remove(old.sprite);
+          (old.sprite.material as THREE.Material).dispose();
         }
       }
-      const mat = this.dustMatTemplate.clone();
-      mat.opacity = 0.48 + Math.random() * 0.18;
-      const mesh = new THREE.Mesh(this.dustGeo, mat);
-      const spread = 3.2 * scaleMult;
-      mesh.position.set(
+      const colorHex = this.dustPalette[Math.floor(Math.random() * this.dustPalette.length)];
+      const mat = new THREE.SpriteMaterial({
+        map: this.softDustTex,
+        color: colorHex,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        rotation: Math.random() * Math.PI * 2,
+      });
+      const sprite = new THREE.Sprite(mat);
+      const spread = 5.4 * scaleMult;
+      sprite.position.set(
         x + (Math.random() - 0.5) * spread,
-        y + Math.random() * 1.4,
+        y + Math.random() * (outwardBurst ? 3.6 : 2.6),
         z + (Math.random() - 0.5) * spread
       );
-      const startScale = (0.95 + Math.random() * 0.85) * scaleMult;
-      mesh.scale.setScalar(startScale);
-      this.group.add(mesh);
+      const startScale = (2.3 + Math.random() * 2.2) * scaleMult;
+      sprite.scale.setScalar(startScale);
+      this.group.add(sprite);
 
       const ang = Math.random() * Math.PI * 2;
-      const hSpeed = outwardBurst ? (5.5 + Math.random() * 6.5) * scaleMult : (Math.random() - 0.5) * 4.5 * scaleMult;
+      const hSpeed = outwardBurst
+        ? (8.0 + Math.random() * 11.5) * scaleMult
+        : (Math.random() - 0.5) * 6.2 * scaleMult;
+      const endScale = startScale * (4.4 + Math.random() * 2.6);
       this.dustClouds.push({
-        mesh,
+        sprite,
         vx: outwardBurst ? Math.cos(ang) * hSpeed : hSpeed,
-        vy: outwardBurst ? 0.6 + Math.random() * 2.0 : 1.5 + Math.random() * 3.1 * scaleMult,
-        vz: outwardBurst ? Math.sin(ang) * hSpeed : (Math.random() - 0.5) * 4.5 * scaleMult,
+        vy: outwardBurst ? 0.6 + Math.random() * 3.8 : 1.8 + Math.random() * 4.2 * scaleMult,
+        vz: outwardBurst ? Math.sin(ang) * hSpeed : (Math.random() - 0.5) * 6.2 * scaleMult,
         life: 0,
-        maxLife: 2.5 + Math.random() * 1.8,
+        maxLife: 8.5 + Math.random() * 6.5 + (outwardBurst ? 4.2 : 0),
         startScale,
-        endScale: startScale * (3.1 + Math.random() * 1.4),
+        endScale,
+        baseOpacity: 0.64 + Math.random() * 0.28,
+        rotSpeed: (Math.random() - 0.5) * 0.36,
+        radius: endScale * 0.48,
       });
     }
+    if (outwardBurst) {
+      this.spawnDustGrit(x, y + 2.0, z, Math.min(60, Math.round(18 * scaleMult)), 12 * scaleMult);
+    }
+  }
+
+  /**
+   * Spawns a roaring upper-floor fire puff (orange/yellow flame + towering dense dark smoke column).
+   */
+  public spawnFireBurst(x: number, y: number, z: number, width: number, depth: number, sourceBuildingId?: string) {
+    // 1. Hot flickering orange/amber flame puffs
+    const flameColors = [0xfef08a, 0xfbbf24, 0xf97316, 0xef4444];
+    for (let i = 0; i < 6; i++) {
+      if (this.dustClouds.length >= MAX_DUST) {
+        const old = this.dustClouds.shift();
+        if (old) {
+          this.group.remove(old.sprite);
+          (old.sprite.material as THREE.Material).dispose();
+        }
+      }
+      const mat = new THREE.SpriteMaterial({
+        map: this.softDustTex,
+        color: flameColors[Math.floor(Math.random() * flameColors.length)],
+        transparent: true,
+        opacity: 0.94,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        rotation: Math.random() * Math.PI * 2,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.position.set(
+        x + (Math.random() - 0.5) * width * 0.9,
+        y + Math.random() * 3.0,
+        z + (Math.random() - 0.5) * depth * 0.9
+      );
+      const startScale = 3.2 + Math.random() * 3.0;
+      sprite.scale.setScalar(startScale);
+      this.group.add(sprite);
+      this.dustClouds.push({
+        sprite,
+        vx: (Math.random() - 0.5) * 2.8,
+        vy: 3.8 + Math.random() * 4.8,
+        vz: (Math.random() - 0.5) * 2.8,
+        life: 0,
+        maxLife: 1.0 + Math.random() * 0.85,
+        startScale,
+        endScale: startScale * 2.35,
+        baseOpacity: 0.92,
+        rotSpeed: (Math.random() - 0.5) * 1.1,
+        radius: startScale * 0.65,
+        isFire: true,
+        sourceBuildingId,
+      });
+    }
+
+    // 2. Massive dark rising smoke & ash plume above the fire
+    const smokeColors = [0x1c1917, 0x292524, 0x44403c, 0x57534e, 0x6b655f];
+    for (let i = 0; i < 7; i++) {
+      if (this.dustClouds.length >= MAX_DUST) {
+        const old = this.dustClouds.shift();
+        if (old) {
+          this.group.remove(old.sprite);
+          (old.sprite.material as THREE.Material).dispose();
+        }
+      }
+      const mat = new THREE.SpriteMaterial({
+        map: this.softDustTex,
+        color: smokeColors[Math.floor(Math.random() * smokeColors.length)],
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        rotation: Math.random() * Math.PI * 2,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.position.set(
+        x + (Math.random() - 0.5) * width * 0.85,
+        y + 2.4 + Math.random() * 3.2,
+        z + (Math.random() - 0.5) * depth * 0.85
+      );
+      const startScale = 4.2 + Math.random() * 3.4;
+      sprite.scale.setScalar(startScale);
+      this.group.add(sprite);
+      const endScale = startScale * (4.4 + Math.random() * 1.8);
+      this.dustClouds.push({
+        sprite,
+        vx: (Math.random() - 0.5) * 5.8 + 2.4,
+        vy: 5.8 + Math.random() * 5.2,
+        vz: (Math.random() - 0.5) * 5.8,
+        life: 0,
+        maxLife: 10.0 + Math.random() * 6.5,
+        startScale,
+        endScale,
+        baseOpacity: 0.88,
+        rotSpeed: (Math.random() - 0.5) * 0.34,
+        radius: endScale * 0.44,
+        sourceBuildingId,
+      });
+    }
+  }
+
+  /**
+   * Massive 3-tier 360° rolling concrete dust wall that slides and funnels down street corridors!
+   */
+  public spawnGroundSurge(
+    x: number,
+    groundY: number,
+    z: number,
+    radius: number,
+    count = 54,
+    sourceBuildingId?: string
+  ) {
+    const scaleMult = Math.max(2.4, Math.min(5.6, radius / 10));
+    // Three stacked rings: crushing low front + thick mid wall + towering upper curtain!
+    const layers = [
+      { yOff: 1.6, hScale: 1.25, spdMult: 1.28, opacity: 0.94, count: Math.max(26, Math.round(count * 0.68)) },
+      { yOff: 7.0, hScale: 1.55, spdMult: 0.98, opacity: 0.86, count: Math.max(22, Math.round(count * 0.55)) },
+      { yOff: 14.0, hScale: 1.85, spdMult: 0.72, opacity: 0.74, count: Math.max(16, Math.round(count * 0.4)) },
+    ];
+    for (const layer of layers) {
+      for (let i = 0; i < layer.count; i++) {
+        if (this.dustClouds.length >= MAX_DUST) {
+          const old = this.dustClouds.shift();
+          if (old) {
+            this.group.remove(old.sprite);
+            (old.sprite.material as THREE.Material).dispose();
+          }
+        }
+        const ang = (i / layer.count) * Math.PI * 2 + (Math.random() - 0.5) * 0.2;
+        const colorHex = this.dustPalette[i % this.dustPalette.length];
+        const mat = new THREE.SpriteMaterial({
+          map: this.softDustTex,
+          color: colorHex,
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+          rotation: Math.random() * Math.PI * 2,
+        });
+        const sprite = new THREE.Sprite(mat);
+        const startR = 2.0 + Math.random() * (radius * 0.28);
+        const startScale = (4.6 + Math.random() * 2.8) * scaleMult * 0.82 * layer.hScale;
+        sprite.position.set(
+          x + Math.cos(ang) * startR,
+          groundY + layer.yOff + Math.random() * 2.8,
+          z + Math.sin(ang) * startR
+        );
+        sprite.scale.setScalar(startScale);
+        this.group.add(sprite);
+
+        const surgeSpeed = (18.5 + Math.random() * 12.5) * layer.spdMult * (0.9 + scaleMult * 0.25);
+        const endScale = startScale * (4.8 + Math.random() * 2.6);
+        this.dustClouds.push({
+          sprite,
+          vx: Math.cos(ang) * surgeSpeed,
+          vy: 0.4 + Math.random() * 2.0,
+          vz: Math.sin(ang) * surgeSpeed,
+          life: 0,
+          maxLife: 15.0 + Math.random() * 10.0,
+          startScale,
+          endScale,
+          baseOpacity: Math.min(0.96, layer.opacity + (Math.random() - 0.5) * 0.08),
+          rotSpeed: (Math.random() - 0.5) * 0.26,
+          radius: endScale * 0.52,
+          isGroundSurge: true,
+          sourceBuildingId,
+        });
+      }
+    }
+    this.spawnDustGrit(x, groundY + 4.5, z, 140, radius * 1.65);
+  }
+
+  /**
+   * Ignites a standing building at the struck floor.
+   * Skyscrapers (floors >= 5) stay burning for a long time without collapsing on the first hit!
+   */
+  public igniteBuilding(
+    bldg: DestructibleBuilding,
+    floor: number,
+    callbacks?: DestructionCallbacks,
+    delaySeconds?: number
+  ): boolean {
+    if (bldg.collapsed) return false;
+    const isSkyscraper = bldg.floors >= 5;
+    const initialDelay = delaySeconds ?? (isSkyscraper ? 18.0 + Math.random() * 10.0 : 5.5 + Math.random() * 3.0);
+    const clampedFloor = Math.max(0, Math.min(bldg.floors - 1, floor));
+    if (!bldg.fireActive) {
+      bldg.fireActive = true;
+      bldg.fireFloor = clampedFloor;
+      bldg.fireTimer = initialDelay;
+      bldg.fireEmitTimer = 0.02;
+      bldg.fireSfxTimer = 0.2;
+      callbacks?.onBanner?.(
+        isSkyscraper
+          ? `ARRANHA-CÉU EM CHAMAS (${clampedFloor + 1}º ANDAR): ${bldg.name.toUpperCase()}!`
+          : `INCÊNDIO NO ${clampedFloor + 1}º ANDAR: ${bldg.name.toUpperCase()}!`
+      );
+      callbacks?.onTremor?.(0.38, 0.85);
+      const fy = bldg.baseY + clampedFloor * bldg.floorHeight + bldg.floorHeight * 0.5;
+      this.spawnFireBurst(bldg.x, fy, bldg.z, bldg.width, bldg.depth, bldg.id);
+      this.spawnDustPlume(bldg.x, fy, bldg.z, 18, 2.2, true);
+    } else {
+      // Subsequent explosions intensify the blaze and gradually bring collapse closer
+      const fy = bldg.baseY + clampedFloor * bldg.floorHeight + bldg.floorHeight * 0.5;
+      this.spawnFireBurst(bldg.x, fy, bldg.z, bldg.width * 1.15, bldg.depth * 1.15, bldg.id);
+      this.spawnDustPlume(bldg.x, fy, bldg.z, 14, 2.1, true);
+      bldg.fireTimer = Math.max(1.2, (bldg.fireTimer ?? initialDelay) - (isSkyscraper ? 3.8 : 2.2));
+      if (clampedFloor < (bldg.fireFloor ?? clampedFloor)) {
+        bldg.fireFloor = clampedFloor;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Returns 0..1 dust density around a world point (used to thicken atmospheric haze inside huge clouds).
+   */
+  public sampleDustDensityAt(x: number, y: number, z: number): number {
+    let density = 0;
+    for (let i = 0; i < this.dustClouds.length; i++) {
+      const c = this.dustClouds[i];
+      if (c.isFire) continue;
+      const t = THREE.MathUtils.clamp(c.life / c.maxLife, 0, 1);
+      const envelope = t < 0.1 ? t / 0.1 : Math.pow(1 - t, 1.15);
+      if (envelope <= 0.06) continue;
+      const curR = THREE.MathUtils.lerp(c.startScale, c.endScale, 1 - Math.pow(1 - t, 2)) * 0.52;
+      const dx = x - c.sprite.position.x;
+      const dy = y - c.sprite.position.y;
+      const dz = z - c.sprite.position.z;
+      const d = Math.hypot(dx, dy * 1.08, dz);
+      if (d < curR) {
+        const contrib = (1 - d / curR) * envelope * (c.isGroundSurge ? 0.78 : 0.48);
+        density += contrib;
+        if (density >= 1.35) return 1;
+      }
+    }
+    return THREE.MathUtils.clamp(density, 0, 1);
   }
 
   private checkBuildingIntegrity(
@@ -913,6 +1300,13 @@ export class DestructibleBuildingSystem {
     }
 
     if (triggerFloor === -1) return;
+
+    // Skyscrapers (5+ floors) don't always collapse immediately on the first structural breach:
+    // if not yet burning and not totally severed, let them stay standing on fire first!
+    if (bldg.floors >= 5 && !bldg.fireActive && brokenRatioAtFloor < 0.78) {
+      this.igniteBuilding(bldg, triggerFloor, callbacks);
+      return;
+    }
 
     bldg.collapsed = true;
     bldg.compromisedFloor = triggerFloor;
@@ -983,16 +1377,22 @@ export class DestructibleBuildingSystem {
       return;
     }
 
-    // STRAIGHT-DOWN PROGRESSIVE CRUSH / IMPLOSION — heavy slabs fall straight down and blast walls/debris outward!
+    // STRAIGHT-DOWN PROGRESSIVE CRUSH / IMPLOSION — heavy upper floors crush downward AND upward through the ENTIRE building!
     bldg.toppleState = 'pancaking';
     bldg.collapseMode = 'pancaking';
+    bldg.fireActive = false;
     bldg.crushWaveFloor = triggerFloor;
+    bldg.downCrushFloor = triggerFloor;
+    bldg.upCrushFloor = triggerFloor + 1;
     bldg.crushWaveTimer = 0.02;
-    bldg.rubbleHeight = bldg.baseY + Math.max(0, triggerFloor) * bldg.floorHeight * 0.15;
+    bldg.rubbleHeight = bldg.baseY + 0.5;
 
     const collapseIntensity = Math.min(2.2, 0.8 + massFactor * 0.58);
-    this.spawnDustPlume(bldg.x, shearY + 1.0, bldg.z, 16 + floorsAffected, 1.65, true);
-    this.spawnDebrisBurst(bldg.x, shearY + 1.2, bldg.z, 18 + floorsAffected, 0x94a3b8, 10.5);
+    this.spawnDustPlume(bldg.x, shearY + 1.0, bldg.z, 34 + floorsAffected * 2, 2.75, true);
+    this.spawnGroundSurge(bldg.x, bldg.baseY, bldg.z, Math.max(bldg.width, bldg.depth) * 2.1, 64, bldg.id);
+    this.spawnDebrisBurst(bldg.x, shearY + 1.2, bldg.z, 26 + floorsAffected, 0x94a3b8, 11.8);
+    callbacks.onShockwave?.(bldg.x, bldg.baseY + 0.4, bldg.z, Math.max(bldg.width, bldg.depth) * 1.45);
+    callbacks.onChargeFlash?.(bldg.x, shearY + 0.8, bldg.z, Math.max(bldg.width, bldg.depth) * 0.55);
     callbacks.onCollapseAudio?.(bldg.x, shearY + 1.0, bldg.z, collapseIntensity);
     callbacks.onTremor?.(collapseIntensity, 2.4 + floorsAffected * 0.28);
     callbacks.onCrushArea?.(
@@ -1003,6 +1403,88 @@ export class DestructibleBuildingSystem {
       90 + floorsAffected * 18
     );
     callbacks.onBanner?.(`IMPLOSÃO! ${bldg.name.toUpperCase()} DESMORONANDO!`);
+  }
+
+  /**
+   * Controlled multi-stage demolition implosion:
+   * Phase 1: Rapid sequential demolition charges pop floor-by-floor with suction dust puffs & core flashes.
+   * Phase 2: Expanding radial shockwave blows walls outward as heavy slabs pancake straight down.
+   */
+  public triggerControlledImplosion(bldg: DestructibleBuilding, callbacks: DestructionCallbacks): boolean {
+    if (bldg.collapsed) return false;
+    bldg.collapsed = true;
+    bldg.fireActive = false;
+    bldg.compromisedFloor = 0;
+    bldg.collapseMode = 'imploding';
+    bldg.toppleState = 'pancaking';
+    bldg.implosionPreTimer = 0.05;
+    bldg.implosionPrePops = 0;
+    bldg.crushWaveFloor = 0;
+    bldg.downCrushFloor = 0;
+    bldg.upCrushFloor = 1;
+    bldg.crushWaveTimer = 0.05;
+    bldg.rubbleHeight = bldg.baseY + 0.3;
+    callbacks.onBanner?.(`IMPLOSÃO CONTROLADA: ${bldg.name.toUpperCase()}!`);
+    callbacks.onTremor?.(0.55, 1.0);
+    return true;
+  }
+
+  public findStandingBuildingNear(
+    x: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    maxDist = 180
+  ): DestructibleBuilding | null {
+    let best: DestructibleBuilding | null = null;
+    let bestScore = Infinity;
+    const mag = Math.hypot(dirX, dirZ) || 1;
+    const nx = dirX / mag;
+    const nz = dirZ / mag;
+
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i];
+      if (b.collapsed) continue;
+      const dx = b.x - x;
+      const dz = b.z - z;
+      const d = Math.hypot(dx, dz);
+      if (d > maxDist) continue;
+      const dot = (dx * nx + dz * nz) / (d || 1);
+      // Strongly prefer buildings directly in front of the player's crosshair
+      if (dot > 0.55) {
+        const score = d * (1.35 - dot);
+        if (score < bestScore) {
+          bestScore = score;
+          best = b;
+        }
+      } else if (!best && d < 65) {
+        bestScore = d + 120;
+        best = b;
+      }
+    }
+    return best;
+  }
+
+  public findBuildingAtPoint(
+    x: number,
+    y: number,
+    z: number,
+    margin = 3.2
+  ): DestructibleBuilding | null {
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i];
+      if (b.collapsed) continue;
+      const topY = b.baseY + b.floors * b.floorHeight;
+      if (
+        Math.abs(x - b.x) <= b.width * 0.5 + margin &&
+        Math.abs(z - b.z) <= b.depth * 0.5 + margin &&
+        y >= b.baseY - 1.0 &&
+        y <= topY + margin
+      ) {
+        return b;
+      }
+    }
+    return null;
   }
 
   public applyExplosion(
@@ -1073,7 +1555,13 @@ export class DestructibleBuildingSystem {
     for (const bldg of touchedBuildings) {
       const wasCollapsed = bldg.collapsed;
       this.checkBuildingIntegrity(bldg, x, y, z, callbacks);
-      if (!wasCollapsed && bldg.collapsed) collapsedBuildings++;
+      if (!wasCollapsed && bldg.collapsed) {
+        collapsedBuildings++;
+      } else if (!bldg.collapsed && (brokenParts > 0 || isC4 || maxDmg >= 70)) {
+        // Any heavy explosion hitting a building (especially high up!) ignites it; skyscrapers burn longer before collapsing!
+        const hitFloor = Math.max(0, Math.min(bldg.floors - 1, Math.floor((y - bldg.baseY) / bldg.floorHeight)));
+        this.igniteBuilding(bldg, hitFloor, callbacks);
+      }
     }
 
     if (brokenParts > 0 && collapsedBuildings === 0) {
@@ -1147,7 +1635,8 @@ export class DestructibleBuildingSystem {
     dt: number,
     getGroundY: (x: number, z: number) => number,
     callbacks?: DestructionCallbacks,
-    playerPos?: { x: number; y: number; z: number }
+    playerPos?: { x: number; y: number; z: number },
+    interactors?: DustInteractor[]
   ): {
     rideDeltaX: number;
     rideDeltaY: number;
@@ -1165,50 +1654,174 @@ export class DestructibleBuildingSystem {
       bldgMap.set(this.buildings[i].id, this.buildings[i]);
     }
 
-    // 0A. Progressive floor-by-floor heavy implosion wave (pancaking straight down, blowing everything outward!)
+    // 000. Active building fires (upper-floor fires roar, char pillars, then trigger FULL downward implosion!)
     for (let i = 0; i < this.buildings.length; i++) {
       const b = this.buildings[i];
-      if (b.collapseMode !== 'pancaking' || b.crushWaveFloor < 0 || b.crushWaveFloor >= b.floors) continue;
+      if (!b.fireActive || b.collapsed) continue;
+      const fireFloor = b.fireFloor ?? Math.max(0, b.floors - 2);
+      const fy = b.baseY + fireFloor * b.floorHeight + b.floorHeight * 0.5;
+
+      b.fireEmitTimer = (b.fireEmitTimer ?? 0) - dt;
+      if (b.fireEmitTimer <= 0) {
+        b.fireEmitTimer = 0.14;
+        this.spawnFireBurst(b.x, fy, b.z, b.width, b.depth, b.id);
+        this.spawnDustPlume(b.x, fy + 1.2, b.z, 3, 1.85, false);
+        this.spawnDustGrit(b.x, fy + 2.5, b.z, 8, b.width * 1.3);
+      }
+
+      b.fireSfxTimer = (b.fireSfxTimer ?? 0) - dt;
+      if (b.fireSfxTimer <= 0) {
+        b.fireSfxTimer = 0.72;
+        callbacks?.onPartBreakAudio?.(b.x, fy, b.z);
+        callbacks?.onTremor?.(0.24, 0.35);
+      }
+
+      // Char pillars on the burning floor so players visibly see heat weakening
+      const fPillars = b.pillarsByFloor.get(fireFloor) ?? [];
+      for (const p of fPillars) {
+        if (p.state === 'intact') {
+          const mat = p.mesh.material as THREE.MeshStandardMaterial;
+          mat.color.lerp(new THREE.Color(0x7c2d12), Math.min(1, dt * 0.45));
+        }
+      }
+
+      b.fireTimer = (b.fireTimer ?? 18.0) - dt;
+      if (b.fireTimer <= 0) {
+        // Trigger FULL bidirectional implosion right where the fire raged (collapses UP and ALL THE WAY DOWN to ground!)
+        b.fireActive = false;
+        b.collapsed = true;
+        b.compromisedFloor = fireFloor;
+        b.collapseMode = 'pancaking';
+        b.toppleState = 'pancaking';
+        b.downCrushFloor = fireFloor;
+        b.upCrushFloor = fireFloor + 1;
+        b.crushWaveFloor = fireFloor;
+        b.crushWaveTimer = 0.03;
+        b.rubbleHeight = b.baseY + 0.5;
+        callbacks?.onChargeFlash?.(b.x, fy, b.z, Math.max(b.width, b.depth) * 0.95);
+        callbacks?.onShockwave?.(b.x, fy, b.z, Math.max(b.width, b.depth) * 1.6);
+        callbacks?.onCollapseAudio?.(b.x, fy, b.z, 1.9);
+        callbacks?.onTremor?.(1.45, 2.6);
+        callbacks?.onBanner?.(`IMPLOSÃO NO ${fireFloor + 1}º ANDAR: ${b.name.toUpperCase()} DESABANDO!`);
+        this.spawnDustPlume(b.x, fy, b.z, 36, 2.95, true);
+        this.spawnFireBurst(b.x, fy, b.z, b.width * 1.25, b.depth * 1.25, b.id);
+        this.spawnGroundSurge(b.x, b.baseY, b.z, Math.max(b.width, b.depth) * 2.0, 56, b.id);
+      }
+    }
+
+    // 00. Controlled Demolition Pre-Detonation Sequence (rapid popping charges floor by floor before full drop!)
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i];
+      if (b.collapseMode !== 'imploding') continue;
+      b.implosionPreTimer = (b.implosionPreTimer ?? 0) - dt;
+      if (b.implosionPreTimer <= 0) {
+        const popIdx = b.implosionPrePops ?? 0;
+        const maxPops = Math.min(6, Math.max(3, Math.ceil(b.floors * 0.45)));
+        b.implosionPrePops = popIdx + 1;
+        b.implosionPreTimer = 0.16;
+
+        const targetFloor = Math.min(b.floors - 1, popIdx);
+        const py = b.baseY + targetFloor * b.floorHeight + b.floorHeight * 0.5;
+        const floorPillars = b.pillarsByFloor.get(targetFloor) ?? [];
+        const px = b.x + (popIdx % 2 === 0 ? -1 : 1) * (b.width * 0.36);
+        const pz = b.z + (popIdx % 3 === 0 ? -1 : 1) * (b.depth * 0.36);
+
+        // Detonate pillar charge with bright flash + dust ring!
+        callbacks?.onChargeFlash?.(px, py, pz, Math.max(3.8, b.width * 0.32));
+        callbacks?.onPartBreakAudio?.(px, py, pz);
+        callbacks?.onTremor?.(0.45 + popIdx * 0.08, 0.32);
+        this.spawnDustPlume(px, py, pz, 5, 1.5, true);
+        this.spawnDebrisBurst(px, py, pz, 7, 0x78716c, 8.8);
+
+        for (const p of floorPillars) {
+          if (p.state === 'intact') {
+            this.launchPartFalling(p, b.x, py, b.z, 7.2, 0, true);
+          }
+        }
+
+        if (b.implosionPrePops >= maxPops) {
+          // Kick off massive accelerated straight-down implosion wave + ground shockwave!
+          b.collapseMode = 'pancaking';
+          b.crushWaveFloor = 0;
+          b.downCrushFloor = 0;
+          b.upCrushFloor = 1;
+          b.crushWaveTimer = 0.03;
+          callbacks?.onShockwave?.(b.x, b.baseY + 0.5, b.z, Math.max(b.width, b.depth) * 1.9);
+          callbacks?.onChargeFlash?.(b.x, b.baseY + 2.5, b.z, Math.max(b.width, b.depth) * 0.8);
+          callbacks?.onCollapseAudio?.(b.x, b.baseY + 1.0, b.z, 1.95);
+          callbacks?.onTremor?.(1.65, 2.8);
+          this.spawnDustPlume(b.x, b.baseY + 1.2, b.z, 24, 2.6, true);
+          this.spawnGroundSurge(b.x, b.baseY, b.z, Math.max(b.width, b.depth) * 1.95, 42, b.id);
+        }
+      }
+    }
+
+    // 0A. Bidirectional progressive pancake implosion wave (crushes UPWARD and ALL THE WAY DOWN to ground!)
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i];
+      if (b.collapseMode !== 'pancaking') continue;
+      const downF = b.downCrushFloor ?? b.crushWaveFloor;
+      const upF = b.upCrushFloor ?? b.crushWaveFloor + 1;
+      if (downF < 0 && upF >= b.floors) continue;
 
       b.crushWaveTimer -= dt;
       if (b.crushWaveTimer <= 0) {
-        const f = b.crushWaveFloor;
-        // Heavy weight accelerates progressive pancake crush speed slightly as upper mass builds momentum!
-        const floorsDone = Math.max(0, f - b.compromisedFloor);
-        b.crushWaveTimer = Math.max(0.085, 0.24 - floorsDone * 0.015);
-        b.crushWaveFloor++;
+        const floorsDone = Math.max(0, (b.compromisedFloor - downF) + (upF - b.compromisedFloor));
+        b.crushWaveTimer = Math.max(0.055, 0.18 - floorsDone * 0.012);
 
-        const fy = b.baseY + f * b.floorHeight + b.floorHeight * 0.45;
-        let launchedAny = false;
-        for (const p of b.parts) {
-          if (p.state === 'intact' && p.floor === f) {
-            launchedAny = true;
-            // Walls/pillars explode forcefully outward, slabs slam straight down!
-            const power = p.role === 'slab' || p.role === 'roof' ? 1.5 : 8.5 + Math.min(8, floorsDone * 0.7);
-            this.launchPartFalling(p, b.x, fy, b.z, power, 0, true);
+        const targetFloors: number[] = [];
+        if (downF >= 0 && downF < b.floors) {
+          targetFloors.push(downF);
+          b.downCrushFloor = downF - 1;
+        }
+        if (upF >= 0 && upF < b.floors && upF !== downF) {
+          targetFloors.push(upF);
+          b.upCrushFloor = upF + 1;
+        }
+        b.crushWaveFloor = b.upCrushFloor ?? b.floors;
+
+        for (const f of targetFloors) {
+          const fy = b.baseY + f * b.floorHeight + b.floorHeight * 0.45;
+          let launchedAny = false;
+          for (const p of b.parts) {
+            if (p.state === 'intact' && p.floor === f) {
+              launchedAny = true;
+              // Real structural implosion: low tight velocity so walls buckle IN and slabs slam straight down
+              const power = p.role === 'slab' || p.role === 'roof' ? 1.0 : 1.8;
+              this.launchPartFalling(p, b.x, fy, b.z, power, 0, true);
+            }
+          }
+          if (launchedAny) {
+            this.spawnDustPlume(b.x, fy, b.z, 16, 2.55, false);
+            if (f % 2 === 0) {
+              this.spawnGroundSurge(b.x, b.baseY, b.z, Math.max(b.width, b.depth) * 1.75, 28, b.id);
+            }
+            this.spawnDebrisBurst(b.x, fy, b.z, 7, 0x94a3b8, 4.2);
+            if (f % 3 === 0) {
+              callbacks?.onChargeFlash?.(b.x, fy, b.z, b.width * 0.42);
+            }
+            callbacks?.onPartBreakAudio?.(b.x, fy, b.z);
+            callbacks?.onTremor?.(Math.min(2.35, 0.72 + floorsDone * 0.12), 0.7);
           }
         }
-        if (launchedAny) {
-          this.spawnDustPlume(b.x, fy, b.z, 5, 1.45, true);
-          this.spawnDebrisBurst(b.x, fy, b.z, 6, 0x94a3b8, 9.8);
-          callbacks?.onPartBreakAudio?.(b.x, fy, b.z);
-          callbacks?.onTremor?.(Math.min(1.5, 0.35 + floorsDone * 0.08), 0.45);
-        }
 
-        if (b.crushWaveFloor >= b.floors) {
+        const nextDown = b.downCrushFloor ?? -1;
+        const nextUp = b.upCrushFloor ?? b.floors;
+        if (nextDown < 0 && nextUp >= b.floors) {
           b.collapseMode = 'fallen';
           b.toppleState = 'fallen';
-          // Guarantee solid, non-passable, climbable rubble mound at the base of the imploded building!
-          const rubbleTop = b.baseY + Math.min(5.2, 1.3 + b.floors * 0.24);
+          const rubbleTop = b.baseY + Math.min(5.4, 1.4 + b.floors * 0.24);
           this.addSolidRubbleVolume(b.x, b.baseY, rubbleTop, b.z, b.width * 0.56, b.depth * 0.56, true);
           if (this.riderBuildingId === b.id && playerPos) {
             rideDeltaY = rubbleTop + 0.1 - playerPos.y;
             this.riderBuildingId = null;
             landedFromCollapse = true;
           }
-          this.spawnDustPlume(b.x, b.baseY + 1.5, b.z, 14, 2.2, true);
-          callbacks?.onTremor?.(Math.min(2.1, 1.1 + b.floors * 0.05), 2.8);
-          callbacks?.onCollapseAudio?.(b.x, b.baseY + 1.0, b.z, 1.9);
+          this.spawnDustPlume(b.x, b.baseY + 2.0, b.z, 44, 3.85, true);
+          this.spawnGroundSurge(b.x, b.baseY, b.z, Math.max(b.width, b.depth) * 3.1, 72, b.id);
+          callbacks?.onShockwave?.(b.x, b.baseY + 0.6, b.z, Math.max(b.width, b.depth) * 2.45);
+          callbacks?.onTremor?.(Math.min(2.6, 1.75 + b.floors * 0.08), 4.2);
+          callbacks?.onCollapseAudio?.(b.x, b.baseY + 1.0, b.z, 2.55);
         }
       }
 
@@ -1347,9 +1960,10 @@ export class DestructibleBuildingSystem {
           const dx = b.x + b.toppleDirX * totalH * frac;
           const dz = b.z + b.toppleDirZ * totalH * frac;
           const gy = getGroundY(dx, dz);
-          this.spawnDustPlume(dx, gy + 1.3, dz, 4, 1.65 + impactScale * 0.35, true);
-          this.spawnDebrisBurst(dx, gy + 1.6, dz, 9, 0x78716c, 10.5 + impactScale * 2.5);
+          this.spawnDustPlume(dx, gy + 1.5, dz, 14, 2.75 + impactScale * 0.5, true);
+          this.spawnDebrisBurst(dx, gy + 1.6, dz, 10, 0x78716c, 10.8 + impactScale * 2.5);
         }
+        this.spawnGroundSurge(impactMidX, impactGy, impactMidZ, Math.max(b.width, b.depth) * 2.15 + totalH * 0.48, 68);
 
         // Shatter EVERY remaining structural part into minicubes & rubble on impact!
         for (let s = 0; s < b.topplePartList.length; s++) {
@@ -1394,10 +2008,26 @@ export class DestructibleBuildingSystem {
           ? Math.min(owner.rubbleHeight, owner.baseY + 4.8)
           : 0;
 
-        p.vy -= GRAVITY * dt;
+        p.vy -= GRAVITY * (p.ejectOnImpact ? 1.28 : 1.0) * dt;
         p.mesh.position.x += p.vx * dt;
         p.mesh.position.y += p.vy * dt;
         p.mesh.position.z += p.vz * dt;
+        // Keep imploding building parts tightly inside their own structural footprint while FALLING!
+        // Once they slam into the ground (impactFired), they physically spread & slide outward radially.
+        if (p.ejectOnImpact && owner && !p.impactFired) {
+          const dxOwn = p.mesh.position.x - owner.x;
+          const dzOwn = p.mesh.position.z - owner.z;
+          const maxDriftX = owner.width * 0.42;
+          const maxDriftZ = owner.depth * 0.42;
+          if (Math.abs(dxOwn) > maxDriftX) {
+            p.vx *= -0.18;
+            p.mesh.position.x = owner.x + Math.sign(dxOwn) * maxDriftX;
+          }
+          if (Math.abs(dzOwn) > maxDriftZ) {
+            p.vz *= -0.18;
+            p.mesh.position.z = owner.z + Math.sign(dzOwn) * maxDriftZ;
+          }
+        }
         p.mesh.rotation.x += p.vrx * dt;
         p.mesh.rotation.y += p.vry * dt;
         p.mesh.rotation.z += p.vrz * dt;
@@ -1405,28 +2035,64 @@ export class DestructibleBuildingSystem {
         const baseGy = getGroundY(p.mesh.position.x, p.mesh.position.z);
         const gy = Math.max(baseGy, rubbleFloor) + Math.min(p.h, 0.85) * 0.48;
         if (p.mesh.position.y <= gy) {
+          const impactSpeed = Math.abs(p.vy);
           p.mesh.position.y = gy;
           if (!p.impactFired) {
             p.impactFired = true;
+            // Convert vertical slam kinetic energy into realistic radial ground-spread!
+            if (owner) {
+              const rx = p.mesh.position.x - owner.x;
+              const rz = p.mesh.position.z - owner.z;
+              const rDist = Math.hypot(rx, rz);
+              const ang = rDist > 0.35 ? Math.atan2(rz, rx) : Math.random() * Math.PI * 2;
+              const nx = Math.cos(ang);
+              const nz = Math.sin(ang);
+              const isSlab = p.role === 'slab' || p.role === 'roof';
+              const spreadSpd = isSlab
+                ? 2.8 + impactSpeed * 0.24 + Math.random() * 2.2
+                : 5.5 + impactSpeed * 0.46 + Math.random() * 4.5;
+              p.vx = nx * spreadSpd + (Math.random() - 0.5) * 1.4;
+              p.vz = nz * spreadSpd + (Math.random() - 0.5) * 1.4;
+              p.vy = isSlab ? 0.9 + Math.random() * 1.5 : 1.6 + Math.random() * 2.8;
+              p.vrx = (Math.random() - 0.5) * (isSlab ? 0.55 : 2.8);
+              p.vrz = (Math.random() - 0.5) * (isSlab ? 0.55 : 2.8);
+            }
             if (p.role === 'slab' || p.role === 'roof') {
               if (owner) {
                 owner.rubbleHeight = Math.min(owner.baseY + 4.6, owner.rubbleHeight + 0.36);
               }
-              this.spawnDustPlume(p.mesh.position.x, gy + 0.5, p.mesh.position.z, 5, 1.5, !!p.ejectOnImpact);
-              this.spawnDebrisBurst(p.mesh.position.x, gy + 0.7, p.mesh.position.z, p.ejectOnImpact ? 6 : 4, 0x78716c, p.ejectOnImpact ? 9.8 : 6.2);
-              callbacks?.onTremor?.(p.ejectOnImpact ? 0.65 : 0.45, 0.75);
+              this.spawnDustPlume(p.mesh.position.x, gy + 0.5, p.mesh.position.z, 9, 2.1, true);
+              this.spawnDebrisBurst(
+                p.mesh.position.x,
+                gy + 0.7,
+                p.mesh.position.z,
+                p.ejectOnImpact ? 10 : 6,
+                0x78716c,
+                Math.min(16, 7.5 + impactSpeed * 0.32)
+              );
+              callbacks?.onTremor?.(p.ejectOnImpact ? 1.05 : 0.65, 1.0);
             } else {
-              this.spawnDustPlume(p.mesh.position.x, gy + 0.4, p.mesh.position.z, 2, 0.82);
+              this.spawnDustPlume(p.mesh.position.x, gy + 0.4, p.mesh.position.z, 4, 1.25, true);
+              this.spawnDebrisBurst(
+                p.mesh.position.x,
+                gy + 0.5,
+                p.mesh.position.z,
+                4,
+                0x78716c,
+                Math.min(14, 6.2 + impactSpeed * 0.25)
+              );
             }
+          } else {
+            p.vy = Math.abs(p.vy) > 2.2 ? -p.vy * 0.18 : 0;
+            const slideDamp = Math.max(0.25, 1 - dt * 2.6);
+            p.vx *= slideDamp;
+            p.vz *= slideDamp;
+            p.vrx *= Math.max(0.3, 1 - dt * 3.8);
+            p.vry *= Math.max(0.3, 1 - dt * 3.8);
+            p.vrz *= Math.max(0.3, 1 - dt * 3.8);
           }
-          p.vy = Math.abs(p.vy) > 2.4 ? -p.vy * 0.16 : 0;
-          p.vx *= 0.6;
-          p.vz *= 0.6;
-          p.vrx *= 0.5;
-          p.vry *= 0.5;
-          p.vrz *= 0.5;
           p.settleTimer += dt;
-          if (p.settleTimer > 1.35) {
+          if (p.settleTimer > 2.25) {
             p.state = 'settled';
             // Make heavy fallen slabs/walls SOLID so players NEVER walk straight through wreckage!
             if (p.role === 'slab' || p.role === 'roof') {
@@ -1487,24 +2153,122 @@ export class DestructibleBuildingSystem {
       }
     }
 
-    // 3. Update billowing collapse dust plumes
+    // 3. Update billowing soft volumetric dust plumes & ground surges (corridor-channeling + interactive swirls!)
     for (let i = this.dustClouds.length - 1; i >= 0; i--) {
       const c = this.dustClouds[i];
       c.life += dt;
       const t = THREE.MathUtils.clamp(c.life / c.maxLife, 0, 1);
-      c.mesh.position.x += c.vx * dt * (1 - t * 0.55);
-      c.mesh.position.y += c.vy * dt;
-      c.mesh.position.z += c.vz * dt * (1 - t * 0.55);
-      const scale = THREE.MathUtils.lerp(c.startScale, c.endScale, 1 - Math.pow(1 - t, 2));
-      c.mesh.scale.setScalar(scale);
-      const mat = c.mesh.material as THREE.MeshBasicMaterial;
-      mat.opacity = 0.52 * (1 - t);
+      // Heavy drag makes surges blast out fast then roll & curl upward into towering walls of dust!
+      const drag = c.isFire
+        ? 0.92
+        : c.isGroundSurge
+        ? Math.max(0.14, Math.pow(1 - t, 1.85))
+        : Math.max(0.22, 1 - t * 0.68);
+      let nx = c.sprite.position.x + c.vx * dt * drag;
+      let ny = c.sprite.position.y + (c.vy + (c.isGroundSurge ? t * 2.15 : 0)) * dt;
+      let nz = c.sprite.position.z + c.vz * dt * drag;
+
+      // Corridor channeling: ground-surge dust walls bounce off standing buildings & FUNNEL down the street/corridor!
+      if (!c.isFire && c.isGroundSurge) {
+        const pad = 2.2;
+        for (let bi = 0; bi < this.buildings.length; bi++) {
+          const b = this.buildings[bi];
+          if (b.collapsed || b.id === c.sourceBuildingId) continue;
+          const topY = b.baseY + b.floors * b.floorHeight;
+          if (ny > topY + 2 || ny < b.baseY - 1) continue;
+          const hw = b.width * 0.5 + pad;
+          const hd = b.depth * 0.5 + pad;
+          const dx = nx - b.x;
+          const dz = nz - b.z;
+          if (Math.abs(dx) < hw && Math.abs(dz) < hd) {
+            const penX = hw - Math.abs(dx);
+            const penZ = hd - Math.abs(dz);
+            if (penX < penZ) {
+              nx = b.x + (dx >= 0 ? hw : -hw);
+              c.vx = -c.vx * 0.28;
+              c.vz *= 1.24; // funnel faster down the corridor!
+            } else {
+              nz = b.z + (dz >= 0 ? hd : -hd);
+              c.vz = -c.vz * 0.28;
+              c.vx *= 1.24;
+            }
+          }
+        }
+      }
+
+      // Interactive player / vehicle wake: passing through dust physically parts, swirls & lifts the clouds!
+      if (!c.isFire && interactors && interactors.length > 0) {
+        const curR = THREE.MathUtils.lerp(c.startScale, c.endScale, 1 - Math.pow(1 - t, 2.0)) * 0.48;
+        for (let ii = 0; ii < interactors.length; ii++) {
+          const it = interactors[ii];
+          const spd = Math.hypot(it.vx, it.vy, it.vz);
+          if (spd < 0.8) continue;
+          const dx = nx - it.x;
+          const dy = ny - it.y;
+          const dz = nz - it.z;
+          const hitR = curR + it.radius;
+          const d = Math.hypot(dx, dy * 1.2, dz);
+          if (d < hitR) {
+            const strength = (1 - d / hitR) * Math.min(28, 6 + spd * 1.6);
+            const invD = d > 0.05 ? 1 / d : 1;
+            // Push puff outward & swirl slightly along the mover's wake!
+            c.vx += (dx * invD * strength + it.vx * 0.28) * dt * 2.8;
+            c.vz += (dz * invD * strength + it.vz * 0.28) * dt * 2.8;
+            c.vy += (0.8 + strength * 0.14) * dt * 2.0;
+            c.rotSpeed += (dx * it.vz - dz * it.vx >= 0 ? 1 : -1) * strength * 0.025 * dt;
+          }
+        }
+      }
+
+      c.sprite.position.set(nx, ny, nz);
+      const scale = THREE.MathUtils.lerp(c.startScale, c.endScale, 1 - Math.pow(1 - t, 2.15));
+      c.sprite.scale.set(
+        c.isGroundSurge ? scale * 1.38 : scale,
+        c.isGroundSurge ? scale * 0.94 : scale,
+        1
+      );
+      const mat = c.sprite.material as THREE.SpriteMaterial;
+      mat.rotation += c.rotSpeed * dt;
+      const fadeIn = c.isFire ? Math.min(1, t / 0.08) : Math.min(1, t / 0.08);
+      const fadeOut = c.isFire
+        ? Math.pow(1 - t, 1.25)
+        : Math.pow(1 - Math.max(0, (t - 0.42) / 0.58), 1.2);
+      mat.opacity = c.baseOpacity * fadeIn * fadeOut;
       if (c.life >= c.maxLife) {
-        this.group.remove(c.mesh);
+        this.group.remove(c.sprite);
         mat.dispose();
         this.dustClouds.splice(i, 1);
       }
     }
+
+    // 4. Update drifting airborne concrete grit motes
+    let gCount = 0;
+    for (let i = this.dustGrit.length - 1; i >= 0; i--) {
+      const g = this.dustGrit[i];
+      g.life += dt;
+      if (g.life >= g.maxLife) {
+        this.dustGrit.splice(i, 1);
+        continue;
+      }
+      g.x += g.vx * dt;
+      g.y += g.vy * dt;
+      g.z += g.vz * dt;
+      g.vx *= Math.max(0, 1 - dt * 0.35);
+      g.vz *= Math.max(0, 1 - dt * 0.35);
+      const gy = getGroundY(g.x, g.z) + 0.18;
+      if (g.y < gy) {
+        g.y = gy;
+        g.vy = 0;
+      }
+      if (gCount < MAX_GRIT) {
+        this.gritPositions[gCount * 3] = g.x;
+        this.gritPositions[gCount * 3 + 1] = g.y;
+        this.gritPositions[gCount * 3 + 2] = g.z;
+        gCount++;
+      }
+    }
+    this.gritGeo.setDrawRange(0, gCount);
+    this.gritGeo.attributes.position.needsUpdate = true;
 
     return {
       rideDeltaX,
@@ -1517,13 +2281,14 @@ export class DestructibleBuildingSystem {
 
   public dispose() {
     this.debrisGeo.dispose();
-    this.dustGeo.dispose();
+    this.gritGeo.dispose();
     for (const tex of this.textures) tex.dispose();
     for (const mat of this.materials) mat.dispose();
     for (const d of this.debris) (d.mesh.material as THREE.Material).dispose();
-    for (const c of this.dustClouds) (c.mesh.material as THREE.Material).dispose();
+    for (const c of this.dustClouds) (c.sprite.material as THREE.Material).dispose();
     this.debris = [];
     this.dustClouds = [];
+    this.dustGrit = [];
     this.rubbleColliders = [];
     this.rubbleDecks = [];
     this.parts = [];

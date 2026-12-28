@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { loadBattleHudLayout, saveBattleHudLayout } from './game/battleHudLayout';
 import { AnimEditor3DModal } from './components/AnimEditor3DModal';
 import { AuthOverlay } from './components/AuthOverlay';
 import { BadAppleOverlay } from './components/BadAppleOverlay';
@@ -28,6 +29,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from './firebase';
 import { gameAudio } from './game/audio';
 import { loadElGatoOutfit, saveElGatoOutfit } from './game/constants';
+import { loadEquippedCar, saveEquippedCar } from './game/carCatalog';
 import { detectIOSDevice, IPHONE_PROFILES, loadIPhoneProfile } from './game/iosCompat';
 import { CutsceneState } from './game/cutscene';
 import {
@@ -47,6 +49,7 @@ import {
   fetchFirebaseRooms,
   joinFirebaseRoom,
   leaveFirebaseRoom,
+  loginAsFirebaseGuest,
   logoutFromFirebase,
   recordFirebaseMatchResult,
   resetFirebaseRoomToWaiting,
@@ -68,7 +71,7 @@ import {
   recordMatchMissions,
   spendCoins,
 } from './game/missions';
-import { getServerBaseUrl, onlineClient, setCustomServerUrl } from './game/network';
+import { onlineClient } from './game/network';
 import { TeamVoiceChat, VoiceChatSnapshot } from './game/voiceChat';
 import {
   BotDifficulty,
@@ -77,6 +80,7 @@ import {
   ElGatoOutfitId,
   EmoteId,
   EmoteSpec,
+  EquippedCarConfig,
   FloatingDamage,
   GameScreen,
   GameSettings,
@@ -205,6 +209,7 @@ export default function App() {
       return 'default';
     }
   });
+  const [equippedCar, setEquippedCar] = useState<EquippedCarConfig>(() => loadEquippedCar());
   const [difficulty, setDifficulty] = useState<BotDifficulty>('veterano');
   const [noBots, setNoBots] = useState(false);
   const [matchMode, setMatchMode] = useState<MatchMode>('classic');
@@ -254,12 +259,21 @@ export default function App() {
         savedQuality = raw;
       }
     } catch {}
+    let savedAimMode: GameSettings['aimMode'] = 'padrao';
+    try {
+      const rawAim = localStorage.getItem('fsr_aim_mode');
+      if (rawAim === 'padrao' || rawAim === 'precisa' || rawAim === 'controle_total') {
+        savedAimMode = rawAim;
+      }
+    } catch {}
     return {
       sensitivity: 1.0,
       autoLoot: true,
       soundEnabled: true,
       showTouchControls: isMobile,
       graphicsQuality: savedQuality,
+      aimMode: savedAimMode,
+      battleHudLayout: loadBattleHudLayout(),
     };
   });
   const initialSettingsRef = useRef(settings);
@@ -440,22 +454,12 @@ export default function App() {
 
   const refreshRooms = useCallback(async () => {
     try {
-      if (auth.currentUser) {
-        const fbList = await fetchFirebaseRooms();
-        if (fbList.length > 0 || (!serverHealthRef.current?.ok && !wsConnectedRef.current)) {
-          setRooms(fbList);
-          return fbList;
-        }
-      }
-    } catch {
-      if (!serverHealthRef.current?.ok && !wsConnectedRef.current) {
+      if (!auth.currentUser) {
         return [];
       }
-    }
-    try {
-      const list = await onlineClient.fetchRooms();
-      setRooms(list);
-      return list;
+      const fbList = await fetchFirebaseRooms();
+      setRooms(fbList);
+      return fbList;
     } catch {
       return [];
     }
@@ -532,139 +536,66 @@ export default function App() {
 
   launchOnlineMatchRef.current = launchOnlineMatch;
 
-  const handleConfigureServerUrl = useCallback(
-    async (rawUrl: string): Promise<boolean> => {
-      setCustomServerUrl(rawUrl);
-      const nextHealth = await onlineClient.fetchHealth();
-      setServerHealth(nextHealth);
-      if (nextHealth.ok) {
-        if (auth.currentUser && !wsConnectedRef.current) {
-          try {
-            const idToken = await auth.currentUser.getIdToken();
-            const wsUser = await onlineClient.exchangeFirebaseToken(
-              idToken,
-              userRef.current?.name || auth.currentUser.displayName || undefined
-            );
-            setUser(wsUser);
-            detachFirebaseRoomSubscription();
-            firebaseP2P.disconnect();
-            onlineClient.joinRoom(
-              'br-bermuda2-1',
-              selectedCharRef.current,
-              selectedWeaponRef.current,
-              selectedSkinRef.current
-            );
-          } catch {
-            // keep Firebase P2P active if token exchange fails
-          }
-        } else {
-          onlineClient.reconnectNow();
-        }
-        return true;
-      }
-      return false;
-    },
-    [detachFirebaseRoomSubscription]
-  );
-
   useEffect(() => {
     let unsubInvites: (() => void) | null = null;
     let unsubRooms: (() => void) | null = null;
+    let firebaseLobbyStartedForUid: string | null = null;
 
-    const healthPromise = onlineClient
-      .fetchHealth()
-      .then((h) => {
-        setServerHealth(h);
-        return h;
-      })
-      .catch(() => ({ ok: false, googleClientId: '', onlinePlayers: 0, activeRooms: 0 }));
+    const activateFirebaseLobby = async (profile: ServerUser) => {
+      if (!auth.currentUser) return;
+      if (firebaseLobbyStartedForUid === profile.uid && activeRoomRef.current?.useFirebaseP2P) {
+        return;
+      }
+      firebaseLobbyStartedForUid = profile.uid;
+      await ensureDefaultFirebaseRooms(profile.name);
+      const list = await refreshRooms();
+      unsubRooms?.();
+      unsubRooms = subscribeFirebaseRooms((fbList) => {
+        setRooms(fbList);
+      });
+      const defaultRoom = list.find((r) => r.id === 'br-bermuda2-1') || list[0];
+      if (defaultRoom && !activeRoomRef.current) {
+        try {
+          await joinFirebaseRoom(defaultRoom.id, {
+            name: profile.name,
+            avatarUrl: profile.avatarUrl,
+            characterId: selectedCharRef.current,
+            weaponId: selectedWeaponRef.current,
+            skinId: selectedSkinRef.current,
+          });
+          attachFirebaseRoomSubscription(defaultRoom);
+        } catch {
+          // room list still remains visible if join fails
+        }
+      }
+      void refreshFriendCount();
+      if (!auth.currentUser.isAnonymous) {
+        unsubInvites?.();
+        unsubInvites = subscribeFirebaseInvites((inv) => setPendingInvite(inv));
+      }
+      if (screenRef.current === 'splash' || screenRef.current === 'auth') {
+        setScreen('lobby');
+        engineRef.current?.enterLobby();
+      }
+    };
 
     const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
       unsubInvites?.();
       unsubInvites = null;
       unsubRooms?.();
       unsubRooms = null;
+      firebaseLobbyStartedForUid = null;
       if (!fbUser) return;
       ensureFirebaseProfile(fbUser)
         .then(async (profile) => {
           setUser(profile);
           setRoomError(null);
-
-          const health = serverHealthRef.current ?? (await healthPromise);
-          if (health.ok) {
-            try {
-              const idToken = await fbUser.getIdToken();
-              const wsUser = await onlineClient.exchangeFirebaseToken(idToken, profile.name);
-              setUser(wsUser);
-              void refreshRooms();
-              void refreshFriendCount();
-              if (screenRef.current === 'splash' || screenRef.current === 'auth') {
-                setScreen('lobby');
-                engineRef.current?.enterLobby();
-              }
-              onlineClient.joinRoom(
-                'br-bermuda2-1',
-                selectedCharRef.current,
-                selectedWeaponRef.current,
-                selectedSkinRef.current
-              );
-              return;
-            } catch {
-              // Fall back cleanly to Firebase + WebRTC P2P multiplayer
-            }
-          }
-
-          await ensureDefaultFirebaseRooms(profile.name);
-          const list = await refreshRooms();
-          unsubRooms = subscribeFirebaseRooms((fbList) => {
-            if (fbList.length > 0 || (!serverHealthRef.current?.ok && !wsConnectedRef.current)) {
-              setRooms(fbList);
-            }
-          });
-          if (!wsConnectedRef.current) {
-            const defaultRoom =
-              list.find((r) => r.id === 'br-bermuda2-1') || list[0];
-            if (defaultRoom) {
-              try {
-                await joinFirebaseRoom(defaultRoom.id, {
-                  name: profile.name,
-                  avatarUrl: profile.avatarUrl,
-                  characterId: selectedCharRef.current,
-                  weaponId: selectedWeaponRef.current,
-                  skinId: selectedSkinRef.current,
-                });
-                attachFirebaseRoomSubscription(defaultRoom);
-              } catch {
-                // room list still remains visible if join fails
-              }
-            }
-          }
-          void refreshFriendCount();
-          unsubInvites = subscribeFirebaseInvites((inv) => setPendingInvite(inv));
-          if (screenRef.current === 'splash' || screenRef.current === 'auth') {
-            setScreen('lobby');
-            engineRef.current?.enterLobby();
-          }
+          await activateFirebaseLobby(profile);
         })
         .catch(() => {});
     });
 
     refreshRooms();
-    onlineClient.restoreSession().then((restoredUser) => {
-      if (!restoredUser || auth.currentUser) return;
-      setUser(restoredUser);
-      refreshFriendCount();
-      if (screenRef.current === 'splash' || screenRef.current === 'auth') {
-        setScreen('lobby');
-        engineRef.current?.enterLobby();
-        onlineClient.joinRoom(
-          'br-bermuda2-1',
-          selectedCharRef.current,
-          selectedWeaponRef.current,
-          selectedSkinRef.current
-        );
-      }
-    });
 
     const cleanupFirebase = () => {
       unsubInvites?.();
@@ -1025,6 +956,11 @@ export default function App() {
       // ignore storage errors
     }
   }, [selectedGlooSkin]);
+
+  useEffect(() => {
+    engineRef.current?.setEquippedCar(equippedCar);
+    saveEquippedCar(equippedCar);
+  }, [equippedCar]);
 
   useEffect(() => {
     engineRef.current?.setPaused(showShop || showBadApple || showPromo2015 || showElGato || showTrailerCode || showAnimEditor || globalUpdate.active);
@@ -1465,7 +1401,6 @@ export default function App() {
     setShowFriends(false);
     setScreen('splash');
     engineRef.current?.enterSplash();
-    onlineClient.fetchHealth().then(setServerHealth).catch(() => {});
   }, [detachFirebaseRoomSubscription]);
 
   const handleStartFromSplash = useCallback(() => {
@@ -1506,11 +1441,27 @@ export default function App() {
       splashLoadingTimerRef.current = null;
     }
     setSplashLoadingPct(null);
-    const guestUser = loadOrCreateGuestUser();
-    setUser(guestUser);
+    const localGuest = loadOrCreateGuestUser();
+    setUser(localGuest);
     setRoomError(null);
     setScreen('lobby');
     engineRef.current?.enterLobby();
+    void loginAsFirebaseGuest(localGuest.name)
+      .then((fbGuest) => {
+        setUser(fbGuest);
+        setRoomError(null);
+      })
+      .catch((err) => {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+          setRoomError(
+            'Para convidados entrarem online, ative o provedor "Anônimo" no Firebase Console (Authentication → Sign-in method → Anônimo).'
+          );
+        }
+      });
   }, []);
 
   const handleOpenCutscene = useCallback(() => {
@@ -1725,7 +1676,7 @@ export default function App() {
           ? 'br-bermuda-1'
           : 'br-bermuda2-1';
       if (!wsConnectedRef.current) {
-        if (activeRoom && activeRoom.id.startsWith('br-') && activeRoom.players.length <= 1) {
+        if (activeRoom && activeRoom.id.startsWith('br-') && activeRoom.players.length <= 1 && (mapId === 'laguna' || mapId === 'bermuda' || mapId === 'bermuda2')) {
           handleJoinRoom(defaultRoomId);
         } else if (activeRoom) {
           setActiveRoom((prev) => (prev ? { ...prev, mapId } : prev));
@@ -1735,7 +1686,13 @@ export default function App() {
         }
         return;
       }
-      if (activeRoom && (activeRoom.players.length > 1 || activeRoom.id.startsWith('room_') || !activeRoom.isPublic)) {
+      if (
+        activeRoom &&
+        (activeRoom.players.length > 1 ||
+          activeRoom.id.startsWith('room_') ||
+          !activeRoom.isPublic ||
+          (mapId !== 'laguna' && mapId !== 'bermuda' && mapId !== 'bermuda2'))
+      ) {
         onlineClient.updateRoomSettings({ mapId });
       } else {
         onlineClient.joinRoom(
@@ -1756,6 +1713,14 @@ export default function App() {
         try {
           localStorage.setItem('fsr_graphics_quality', patch.graphicsQuality);
         } catch {}
+      }
+      if (patch.aimMode) {
+        try {
+          localStorage.setItem('fsr_aim_mode', patch.aimMode);
+        } catch {}
+      }
+      if (patch.battleHudLayout) {
+        saveBattleHudLayout(patch.battleHudLayout);
       }
       engineRef.current?.updateSettings(next);
       return next;
@@ -2046,8 +2011,14 @@ export default function App() {
         zoneSeed = started.zoneSeed;
         matchToken = started.matchToken;
         lastFirebaseMatchTokenRef.current = started.matchToken;
-      } catch {
-        // Fallback to local launch if Firestore update fails
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.startsWith('Aguarde o líder') || msg.startsWith('A sala não existe')) {
+          setIsMatchmaking(false);
+          setRoomError(msg);
+          return;
+        }
+        // Fallback to local launch only if Firestore update fails for transient reasons
       }
     }
 
@@ -2161,7 +2132,6 @@ export default function App() {
           onAuthenticated={handleAuthenticated}
           onEnterLobbyAfterJump={enterLobbyAfterJump}
           onPlayGuest={handlePlayAsGuest}
-          onConfigureServerUrl={handleConfigureServerUrl}
         />
       )}
 
@@ -2170,8 +2140,6 @@ export default function App() {
           user={user}
           wsConnected={wsConnected}
           p2pPeerCount={p2pPeerCount}
-          serverBaseUrl={getServerBaseUrl()}
-          onConfigureServerUrl={handleConfigureServerUrl}
           rooms={rooms}
           activeRoom={activeRoom}
           chatMessages={chatMessages}
@@ -2273,6 +2241,7 @@ export default function App() {
           selectedWeapon={selectedWeapon}
           selectedSkin={selectedSkin}
           selectedGlooSkin={selectedGlooSkin}
+          equippedCar={equippedCar}
           userCoins={missionsState.coins}
           onSpendCoins={(amount) => {
             setMissionsState(spendCoins(amount));
@@ -2286,6 +2255,7 @@ export default function App() {
           onEquipWeapon={setSelectedWeapon}
           onEquipSkin={setSelectedSkin}
           onEquipGlooSkin={setSelectedGlooSkin}
+          onEquipCar={setEquippedCar}
           onTriggerEmote={(emoteId) => {
             setMissionsState(recordEmoteMission());
             engineRef.current?.triggerEmote(emoteId);
@@ -2376,6 +2346,13 @@ export default function App() {
           onThrowC4={() => engineRef.current?.throwC4()}
           onDetonateC4={() => engineRef.current?.detonateAllC4()}
           onResetSandboxBuildings={() => engineRef.current?.resetSandboxBuildings()}
+          onToggleSandboxCursorLock={() => engineRef.current?.toggleSandboxCursorLock()}
+          onSetSandboxCursorUnlocked={(unlocked) => engineRef.current?.setSandboxCursorUnlocked(unlocked)}
+          onSpawnSandboxPlane={() => engineRef.current?.spawnSandboxPlane()}
+          onLaunchSandboxAirstrike={() => engineRef.current?.launchSandboxAirstrike()}
+          onTriggerSandboxImplosion={() => engineRef.current?.triggerSandboxImplosion()}
+          onSpawnSandboxBuilding={(preset) => engineRef.current?.spawnSandboxBuilding(preset)}
+          onSpawnSandboxProp={(prop) => engineRef.current?.spawnSandboxProp(prop)}
           onSelectElevatorFloor={(floor) => engineRef.current?.selectElevatorFloor(floor)}
           onCloseElevatorMenu={() => engineRef.current?.closeElevatorMenu()}
           onToggleBuildMode={() => engineRef.current?.toggleBuildMode()}
@@ -2421,6 +2398,9 @@ export default function App() {
           onToggleVoiceMic={() => void voiceRef.current?.toggleMic()}
           onToggleVoiceSpeaker={() => voiceRef.current?.toggleSpeaker()}
           onTouchWheelie={(active) => engineRef.current?.setTouchWheelie(active)}
+          onJetpackButton={(active) => engineRef.current?.setJetpackButton(active)}
+          onTouchPlaneClimb={(dir) => engineRef.current?.setTouchPlaneClimb(dir)}
+          onTouchPlaneThrottle={(dir) => engineRef.current?.setTouchPlaneThrottle(dir)}
           onSpawnTrainingWave={(armored) => engineRef.current?.spawnTrainingWave(armored)}
           onRefillTrainingLoadout={() => engineRef.current?.refillTrainingLoadout()}
           onResetTrainingStats={() => engineRef.current?.resetTrainingStats()}

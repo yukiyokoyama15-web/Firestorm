@@ -386,7 +386,8 @@ class OnlineNetworkClient {
 
   public async fetchHealth(): Promise<ServerHealthInfo> {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(new Error('Health check timeout')), 6500);
+    const timeoutMs = isPackagedNativeClient() ? 3500 : 6500;
+    const timer = window.setTimeout(() => controller.abort(new Error('Health check timeout')), timeoutMs);
     try {
       const res = await fetch(apiUrl('/api/health'), { signal: controller.signal });
       const contentType = res.headers.get('content-type') || '';
@@ -1104,6 +1105,14 @@ class OnlineNetworkClient {
             );
           }
           break;
+      }
+    };
+
+    ws.onerror = () => {
+      try {
+        ws.close();
+      } catch {
+        // ignore close errors on failed handshake
       }
     };
 

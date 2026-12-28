@@ -105,6 +105,68 @@ export interface GlooSkinSpec {
   previewHex: string;
 }
 
+export type CarModelId = 'skyline_r34' | 'supra_mk4' | 'rx7_fd' | 'apex_hyper';
+
+export type CarSkinPattern =
+  | 'solid'
+  | 'r34_stripes'
+  | 'nismo_ztune'
+  | 'panda_carbon'
+  | 'supra_street'
+  | 'rx7_drift'
+  | 'hyper_neon';
+
+export interface CarSkinSpec {
+  id: string;
+  carId: CarModelId;
+  name: string;
+  tagline: string;
+  rarity: 'raro' | 'epico' | 'lendario';
+  priceCoins: number;
+  bodyColor: number;
+  secondaryColor?: number;
+  accentColor: number;
+  rimColor: number;
+  caliperColor: number;
+  interiorColor?: number;
+  metalness: number;
+  roughness: number;
+  clearcoat: number;
+  iridescence?: number;
+  carbonHood?: boolean;
+  carbonRoof?: boolean;
+  carbonWing?: boolean;
+  underglowColor?: number;
+  pattern: CarSkinPattern;
+  plateText?: string;
+  swatchGradient: string;
+}
+
+export interface CarModelSpec {
+  id: CarModelId;
+  name: string;
+  shortName: string;
+  subtitle: string;
+  origin: string;
+  year: string;
+  engine: string;
+  defaultSkinId: string;
+  stats: {
+    speed: number;
+    accel: number;
+    handling: number;
+    armor: number;
+  };
+  maxFwdSpeed: number;
+  accelRate: number;
+  steerRate: number;
+}
+
+export interface EquippedCarConfig {
+  carId: CarModelId;
+  skinId: string;
+}
+
 export type DailyMissionType = 'play_matches' | 'kills' | 'damage' | 'booyah' | 'use_emote';
 
 export interface DailyMission {
@@ -351,7 +413,7 @@ export interface HudSnapshot {
   isProne: boolean;
   isSprinting: boolean;
   isInVehicle: boolean;
-  vehicleKind?: 'jeep' | 'supercar' | 'surfboard' | 'motorcycle' | null;
+  vehicleKind?: 'jeep' | 'supercar' | 'surfboard' | 'motorcycle' | 'plane' | null;
   vehicleSpeed: number;
   vehicleWheelie?: boolean;
   vehicleWheelieAngle?: number;
@@ -360,7 +422,7 @@ export interface HudSnapshot {
   vehicleMaxSeats?: number;
   nearbyVehiclePrompt?: {
     vehicleId: string;
-    kind: 'jeep' | 'supercar' | 'surfboard' | 'motorcycle';
+    kind: 'jeep' | 'supercar' | 'surfboard' | 'motorcycle' | 'plane';
     canDrive: boolean;
     canPassenger: boolean;
     occupants: number;
@@ -386,6 +448,7 @@ export interface HudSnapshot {
   soundIndicators: HudSoundIndicator[];
   pointerLocked: boolean;
   crosshairSpread: number;
+  crosshairOnTarget?: boolean;
   damageFlash: number;
   outsideGasFlash: number;
   hitMarker: { active: boolean; isHeadshot: boolean; isKill: boolean; key: number };
@@ -450,6 +513,8 @@ export interface HudSnapshot {
   skillCutsceneTitle?: string | null;
 }
 
+export type AimMode = 'padrao' | 'precisa' | 'controle_total';
+
 export interface GameSettings {
   sensitivity: number;
   autoLoot: boolean;
@@ -461,6 +526,8 @@ export interface GameSettings {
   uiScale?: number;
   graphicsQuality?: 'suave' | 'padrao' | 'ultra';
   soundVisualizer?: boolean;
+  aimMode?: AimMode;
+  battleHudLayout?: import('./battleHudLayout').BattleHudLayout;
 }
 
 export interface MatchResult {

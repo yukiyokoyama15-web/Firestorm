@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Backpack,
   Bomb,
+  Building2,
   Bus,
   Cake,
   Crosshair,
@@ -20,7 +21,9 @@ import {
   Megaphone,
   Mic,
   MicOff,
+  Move,
   Pause,
+  Plane,
   Radio,
   RotateCcw,
   RotateCw,
@@ -58,6 +61,15 @@ import {
   WeaponId,
 } from '../game/types';
 import { VoiceChatSnapshot } from '../game/voiceChat';
+import {
+  BATTLE_HUD_ITEMS,
+  BATTLE_HUD_PRESETS,
+  BattleHudItemId,
+  BattleHudLayout,
+  BattleHudPresetId,
+  getHudItemOffset,
+  getHudItemTransformStyle,
+} from '../game/battleHudLayout';
 
 interface GameHUDProps {
   hud: HudSnapshot;
@@ -73,6 +85,13 @@ interface GameHUDProps {
   onThrowC4?: () => void;
   onDetonateC4?: () => void;
   onResetSandboxBuildings?: () => void;
+  onToggleSandboxCursorLock?: () => void;
+  onSetSandboxCursorUnlocked?: (unlocked: boolean) => void;
+  onSpawnSandboxPlane?: () => void;
+  onLaunchSandboxAirstrike?: () => void;
+  onTriggerSandboxImplosion?: () => void;
+  onSpawnSandboxBuilding?: (preset: 'tower12' | 'skyscraper24' | 'apartment' | 'warehouse' | 'bunker' | 'watchtower') => void;
+  onSpawnSandboxProp?: (prop: 'barrels' | 'supercar' | 'r34' | 'supra' | 'rx7' | 'hyper' | 'motorcycle' | 'ramp') => void;
   onSelectElevatorFloor?: (floor: number) => void;
   onCloseElevatorMenu?: () => void;
   onToggleBuildMode?: () => void;
@@ -115,6 +134,9 @@ interface GameHUDProps {
   onToggleVoiceMic?: () => void;
   onToggleVoiceSpeaker?: () => void;
   onTouchWheelie?: (active: boolean) => void;
+  onJetpackButton?: (active: boolean) => void;
+  onTouchPlaneClimb?: (dir: -1 | 0 | 1) => void;
+  onTouchPlaneThrottle?: (dir: -1 | 0 | 1) => void;
   onSpawnTrainingWave?: (armored: boolean) => void;
   onRefillTrainingLoadout?: () => void;
   onResetTrainingStats?: () => void;
@@ -148,6 +170,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onThrowC4,
   onDetonateC4,
   onResetSandboxBuildings,
+  onToggleSandboxCursorLock,
+  onSetSandboxCursorUnlocked,
+  onSpawnSandboxPlane,
+  onLaunchSandboxAirstrike,
+  onTriggerSandboxImplosion,
+  onSpawnSandboxBuilding,
+  onSpawnSandboxProp,
   onSelectElevatorFloor,
   onCloseElevatorMenu,
   onToggleBuildMode,
@@ -190,6 +219,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onToggleVoiceMic,
   onToggleVoiceSpeaker,
   onTouchWheelie,
+  onJetpackButton,
+  onTouchPlaneClimb,
+  onTouchPlaneThrottle,
   onSpawnTrainingWave,
   onRefillTrainingLoadout,
   onResetTrainingStats,
@@ -197,7 +229,18 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 }) => {
   const [showFullMap, setShowFullMap] = useState(false);
   const [showPause, setShowPause] = useState(false);
+  const [editingHudLayout, setEditingHudLayout] = useState(false);
+  const [draftHudLayout, setDraftHudLayout] = useState<BattleHudLayout>({});
+  const [selectedHudItem, setSelectedHudItem] = useState<BattleHudItemId>('fire');
+  const hudDragRef = useRef<{
+    id: BattleHudItemId;
+    startX: number;
+    startY: number;
+    baseDx: number;
+    baseDy: number;
+  } | null>(null);
   const [showGearDetail, setShowGearDetail] = useState(false);
+  const [sandboxPanelOpen, setSandboxPanelOpen] = useState(false);
   const [secretCode, setSecretCode] = useState('');
   const [secretCodeMsg, setSecretCodeMsg] = useState<string | null>(null);
   const [joyKnob, setJoyKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -219,6 +262,50 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const lastTouchTapRef = useRef(0);
 
   const isMobile = settings.showTouchControls;
+  const activeHudLayout = editingHudLayout ? draftHudLayout : settings.battleHudLayout;
+
+  const openHudEditor = () => {
+    setDraftHudLayout({ ...(settings.battleHudLayout ?? {}) });
+    setSelectedHudItem('fire');
+    setShowPause(false);
+    setEditingHudLayout(true);
+  };
+
+  const handleHudDragStart = (id: BattleHudItemId, e: React.PointerEvent) => {
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    const cur = getHudItemOffset(draftHudLayout, id);
+    setSelectedHudItem(id);
+    hudDragRef.current = {
+      id,
+      startX: e.clientX,
+      startY: e.clientY,
+      baseDx: cur.dx,
+      baseDy: cur.dy,
+    };
+  };
+
+  const handleHudDragMove = (e: React.PointerEvent) => {
+    const drag = hudDragRef.current;
+    if (!drag) return;
+    e.stopPropagation();
+    const dx = Math.max(-260, Math.min(260, drag.baseDx + (e.clientX - drag.startX)));
+    const dy = Math.max(-260, Math.min(260, drag.baseDy + (e.clientY - drag.startY)));
+    setDraftHudLayout((prev) => ({
+      ...prev,
+      [drag.id]: {
+        dx: Math.round(dx),
+        dy: Math.round(dy),
+        scale: prev[drag.id]?.scale ?? 1,
+      },
+    }));
+  };
+
+  const handleHudDragEnd = (e: React.PointerEvent) => {
+    if (!hudDragRef.current) return;
+    e.stopPropagation();
+    hudDragRef.current = null;
+  };
 
   // Instant 0ms multi-touch tap binding (works even while left thumb holds joystick)
   const tapBind = (action?: () => void) => ({
@@ -474,34 +561,38 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none">
           <div
             className={`relative h-1.5 w-1.5 rounded-full shadow ${
-              hud.isAiming ? 'bg-red-500 ring-2 ring-amber-400/70' : 'bg-white/90'
+              hud.crosshairOnTarget
+                ? 'bg-red-500 ring-2 ring-red-400/80'
+                : hud.isAiming
+                ? 'bg-red-500 ring-2 ring-amber-400/70'
+                : 'bg-white/90'
             }`}
           >
             {/* Top */}
             <div
               className={`absolute left-1/2 -translate-x-1/2 w-[2px] h-2.5 shadow ${
-                hud.isAiming ? 'bg-amber-300' : 'bg-white'
+                hud.crosshairOnTarget ? 'bg-red-500' : hud.isAiming ? 'bg-amber-300' : 'bg-white'
               }`}
               style={{ bottom: `${hud.crosshairSpread}px` }}
             />
             {/* Bottom */}
             <div
               className={`absolute left-1/2 -translate-x-1/2 w-[2px] h-2.5 shadow ${
-                hud.isAiming ? 'bg-amber-300' : 'bg-white'
+                hud.crosshairOnTarget ? 'bg-red-500' : hud.isAiming ? 'bg-amber-300' : 'bg-white'
               }`}
               style={{ top: `${hud.crosshairSpread}px` }}
             />
             {/* Left */}
             <div
               className={`absolute top-1/2 -translate-y-1/2 h-[2px] w-2.5 shadow ${
-                hud.isAiming ? 'bg-amber-300' : 'bg-white'
+                hud.crosshairOnTarget ? 'bg-red-500' : hud.isAiming ? 'bg-amber-300' : 'bg-white'
               }`}
               style={{ right: `${hud.crosshairSpread}px` }}
             />
             {/* Right */}
             <div
               className={`absolute top-1/2 -translate-y-1/2 h-[2px] w-2.5 shadow ${
-                hud.isAiming ? 'bg-amber-300' : 'bg-white'
+                hud.crosshairOnTarget ? 'bg-red-500' : hud.isAiming ? 'bg-amber-300' : 'bg-white'
               }`}
               style={{ left: `${hud.crosshairSpread}px` }}
             />
@@ -1850,10 +1941,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           !showPause &&
           !showFullMap && (
             <button
-              onClick={onRequestPointerLock}
+              onClick={hud.mapId === 'sandbox' && onToggleSandboxCursorLock ? onToggleSandboxCursorLock : onRequestPointerLock}
               className="pointer-events-auto rounded-xl border border-amber-500 bg-zinc-950/92 px-4 py-2 text-xs font-semibold text-amber-300 shadow-lg hover:bg-zinc-900 cursor-pointer"
             >
-              Clique na tela para travar a mira · Use Tela Cheia no topo para travar Ctrl+W · [P] Pausar
+              {hud.mapId === 'sandbox'
+                ? 'CURSOR LIVRE · Pressione [CTRL] para travar a mira'
+                : 'Clique na tela para travar a mira · Use Tela Cheia no topo para travar Ctrl+W · [P] Pausar'}
             </button>
           )}
       </div>
@@ -1965,7 +2058,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-amber-500/80 bg-zinc-950/92 p-2 shadow-xl">
             <div className="text-right">
               <div className="text-[10px] font-bold text-amber-400">
-                {hud.nearbyVehiclePrompt.kind === 'motorcycle'
+                {hud.nearbyVehiclePrompt.kind === 'plane'
+                  ? 'JATO DE COMBATE'
+                  : hud.nearbyVehiclePrompt.kind === 'motorcycle'
                   ? 'MOTO ESPORTIVA'
                   : hud.nearbyVehiclePrompt.kind === 'supercar'
                   ? 'SUPERCARRO'
@@ -1981,7 +2076,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 {...tapBind(onEnterVehicleDriver)}
                 className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-black text-zinc-950 active:scale-95 cursor-pointer"
               >
-                {hud.nearbyVehiclePrompt.kind === 'motorcycle'
+                {hud.nearbyVehiclePrompt.kind === 'plane'
+                  ? 'PILOTAR [F]'
+                  : hud.nearbyVehiclePrompt.kind === 'motorcycle'
                   ? 'SUBIR [F]'
                   : hud.nearbyVehiclePrompt.kind === 'surfboard'
                   ? 'SURFAR [F]'
@@ -1993,7 +2090,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 {...tapBind(onEnterVehiclePassenger)}
                 className="rounded-lg border border-amber-400 bg-zinc-900 px-3 py-1.5 text-xs font-bold text-amber-300 active:scale-95 cursor-pointer"
               >
-                {hud.nearbyVehiclePrompt.kind === 'motorcycle' ? 'GARUPA [E]' : 'PASSAGEIRO [E]'}
+                {hud.nearbyVehiclePrompt.kind === 'plane'
+                  ? 'COPILOTO [E]'
+                  : hud.nearbyVehiclePrompt.kind === 'motorcycle'
+                  ? 'GARUPA [E]'
+                  : 'PASSAGEIRO [E]'}
               </button>
             )}
           </div>
@@ -2009,6 +2110,139 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {hud.collapseBanner && (
         <div className="fixed left-1/2 top-20 md:top-24 -translate-x-1/2 z-40 rounded-lg border-2 border-amber-400 bg-zinc-950/92 px-3.5 py-1.5 text-center text-[11px] md:text-sm font-extrabold tracking-wider text-amber-300 shadow-lg pointer-events-none max-w-[92vw]">
           {hud.collapseBanner}
+        </div>
+      )}
+
+      {hud.mapId === 'sandbox' && hud.phase === 'combat' && !hud.isDowned && sandboxPanelOpen && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          className="fixed left-3 top-24 md:top-32 z-40 w-[268px] max-w-[calc(100vw-1.5rem)] max-h-[calc(100dvh-9rem)] overflow-y-auto rounded-xl border border-amber-500/70 bg-zinc-950/92 p-2.5 shadow-2xl space-y-2.5 pointer-events-auto"
+        >
+          <div className="flex items-center justify-between border-b border-zinc-800 pb-1.5">
+            <div className="flex items-center gap-1.5 text-xs font-black tracking-wider text-amber-300">
+              <Plane className="h-3.5 w-3.5" />
+              <span>ARSENAL SANDBOX</span>
+            </div>
+            <div className="flex items-center gap-1">
+              {!isMobile && onToggleSandboxCursorLock && (
+                <button
+                  {...tapBind(onToggleSandboxCursorLock)}
+                  className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-[10px] font-bold text-amber-300 hover:border-amber-400 cursor-pointer"
+                  title="Travar / Destravar mira [CTRL]"
+                >
+                  CTRL
+                </button>
+              )}
+              <button
+                {...tapBind(() => setSandboxPanelOpen(false))}
+                className="rounded px-1.5 py-0.5 text-[10px] font-bold text-zinc-400 hover:text-white cursor-pointer"
+              >
+                FECHAR
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+              Jatos &amp; Demolição
+            </div>
+            <div className="grid grid-cols-1 gap-1.5">
+              {onSpawnSandboxPlane && (
+                <button
+                  {...tapBind(onSpawnSandboxPlane)}
+                  className="flex items-center justify-center gap-1.5 rounded-lg border border-sky-400/70 bg-sky-600/90 px-2.5 py-1.5 text-[11px] font-black text-white hover:bg-sky-500 active:scale-95 cursor-pointer"
+                >
+                  <Plane className="h-3.5 w-3.5" />
+                  <span>SPAWNAR JATO</span>
+                </button>
+              )}
+              <div className="grid grid-cols-2 gap-1.5">
+                {onLaunchSandboxAirstrike && (
+                  <button
+                    {...tapBind(onLaunchSandboxAirstrike)}
+                    className="flex items-center justify-center gap-1 rounded-lg border border-red-400/80 bg-red-600/90 px-2 py-1.5 text-[10px] font-black text-white hover:bg-red-500 active:scale-95 cursor-pointer"
+                  >
+                    <Flame className="h-3 w-3" />
+                    <span>ATAQUE AÉREO</span>
+                  </button>
+                )}
+                {onTriggerSandboxImplosion && (
+                  <button
+                    {...tapBind(onTriggerSandboxImplosion)}
+                    className="flex items-center justify-center gap-1 rounded-lg border border-amber-400/80 bg-amber-600/90 px-2 py-1.5 text-[10px] font-black text-zinc-950 hover:bg-amber-500 active:scale-95 cursor-pointer"
+                  >
+                    <Bomb className="h-3 w-3" />
+                    <span>IMPLODIR ALVO</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {onSpawnSandboxBuilding && (
+            <div className="space-y-1">
+              <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                <Building2 className="h-3 w-3" />
+                <span>Construir Prédios</span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    ['tower12', 'TORRE 12F'],
+                    ['skyscraper24', 'ARRANHA-CÉU 24F'],
+                    ['apartment', 'APARTAMENTO'],
+                    ['warehouse', 'GALPÃO'],
+                    ['bunker', 'BUNKER'],
+                    ['watchtower', 'TORRE VIGIA'],
+                  ] as const
+                ).map(([preset, label]) => (
+                  <button
+                    key={preset}
+                    {...tapBind(() => onSpawnSandboxBuilding(preset))}
+                    className="rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-[10px] font-bold text-zinc-100 hover:border-amber-400 hover:text-amber-300 active:scale-95 cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {onSpawnSandboxProp && (
+            <div className="space-y-1">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                Explosivos &amp; Veículos
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    ['r34', 'R34 GT-R'],
+                    ['supra', 'SUPRA MK4'],
+                    ['rx7', 'RX-7 FD'],
+                    ['hyper', 'APEX V12'],
+                    ['supercar', 'MEU CARRO'],
+                    ['motorcycle', 'MOTO'],
+                    ['barrels', '5 BARRIS'],
+                    ['ramp', 'MEGA RAMPA'],
+                  ] as const
+                ).map(([prop, label]) => (
+                  <button
+                    key={prop}
+                    {...tapBind(() => onSpawnSandboxProp(prop))}
+                    className={`rounded-lg border bg-zinc-900 px-2 py-1.5 text-[10px] font-bold active:scale-95 cursor-pointer ${
+                      prop === 'r34'
+                        ? 'border-blue-500/80 text-blue-200 hover:border-blue-300'
+                        : 'border-zinc-700 text-cyan-200 hover:border-cyan-400'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -2264,6 +2498,25 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 </button>
               )}
 
+              {hud.mapId === 'sandbox' && (
+                <button
+                  {...tapBind(() => {
+                    const next = !sandboxPanelOpen;
+                    setSandboxPanelOpen(next);
+                    if (next) onSetSandboxCursorUnlocked?.(true);
+                  })}
+                  className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold cursor-pointer active:scale-95 ${
+                    sandboxPanelOpen
+                      ? 'border-amber-300 bg-amber-500 text-zinc-950'
+                      : 'border-amber-400/70 bg-zinc-950/90 text-amber-200 hover:border-amber-300'
+                  }`}
+                  title="Painel Sandbox (Pressione CTRL para alternar cursor livre/mira)"
+                >
+                  <Plane className="h-3.5 w-3.5" />
+                  <span>SANDBOX [CTRL]</span>
+                </button>
+              )}
+
               {onResetSandboxBuildings && hud.mapId === 'sandbox' && (
                 <button
                   {...tapBind(onResetSandboxBuildings)}
@@ -2407,16 +2660,29 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <div className="flex items-center justify-between gap-3 text-[10px] font-bold text-amber-400">
                 <span>
                   {hud.vehicleSeatIndex === 0
-                    ? hud.vehicleKind === 'motorcycle'
+                    ? hud.vehicleKind === 'plane' || hud.vehicleKind === 'motorcycle'
                       ? 'PILOTO'
                       : 'MOTORISTA'
+                    : hud.vehicleKind === 'plane'
+                    ? 'COPILOTO'
                     : hud.vehicleKind === 'motorcycle'
                     ? 'GARUPA'
                     : `PASSAGEIRO #${hud.vehicleSeatIndex}`}{' '}
                   · ({hud.vehicleOccupants}/{hud.vehicleMaxSeats ?? 4})
                 </span>
-                <span>[F] SAIR</span>
+                <span>{hud.vehicleKind === 'plane' ? '[F] EJETAR' : '[F] SAIR'}</span>
               </div>
+              {hud.vehicleKind === 'plane' && (
+                <div className="flex flex-col gap-0.5 rounded-lg border border-sky-500/50 bg-sky-950/60 px-2.5 py-1 text-[10px] font-bold text-sky-200">
+                  <div className="flex items-center justify-between gap-3">
+                    <span>JATO DE COMBATE</span>
+                    <span className="font-mono-num text-amber-300">ALT {hud.altitude}m</span>
+                  </div>
+                  <div className="text-[9px] font-semibold text-zinc-300">
+                    W/S · A/D · SPACE SOBE · C DESCE
+                  </div>
+                </div>
+              )}
               {hud.vehicleKind === 'motorcycle' && hud.vehicleSeatIndex === 0 && (
                 <div
                   className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-0.5 text-[10px] font-black tracking-wide ${
@@ -2549,7 +2815,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           {hud.phase === 'combat' && !hud.isDowned && (
             <>
               {/* Correr + Tiro Esquerdo (just below minimap/squad list matching FF PNG) */}
-              <div className="pointer-events-auto fixed left-24 sm:left-28 top-[118px] z-30 flex items-center gap-2">
+              <div
+                style={getHudItemTransformStyle(activeHudLayout, 'leftCombat')}
+                className="pointer-events-auto fixed left-24 sm:left-28 top-[118px] z-30 flex items-center gap-2"
+              >
                 <button
                   {...tapBind(() => onToggleSprint?.())}
                   className={`h-11 w-11 rounded-full border-2 flex flex-col items-center justify-center active:scale-95 touch-none shadow-lg transition-colors ${
@@ -2588,7 +2857,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
 
               {/* Left Edge Vertical: Mochila + Kit Médico */}
-              <div className="pointer-events-auto fixed left-2 bottom-[158px] z-30 flex flex-col gap-1.5">
+              <div
+                style={getHudItemTransformStyle(activeHudLayout, 'gearMed')}
+                className="pointer-events-auto fixed left-2 bottom-[158px] z-30 flex flex-col gap-1.5"
+              >
                 <button
                   {...tapBind(() => setShowGearDetail((v) => !v))}
                   className="relative h-10 w-10 rounded-full border border-white/35 bg-zinc-950/75 text-amber-300 flex flex-col items-center justify-center active:scale-95 touch-none shadow"
@@ -2617,7 +2889,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
 
               {/* Tactical Strip right above Joystick: Gel, Granada, Skill */}
-              <div className="pointer-events-auto fixed left-2 bottom-[112px] z-30 flex items-center gap-1.5">
+              <div
+                style={getHudItemTransformStyle(activeHudLayout, 'tactical')}
+                className="pointer-events-auto fixed left-2 bottom-[112px] z-30 flex items-center gap-1.5"
+              >
                 <button
                   {...tapBind(onDeployGloo)}
                   className="h-10 w-10 rounded-full border border-sky-400/60 bg-zinc-950/78 text-sky-300 flex flex-col items-center justify-center active:scale-95 touch-none shadow"
@@ -2678,6 +2953,21 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   >
                     <Hammer className="h-3.5 w-3.5" />
                     <span className="text-[7px] font-bold leading-none mt-0.5">BUILD</span>
+                  </button>
+                )}
+
+                {hud.mapId === 'sandbox' && (
+                  <button
+                    {...tapBind(() => setSandboxPanelOpen((prev) => !prev))}
+                    className={`h-10 w-10 rounded-full border flex flex-col items-center justify-center active:scale-95 touch-none shadow ${
+                      sandboxPanelOpen
+                        ? 'border-amber-200 bg-amber-500 text-zinc-950'
+                        : 'border-amber-400/80 bg-zinc-950/90 text-amber-200'
+                    }`}
+                    title="Painel Sandbox"
+                  >
+                    <Plane className="h-3.5 w-3.5" />
+                    <span className="text-[6px] font-black leading-none mt-0.5">SANDBOX</span>
                   </button>
                 )}
 
@@ -2758,6 +3048,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               onMouseLeave={() => {
                 if (joyMouseDownRef.current) resetJoystick();
               }}
+              style={getHudItemTransformStyle(activeHudLayout, 'joystick')}
               className="pointer-events-auto fixed left-2.5 bottom-2.5 z-30 h-24 w-24 rounded-full border-2 border-white/35 bg-zinc-950/50 flex items-center justify-center touch-none shadow-xl"
             >
               <div
@@ -2769,7 +3060,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
           {/* FF-Style Enlarged Right-Side Arc Touch Action Cluster */}
           <div className="pointer-events-none fixed right-2.5 bottom-2.5 z-30 h-48 w-48 touch-none">
-            {hud.isInVehicle && (
+            {hud.isInVehicle && !(hud.vehicleKind === 'plane' && hud.vehicleSeatIndex === 0) && (
               <div
                 className={`pointer-events-auto absolute right-0 -top-14 rounded-xl border bg-zinc-950/92 px-3 py-1.5 text-right flex flex-col gap-1 ${
                   hud.vehicleWheelie
@@ -2806,6 +3097,124 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   >
                     SAIR [F]
                   </button>
+                </div>
+              </div>
+            )}
+
+            {hud.isInVehicle && hud.vehicleKind === 'plane' && hud.vehicleSeatIndex === 0 && (
+              <div className="pointer-events-auto fixed right-3 bottom-3 z-30 flex flex-col items-end gap-2 touch-none">
+                <div className="rounded-xl border border-sky-400/70 bg-zinc-950/92 px-3 py-1.5 text-right flex items-center gap-3 shadow-xl">
+                  <div className="text-[10px] font-black text-sky-300">
+                    JATO · <span className="font-mono-num text-amber-300">{hud.altitude}m</span>
+                  </div>
+                  <div className="font-mono-num text-xs font-black text-white">{hud.vehicleSpeed} km/h</div>
+                  <button
+                    {...tapBind(onInteract)}
+                    className="rounded-lg bg-red-600 px-2.5 py-1 text-[10px] font-black text-white active:scale-95"
+                  >
+                    EJETAR
+                  </button>
+                </div>
+                <div className="flex items-end gap-2">
+                  <div className="flex flex-col gap-2">
+                    <button
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        onTouchPlaneThrottle?.(1);
+                      }}
+                      onPointerUp={(e) => {
+                        e.stopPropagation();
+                        onTouchPlaneThrottle?.(0);
+                      }}
+                      onPointerCancel={() => onTouchPlaneThrottle?.(0)}
+                      onPointerLeave={() => onTouchPlaneThrottle?.(0)}
+                      onTouchStart={(e) => {
+                        e.stopPropagation();
+                        onTouchPlaneThrottle?.(1);
+                      }}
+                      onTouchEnd={(e) => {
+                        e.stopPropagation();
+                        onTouchPlaneThrottle?.(0);
+                      }}
+                      className="h-14 w-16 rounded-2xl border-2 border-emerald-400/85 bg-emerald-950/85 text-emerald-100 flex flex-col items-center justify-center active:bg-emerald-500 active:scale-95 shadow-xl touch-none"
+                    >
+                      <Zap className="h-5 w-5" />
+                      <span className="text-[9px] font-black leading-none mt-0.5">ACEL</span>
+                    </button>
+                    <button
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        onTouchPlaneThrottle?.(-1);
+                      }}
+                      onPointerUp={(e) => {
+                        e.stopPropagation();
+                        onTouchPlaneThrottle?.(0);
+                      }}
+                      onPointerCancel={() => onTouchPlaneThrottle?.(0)}
+                      onPointerLeave={() => onTouchPlaneThrottle?.(0)}
+                      onTouchStart={(e) => {
+                        e.stopPropagation();
+                        onTouchPlaneThrottle?.(-1);
+                      }}
+                      onTouchEnd={(e) => {
+                        e.stopPropagation();
+                        onTouchPlaneThrottle?.(0);
+                      }}
+                      className="h-12 w-16 rounded-2xl border-2 border-amber-400/80 bg-zinc-950/85 text-amber-200 flex flex-col items-center justify-center active:bg-amber-600 active:scale-95 shadow-xl touch-none"
+                    >
+                      <span className="text-[9px] font-black leading-none">FREIO</span>
+                    </button>
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <button
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        onTouchPlaneClimb?.(1);
+                      }}
+                      onPointerUp={(e) => {
+                        e.stopPropagation();
+                        onTouchPlaneClimb?.(0);
+                      }}
+                      onPointerCancel={() => onTouchPlaneClimb?.(0)}
+                      onPointerLeave={() => onTouchPlaneClimb?.(0)}
+                      onTouchStart={(e) => {
+                        e.stopPropagation();
+                        onTouchPlaneClimb?.(1);
+                      }}
+                      onTouchEnd={(e) => {
+                        e.stopPropagation();
+                        onTouchPlaneClimb?.(0);
+                      }}
+                      className="h-16 w-16 rounded-full border-2 border-sky-300 bg-sky-600/85 text-white flex flex-col items-center justify-center active:bg-sky-400 active:scale-95 shadow-[0_0_18px_rgba(56,189,248,0.5)] touch-none"
+                    >
+                      <ArrowUp className="h-6 w-6" />
+                      <span className="text-[9px] font-black leading-none mt-0.5">SUBIR</span>
+                    </button>
+                    <button
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        onTouchPlaneClimb?.(-1);
+                      }}
+                      onPointerUp={(e) => {
+                        e.stopPropagation();
+                        onTouchPlaneClimb?.(0);
+                      }}
+                      onPointerCancel={() => onTouchPlaneClimb?.(0)}
+                      onPointerLeave={() => onTouchPlaneClimb?.(0)}
+                      onTouchStart={(e) => {
+                        e.stopPropagation();
+                        onTouchPlaneClimb?.(-1);
+                      }}
+                      onTouchEnd={(e) => {
+                        e.stopPropagation();
+                        onTouchPlaneClimb?.(0);
+                      }}
+                      className="h-16 w-16 rounded-full border-2 border-sky-400/75 bg-zinc-950/90 text-sky-200 flex flex-col items-center justify-center active:bg-sky-700 active:scale-95 shadow-xl touch-none"
+                    >
+                      <ArrowDown className="h-6 w-6" />
+                      <span className="text-[9px] font-black leading-none mt-0.5">DESCER</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -2882,11 +3291,50 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </button>
             )}
 
-            {hud.phase === 'combat' && !hud.isDowned && (
+            {hud.phase === 'combat' && !hud.isDowned && !(hud.isInVehicle && hud.vehicleKind === 'plane' && hud.vehicleSeatIndex === 0) && (
               <>
+                {/* Dedicated Mobile Hold-to-Fly Jetpack Button with Live Fuel Bar */}
+                {hud.hasJetpack && !hud.isInVehicle && (
+                  <button
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      onJetpackButton?.(true);
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      onJetpackButton?.(false);
+                    }}
+                    onPointerCancel={() => onJetpackButton?.(false)}
+                    onPointerLeave={() => onJetpackButton?.(false)}
+                    onTouchStart={(e) => {
+                      e.stopPropagation();
+                      onJetpackButton?.(true);
+                    }}
+                    onTouchEnd={(e) => {
+                      e.stopPropagation();
+                      onJetpackButton?.(false);
+                    }}
+                    className={`pointer-events-auto absolute right-1 bottom-[156px] h-14 w-14 rounded-full border-2 flex flex-col items-center justify-center active:scale-95 touch-none shadow-xl transition-all ${
+                      hud.jetpackActive
+                        ? 'border-orange-300 bg-orange-500/90 text-white shadow-[0_0_22px_rgba(249,115,22,0.85)] scale-105'
+                        : 'border-cyan-300/90 bg-zinc-950/85 text-cyan-200'
+                    }`}
+                    title="Segurar para voar com Jetpack"
+                  >
+                    <Flame className={`h-4 w-4 ${hud.jetpackActive ? 'text-yellow-100 animate-pulse' : 'text-cyan-300'}`} />
+                    <span className="text-[7px] font-black leading-none mt-0.5">JET</span>
+                    <div className="mt-0.5 h-1 w-9 overflow-hidden rounded-full bg-zinc-800">
+                      <div
+                        className={`h-full transition-all ${hud.jetpackActive ? 'bg-yellow-300' : 'bg-cyan-400'}`}
+                        style={{ width: `${Math.max(0, Math.min(100, hud.jetpackFuel ?? 0))}%` }}
+                      />
+                    </div>
+                  </button>
+                )}
                 {/* Scope / Aim Button (Upper-Left of Fire) */}
                 <button
                   {...tapBind(onToggleAim)}
+                  style={getHudItemTransformStyle(activeHudLayout, 'aim')}
                   className={`pointer-events-auto absolute right-[100px] bottom-[72px] h-12 w-12 rounded-full border-2 flex flex-col items-center justify-center active:scale-95 touch-none shadow-lg transition-colors ${
                     hud.isAiming
                       ? 'border-amber-300 bg-amber-500/45 text-amber-100'
@@ -2901,6 +3349,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 {/* Jump Button (Directly Above Fire) */}
                 <button
                   {...tapBind(onJump)}
+                  style={getHudItemTransformStyle(activeHudLayout, 'jump')}
                   className="pointer-events-auto absolute right-2 bottom-[100px] h-12 w-12 rounded-full border-2 border-white/40 bg-zinc-950/70 text-white flex flex-col items-center justify-center active:scale-95 touch-none shadow-lg"
                   title="Pular"
                 >
@@ -2911,6 +3360,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 {/* Crouch Button (Left of Fire) */}
                 <button
                   {...tapBind(() => onCrouch?.())}
+                  style={getHudItemTransformStyle(activeHudLayout, 'crouch')}
                   className={`pointer-events-auto absolute right-[100px] bottom-2 h-12 w-12 rounded-full border-2 flex flex-col items-center justify-center active:scale-95 touch-none shadow-lg transition-colors ${
                     hud.isCrouching
                       ? 'border-amber-300 bg-amber-500/45 text-amber-100'
@@ -2926,6 +3376,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 {onProne && (
                   <button
                     {...tapBind(onProne)}
+                    style={getHudItemTransformStyle(activeHudLayout, 'prone')}
                     className={`pointer-events-auto absolute right-[154px] bottom-[96px] h-11 w-11 rounded-full border-2 flex flex-col items-center justify-center active:scale-95 touch-none shadow-lg transition-colors ${
                       hud.isProne
                         ? 'border-cyan-300 bg-cyan-500/50 text-cyan-100'
@@ -2941,6 +3392,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 {/* Reload Button (Top of Arc) */}
                 <button
                   {...tapBind(() => onReload?.())}
+                  style={getHudItemTransformStyle(activeHudLayout, 'reload')}
                   className={`pointer-events-auto absolute right-[60px] bottom-[114px] h-11 w-11 rounded-full border-2 flex flex-col items-center justify-center active:scale-95 touch-none shadow-lg ${
                     hud.isReloading
                       ? 'border-amber-400 bg-amber-500/40 text-amber-200'
@@ -2958,6 +3410,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     if (hud.nearbyPrompt) onInteract();
                     else onDeployGloo();
                   })}
+                  style={getHudItemTransformStyle(activeHudLayout, 'quickGel')}
                   className={`pointer-events-auto absolute right-[148px] bottom-[38px] rounded-full border-2 flex flex-col items-center justify-center active:scale-95 touch-none shadow-lg ${
                     hud.nearbyPrompt?.category === 'finisher'
                       ? 'h-14 w-14 border-red-200 bg-gradient-to-br from-red-600 to-amber-500 text-white ring-4 ring-red-500/40 animate-pulse shadow-[0_0_20px_rgba(239,68,68,0.8)]'
@@ -3047,6 +3500,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       onFire(false);
                     }
                   }}
+                  style={getHudItemTransformStyle(activeHudLayout, 'fire')}
                   className="pointer-events-auto absolute right-1.5 bottom-1.5 h-20 w-20 rounded-full border-2 border-amber-300 bg-amber-500/85 active:scale-95 text-zinc-950 font-display font-bold shadow-2xl touch-none flex flex-col items-center justify-center ring-4 ring-amber-500/25"
                   title="Segure e arraste para atirar e mirar"
                 >
@@ -3456,6 +3910,174 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
+      {/* Live Interactive Battle HUD Button Position Editor */}
+      {editingHudLayout && (
+        <div
+          className="pointer-events-auto fixed inset-0 z-[70] bg-black/75 backdrop-blur-[2px] touch-none select-none overflow-hidden"
+          onPointerMove={handleHudDragMove}
+          onPointerUp={handleHudDragEnd}
+          onPointerCancel={handleHudDragEnd}
+        >
+          {/* Compact Top Control Bar */}
+          <div className="fixed top-2 inset-x-2 z-[75] mx-auto max-w-xl rounded-2xl border border-amber-400/50 bg-zinc-950/95 p-2.5 shadow-2xl space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Move className="h-4 w-4 text-amber-400" />
+                <span className="font-display text-xs sm:text-sm font-black text-white">
+                  ARRASTE OS BOTÕES DE BATALHA
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setDraftHudLayout({})}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[10px] font-bold text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+                >
+                  Resetar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingHudLayout(false)}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[10px] font-bold text-zinc-300 hover:bg-zinc-800 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateSettings({
+                      battleHudLayout: draftHudLayout,
+                      showTouchControls: true,
+                    });
+                    setEditingHudLayout(false);
+                  }}
+                  className="rounded-lg bg-amber-500 px-3 py-1 text-[10px] font-black text-zinc-950 hover:bg-amber-400 cursor-pointer"
+                >
+                  SALVAR
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(Object.keys(BATTLE_HUD_PRESETS) as BattleHudPresetId[]).map((pid) => (
+                <button
+                  key={pid}
+                  type="button"
+                  onClick={() => setDraftHudLayout({ ...BATTLE_HUD_PRESETS[pid].layout })}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900/90 px-2 py-1 text-[10px] font-bold text-amber-200 hover:border-amber-400/60 cursor-pointer"
+                >
+                  {BATTLE_HUD_PRESETS[pid].label}
+                </button>
+              ))}
+              <div className="ml-auto flex items-center gap-2 text-[10px] text-zinc-300">
+                <span className="font-bold text-amber-300">
+                  {BATTLE_HUD_ITEMS.find((i) => i.id === selectedHudItem)?.label}:
+                </span>
+                <input
+                  type="range"
+                  min={0.65}
+                  max={1.6}
+                  step={0.05}
+                  value={getHudItemOffset(draftHudLayout, selectedHudItem).scale}
+                  onChange={(e) => {
+                    const s = parseFloat(e.target.value);
+                    setDraftHudLayout((prev) => ({
+                      ...prev,
+                      [selectedHudItem]: {
+                        dx: prev[selectedHudItem]?.dx ?? 0,
+                        dy: prev[selectedHudItem]?.dy ?? 0,
+                        scale: s,
+                      },
+                    }));
+                  }}
+                  className="w-20 accent-amber-500"
+                />
+                <span className="font-mono-num w-8 text-right">
+                  {Math.round(getHudItemOffset(draftHudLayout, selectedHudItem).scale * 100)}%
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Draggable Real-Position Proxies */}
+          {(
+            [
+              {
+                id: 'leftCombat' as BattleHudItemId,
+                cls: 'fixed left-24 sm:left-28 top-[118px] h-12 px-3 rounded-full',
+                label: 'CORRER / TIRO E.',
+              },
+              {
+                id: 'gearMed' as BattleHudItemId,
+                cls: 'fixed left-2 bottom-[158px] h-20 w-12 rounded-2xl',
+                label: 'MOCH./KIT',
+              },
+              {
+                id: 'tactical' as BattleHudItemId,
+                cls: 'fixed left-2 bottom-[112px] h-11 px-3 rounded-full',
+                label: 'GEL · GRAN · C4',
+              },
+              {
+                id: 'joystick' as BattleHudItemId,
+                cls: 'fixed left-2.5 bottom-2.5 h-24 w-24 rounded-full',
+                label: 'ANALÓGICO',
+              },
+              {
+                id: 'aim' as BattleHudItemId,
+                cls: 'fixed right-[110px] bottom-[82px] h-12 w-12 rounded-full',
+                label: 'MIRA',
+              },
+              {
+                id: 'jump' as BattleHudItemId,
+                cls: 'fixed right-[18px] bottom-[110px] h-12 w-12 rounded-full',
+                label: 'PULO',
+              },
+              {
+                id: 'crouch' as BattleHudItemId,
+                cls: 'fixed right-[110px] bottom-[18px] h-12 w-12 rounded-full',
+                label: 'AGACH',
+              },
+              {
+                id: 'prone' as BattleHudItemId,
+                cls: 'fixed right-[164px] bottom-[106px] h-11 w-11 rounded-full',
+                label: 'DEITAR',
+              },
+              {
+                id: 'reload' as BattleHudItemId,
+                cls: 'fixed right-[70px] bottom-[124px] h-11 w-11 rounded-full',
+                label: 'RECAR',
+              },
+              {
+                id: 'quickGel' as BattleHudItemId,
+                cls: 'fixed right-[158px] bottom-[48px] h-12 w-12 rounded-full',
+                label: 'GEL',
+              },
+              {
+                id: 'fire' as BattleHudItemId,
+                cls: 'fixed right-4 bottom-4 h-20 w-20 rounded-full',
+                label: 'ATIRAR',
+              },
+            ] as const
+          ).map((item) => {
+            const active = selectedHudItem === item.id;
+            return (
+              <div
+                key={item.id}
+                onPointerDown={(e) => handleHudDragStart(item.id, e)}
+                style={getHudItemTransformStyle(draftHudLayout, item.id)}
+                className={`${item.cls} z-[72] flex items-center justify-center text-center text-[9px] font-black leading-tight cursor-grab active:cursor-grabbing border-2 border-dashed shadow-xl ${
+                  active
+                    ? 'border-amber-300 bg-amber-500/45 text-white ring-4 ring-amber-400/30'
+                    : 'border-white/70 bg-zinc-900/75 text-zinc-100'
+                }`}
+              >
+                {item.label}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {/* Pause Menu [P] */}
       {showPause && (
         <div className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
@@ -3492,6 +4114,43 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                         active
                           ? 'border-amber-400 bg-amber-500/20 text-amber-300'
                           : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <div className="flex justify-between text-xs text-zinc-300 mb-1.5">
+                <span>Precisão de Mira (Estilo FF)</span>
+                <span className="text-[10px] font-bold text-amber-400">
+                  {(settings.aimMode ?? 'padrao') === 'padrao'
+                    ? 'PADRÃO (SUBIR CAPA)'
+                    : settings.aimMode === 'precisa'
+                    ? 'PRECISA AO MIRAR'
+                    : 'CONTROLE TOTAL'}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'padrao', label: 'Padrão' },
+                    { id: 'precisa', label: 'Precisa' },
+                    { id: 'controle_total', label: 'Total' },
+                  ] as const
+                ).map((opt) => {
+                  const active = (settings.aimMode ?? 'padrao') === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      onClick={() => onUpdateSettings({ aimMode: opt.id })}
+                      className={`rounded-lg border py-1.5 text-[11px] font-bold cursor-pointer transition-colors ${
+                        active
+                          ? 'border-amber-400 bg-amber-500 text-zinc-950'
+                          : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500'
                       }`}
                     >
                       {opt.label}
@@ -3570,6 +4229,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 className="w-full accent-amber-500"
               />
             </div>
+
+            <button
+              type="button"
+              onClick={openHudEditor}
+              className="w-full flex items-center justify-center gap-2 rounded-xl border border-amber-400/70 bg-amber-500/15 py-2.5 text-xs font-extrabold text-amber-200 hover:bg-amber-500/25 active:scale-[0.98] transition-all cursor-pointer"
+            >
+              <Move className="h-4 w-4 text-amber-400" />
+              Posicionar Botões de Batalha (HUD)
+            </button>
 
             <div>
               <div className="flex justify-between text-xs text-zinc-300 mb-1">

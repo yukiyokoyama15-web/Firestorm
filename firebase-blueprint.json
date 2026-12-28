@@ -213,7 +213,7 @@
         },
         "mapId": {
           "type": "string",
-          "enum": ["bermuda", "bermuda2", "laguna"]
+          "enum": ["bermuda", "bermuda2", "laguna", "metropole", "ruina", "sandbox"]
         },
         "noBots": {
           "type": "boolean"

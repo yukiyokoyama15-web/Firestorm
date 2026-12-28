@@ -43,6 +43,8 @@ export interface TowerCollapseCallbacks {
   onCrushArea?: (x: number, y: number, z: number, radius: number, dmg: number) => void;
   onSpawnMinicubes?: (x: number, y: number, z: number, count: number, colorHex: number, power: number) => void;
   onSpawnDust?: (x: number, y: number, z: number, count: number, scaleMult: number, outward?: boolean) => void;
+  onSpawnFire?: (x: number, y: number, z: number, width: number, depth: number) => void;
+  onSpawnGroundSurge?: (x: number, y: number, z: number, radius: number, count?: number) => void;
   onBanner?: (text: string) => void;
 }
 
@@ -117,6 +119,11 @@ export class MegaTower100System {
   private rebarGeo: THREE.BufferGeometry | null = null;
   private rebarMat: THREE.Material | null = null;
   public collapseState: 'standing' | 'toppling' | 'imploding' | 'fallen' = 'standing';
+  public fireActive = false;
+  private fireFloor = 0;
+  private fireTimer = 0;
+  private fireEmitTimer = 0;
+  private fireSfxTimer = 0;
   private toppleDirX = 1;
   private toppleDirZ = 0;
   private lastPlayerX = 0;
@@ -140,6 +147,7 @@ export class MegaTower100System {
     vrz: number;
     delay: number;
     impacted: boolean;
+    settled?: boolean;
     halfH: number;
   }> = [];
 
@@ -1237,7 +1245,36 @@ export class MegaTower100System {
         if (this.collapseState !== 'standing') break;
       }
     }
+    if (this.collapseState === 'standing' && (broken > 0 || isC4 || maxDmg >= 70)) {
+      const hitFloor = Math.max(0, Math.min(this.floors - 1, Math.floor((y - this.baseY) / this.floorHeight)));
+      this.ignite(hitFloor, cb);
+    }
     return { hit, broken };
+  }
+
+  public ignite(floorIdx: number, cb?: TowerCollapseCallbacks, delaySeconds?: number): boolean {
+    if (this.collapseState !== 'standing') return false;
+    const clampedFloor = Math.max(0, Math.min(this.floors - 1, floorIdx));
+    const fy = this.baseY + clampedFloor * this.floorHeight + this.floorHeight * 0.5;
+    if (!this.fireActive) {
+      this.fireActive = true;
+      this.fireFloor = clampedFloor;
+      // 100-story skyscraper stays standing and burning dramatically instead of collapsing on first hit!
+      this.fireTimer = delaySeconds ?? 22.0 + Math.random() * 12.0;
+      this.fireEmitTimer = 0.02;
+      this.fireSfxTimer = 0.25;
+      cb?.onSpawnFire?.(this.x, fy, this.z, this.width, this.depth);
+      cb?.onSpawnDust?.(this.x, fy, this.z, 26, 2.9, true);
+      cb?.onTremor?.(0.55, 1.1);
+      cb?.onBanner?.(`ARRANHA-CÉU EM CHAMAS NO ${clampedFloor + 1}º ANDAR! (RESISTINDO AO FOGO)`);
+    } else {
+      // Extra hits intensify the inferno and accelerate eventual collapse
+      this.fireTimer = Math.max(1.5, this.fireTimer - 4.2);
+      cb?.onSpawnFire?.(this.x, fy, this.z, this.width * 1.15, this.depth * 1.15);
+      cb?.onSpawnDust?.(this.x, fy, this.z, 18, 2.5, true);
+      if (clampedFloor < this.fireFloor) this.fireFloor = clampedFloor;
+    }
+    return true;
   }
 
   public applyHammerStrike(
@@ -1308,8 +1345,15 @@ export class MegaTower100System {
         bzSum += p.z - this.z;
       }
     }
-    // Need at least 3 broken load-bearing pillars on the same floor to cause structural collapse!
+    // Need at least 3 broken load-bearing pillars on the same floor to breach structure
     if (total === 0 || broken < 3) return;
+
+    // Skyscraper doesn't drop immediately on the first structural breach: let it burn fiercely first!
+    if (!this.fireActive && broken < total - 1) {
+      this.ignite(floorIdx, cb);
+      return;
+    }
+    this.fireActive = false;
 
     const avgX = bxSum / broken;
     const avgZ = bzSum / broken;
@@ -1364,7 +1408,8 @@ export class MegaTower100System {
       this.collapseState = 'imploding';
       cb.onCollapseAudio?.(this.x, floorY + 2, this.z, 2.6);
       cb.onTremor?.(2.3, 5.5);
-      cb.onSpawnDust?.(this.x, floorY + 2.5, this.z, 22, 2.8, true);
+      cb.onSpawnDust?.(this.x, floorY + 2.5, this.z, 44, 3.6, true);
+      cb.onSpawnGroundSurge?.(this.x, this.baseY, this.z, 72, 76);
       cb.onSpawnMinicubes?.(this.x, floorY + 4, this.z, 36, 0x94a3b8, 17);
       cb.onBanner?.(`PILARES DO ${floorIdx + 1}º ANDAR DESTRUÍDOS! 100 ANDARES DESABANDO!`);
       return;
@@ -1373,7 +1418,8 @@ export class MegaTower100System {
     this.collapseState = 'toppling';
     cb.onCollapseAudio?.(this.x, floorY + 4, this.z, 2.5);
     cb.onTremor?.(1.9, 5.2);
-    cb.onSpawnDust?.(this.x + this.toppleDirX * 14, floorY + 3, this.z + this.toppleDirZ * 14, 18, 2.5, true);
+    cb.onSpawnDust?.(this.x + this.toppleDirX * 14, floorY + 3, this.z + this.toppleDirZ * 14, 38, 3.2, true);
+    cb.onSpawnGroundSurge?.(this.x, this.baseY, this.z, 68, 70);
     cb.onSpawnMinicubes?.(this.x + this.toppleDirX * 14, floorY + 3, this.z + this.toppleDirZ * 14, 30, 0x94a3b8, 15);
     cb.onBanner?.(`PILARES ROMPIDOS NO ${floorIdx + 1}º ANDAR! TORRE TOMBANDO E SE DESPEDAÇANDO!`);
   }
@@ -1429,18 +1475,18 @@ export class MegaTower100System {
 
       const frac = i / Math.max(1, segCount - 1);
       if (dropInPlace) {
-        // Straight-down heavy collapse with slight realistic outward spread & crunch rotation
+        // Real straight-down implosion: chunks pancake tightly into footprint — NO exploding outward!
         const spreadAng = Math.random() * Math.PI * 2;
-        const spreadSpd = 2.0 + Math.random() * 6.5;
+        const spreadSpd = 0.25 + Math.random() * 0.55;
         this.shatterChunks.push({
           mesh: segGroup,
           vx: Math.cos(spreadAng) * spreadSpd,
-          vy: -1.5,
+          vy: -2.4 - i * 0.14,
           vz: Math.sin(spreadAng) * spreadSpd,
-          vrx: (Math.random() - 0.5) * 0.65,
-          vry: (Math.random() - 0.5) * 0.25,
-          vrz: (Math.random() - 0.5) * 0.65,
-          delay: i * 0.12,
+          vrx: (Math.random() - 0.5) * 0.14,
+          vry: 0,
+          vrz: (Math.random() - 0.5) * 0.14,
+          delay: i * 0.085,
           impacted: false,
           halfH: bodyH * 0.48,
         });
@@ -1532,34 +1578,36 @@ export class MegaTower100System {
 
           const groundStopY = this.baseY + Math.min(ch.halfH * 0.45, 5.5);
           if (ch.mesh.position.y <= groundStopY) {
+            const impactSpeed = Math.abs(ch.vy);
             ch.mesh.position.y = groundStopY;
             ch.impacted = true;
-            ch.vx *= 0.25;
-            ch.vz *= 0.25;
-            ch.vy = 0;
+            ch.settled = false;
 
-            // Register solid climbable wreckage mound exactly where each shattered chunk slammed down!
+            // Convert vertical slam into real smooth outward ground-slide velocity!
+            const rdx = ch.mesh.position.x - this.x;
+            const rdz = ch.mesh.position.z - this.z;
+            const rAng =
+              Math.hypot(rdx, rdz) > 0.4
+                ? Math.atan2(rdz, rdx)
+                : (idx / Math.max(1, this.shatterChunks.length)) * Math.PI * 2;
+            const slideSpd = 9.5 + Math.min(22, impactSpeed * 0.42) + Math.random() * 5.0;
+            ch.vx = Math.cos(rAng) * slideSpd;
+            ch.vz = Math.sin(rAng) * slideSpd;
+            ch.vy = 0;
+            ch.vrx *= 0.25;
+            ch.vry = (Math.random() - 0.5) * 0.4;
+            ch.vrz *= 0.25;
+
             const ix = ch.mesh.position.x;
             const iz = ch.mesh.position.z;
-            const rTop = this.baseY + 4.2 + Math.random() * 4.5;
-            const rHalf = 11.5;
-            this.worldColliders.push({ minX: ix - rHalf, maxX: ix + rHalf, minZ: iz - rHalf, maxZ: iz + rHalf, minY: this.baseY, maxY: rTop });
-            this.worldDecks.push({ minX: ix - rHalf - 0.5, maxX: ix + rHalf + 0.5, minZ: iz - rHalf - 0.5, maxZ: iz + rHalf + 0.5, topY: rTop });
-
-            if (isRiderChunk) {
-              // Deposit the player safely right on top of the wreckage mound they rode down!
-              playerRideDeltaX = ix + this.riderLocalOffset.x * 0.5 - playerX;
-              playerRideDeltaY = rTop + 0.12 - playerY;
-              playerRideDeltaZ = iz + this.riderLocalOffset.z * 0.5 - playerZ;
-              this.riderChunkIdx = -1;
-              landedFromCollapse = true;
+            cb?.onSpawnMinicubes?.(ix, this.baseY + 3.5, iz, 20, 0x94a3b8, Math.min(24, 12.5 + impactSpeed * 0.25));
+            cb?.onSpawnDust?.(ix, this.baseY + 2.5, iz, 24, 3.6, true);
+            if (idx % 2 === 0) {
+              cb?.onSpawnGroundSurge?.(ix, this.baseY, iz, 64, 58);
             }
-
-            cb?.onSpawnMinicubes?.(ix, this.baseY + 3.5, iz, 12, 0x94a3b8, 18);
-            cb?.onSpawnDust?.(ix, this.baseY + 2.2, iz, 6, 2.5, true);
-            cb?.onTremor?.(1.65, 1.4);
-            cb?.onCollapseAudio?.(ix, this.baseY + 2.0, iz, 2.0);
-            cb?.onCrushArea?.(ix, this.baseY + 2.0, iz, 28, 140);
+            cb?.onTremor?.(2.4, 1.9);
+            cb?.onCollapseAudio?.(ix, this.baseY + 2.0, iz, 2.5);
+            cb?.onCrushArea?.(ix, this.baseY + 2.0, iz, 32, 165);
           } else if (isRiderChunk) {
             ch.mesh.updateMatrixWorld(true);
             nextRiderPos.copy(this.riderLocalOffset).applyMatrix4(ch.mesh.matrixWorld);
@@ -1572,6 +1620,46 @@ export class MegaTower100System {
             this.riderLocalOffset.x = THREE.MathUtils.clamp(this.riderLocalOffset.x + slideX, -this.width * 0.42, this.width * 0.42);
             this.riderLocalOffset.z = THREE.MathUtils.clamp(this.riderLocalOffset.z + slideZ, -this.depth * 0.42, this.depth * 0.42);
             ridingCollapse = true;
+          }
+        } else if (!ch.settled) {
+          // Physically slide along the ground with friction and trailing dust until coming to rest!
+          activeCount++;
+          const prevX = ch.mesh.position.x;
+          const prevZ = ch.mesh.position.z;
+          ch.mesh.position.x += ch.vx * dt;
+          ch.mesh.position.z += ch.vz * dt;
+          ch.mesh.rotation.y += ch.vry * dt;
+          const damp = Math.max(0.2, 1 - dt * 2.25);
+          ch.vx *= damp;
+          ch.vz *= damp;
+          ch.vry *= damp;
+
+          if (Math.random() < dt * 8.0) {
+            cb?.onSpawnDust?.(ch.mesh.position.x, this.baseY + 1.2, ch.mesh.position.z, 2, 2.2, false);
+          }
+          if (isRiderChunk) {
+            playerRideDeltaX = ch.mesh.position.x - prevX;
+            playerRideDeltaZ = ch.mesh.position.z - prevZ;
+            ridingCollapse = true;
+          }
+
+          if (Math.hypot(ch.vx, ch.vz) < 0.9) {
+            ch.settled = true;
+            ch.vx = 0;
+            ch.vz = 0;
+            const ix = ch.mesh.position.x;
+            const iz = ch.mesh.position.z;
+            const rTop = this.baseY + 4.2 + Math.random() * 4.5;
+            const rHalf = 11.5;
+            this.worldColliders.push({ minX: ix - rHalf, maxX: ix + rHalf, minZ: iz - rHalf, maxZ: iz + rHalf, minY: this.baseY, maxY: rTop });
+            this.worldDecks.push({ minX: ix - rHalf - 0.5, maxX: ix + rHalf + 0.5, minZ: iz - rHalf - 0.5, maxZ: iz + rHalf + 0.5, topY: rTop });
+            if (isRiderChunk) {
+              playerRideDeltaX = ix + this.riderLocalOffset.x * 0.5 - playerX;
+              playerRideDeltaY = rTop + 0.12 - playerY;
+              playerRideDeltaZ = iz + this.riderLocalOffset.z * 0.5 - playerZ;
+              this.riderChunkIdx = -1;
+              landedFromCollapse = true;
+            }
           }
         }
       }
@@ -1600,6 +1688,37 @@ export class MegaTower100System {
         ridingCollapse: false,
         landedFromCollapse: false,
       };
+    }
+
+    // 0b. Active roaring fire on the 100-story skyscraper (burns dramatically before finally imploding!)
+    if (this.fireActive && this.collapseState === 'standing') {
+      const fy = this.baseY + this.fireFloor * this.floorHeight + this.floorHeight * 0.5;
+      this.fireEmitTimer -= dt;
+      if (this.fireEmitTimer <= 0) {
+        this.fireEmitTimer = 0.16;
+        cb?.onSpawnFire?.(this.x, fy, this.z, this.width, this.depth);
+        cb?.onSpawnDust?.(this.x, fy + 2.0, this.z, 4, 2.2, false);
+      }
+      this.fireSfxTimer -= dt;
+      if (this.fireSfxTimer <= 0) {
+        this.fireSfxTimer = 0.85;
+        cb?.onPartBreakAudio?.(this.x, fy, this.z);
+        cb?.onTremor?.(0.28, 0.45);
+      }
+      this.fireTimer -= dt;
+      if (this.fireTimer <= 0) {
+        this.fireActive = false;
+        this.clearStandingPhysics();
+        this.towerBodyGroup.visible = false;
+        this.spawnShatterChunks(true);
+        this.collapseState = 'imploding';
+        cb?.onCollapseAudio?.(this.x, fy, this.z, 2.8);
+        cb?.onTremor?.(2.5, 6.0);
+        cb?.onSpawnFire?.(this.x, fy, this.z, this.width * 1.4, this.depth * 1.4);
+        cb?.onSpawnDust?.(this.x, fy, this.z, 52, 4.0, true);
+        cb?.onSpawnGroundSurge?.(this.x, this.baseY, this.z, 84, 88);
+        cb?.onBanner?.(`IMPLOSÃO NO ${this.fireFloor + 1}º ANDAR! A TORRE DE 100 ANDARES CEDEU AO FOGO!`);
+      }
     }
 
     const wasPlayerInside = this.isPlayerInsideCab(playerX, playerY, playerZ);

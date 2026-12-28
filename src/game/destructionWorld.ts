@@ -15,6 +15,7 @@ import { DestructibleBuildingSystem } from './destructibleBuildings';
 import { MegaTower100System } from './megaTower100';
 import {
   createBarrelModel,
+  createJetPlaneModel,
   createLootModel,
   createMotorcycleModel,
   createSupercarModel,
@@ -895,6 +896,60 @@ export function buildSandboxWorld(maxAnisotropy: number, seed = 7777): WorldData
   rMesh.position.set(-24, 1.5, 48);
   rMesh.rotation.x = Math.atan2(3.0, 10);
   group.add(rMesh);
+
+  // Spawn 3 Flyable Fighter Jets in Sandbox mode on a marked runway apron
+  const runwayStrip = new THREE.Mesh(
+    new THREE.PlaneGeometry(18, 120),
+    new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.85,
+      metalness: 0.08,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
+    })
+  );
+  runwayStrip.rotation.x = -Math.PI / 2;
+  runwayStrip.position.set(-48, 0.055, -20);
+  group.add(runwayStrip);
+  for (let d = -70; d <= 30; d += 14) {
+    const dash = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.9, 6.5),
+      new THREE.MeshBasicMaterial({ color: 0xfacc15, polygonOffset: true, polygonOffsetFactor: -2 })
+    );
+    dash.rotation.x = -Math.PI / 2;
+    dash.position.set(-48, 0.065, d);
+    group.add(dash);
+  }
+
+  const jetSpawns: Array<{ x: number; z: number; yaw: number; body: number; accent: number }> = [
+    { x: -24, z: -26, yaw: 0.18, body: 0x475569, accent: 0xf59e0b }, // Tactical Slate / Amber
+    { x: 24, z: -26, yaw: -0.18, body: 0x991b1b, accent: 0xfacc15 }, // Crimson Stunt Jet
+    { x: -48, z: -12, yaw: 0, body: 0x1e3a8a, accent: 0x38bdf8 },    // Airforce Blue / Cyan
+  ];
+  jetSpawns.forEach((js, idx) => {
+    const jetModel = createJetPlaneModel(js.body, js.accent);
+    jetModel.group.position.set(js.x, 0, js.z);
+    jetModel.group.rotation.y = js.yaw;
+    group.add(jetModel.group);
+    vehicles.push({
+      id: `sandbox_plane_${idx}`,
+      kind: 'plane',
+      x: js.x,
+      y: 0,
+      z: js.z,
+      yaw: js.yaw,
+      speed: 0,
+      hp: 600,
+      maxHp: 600,
+      group: jetModel.group,
+      wheels: jetModel.wheels,
+      driverId: null,
+      seats: [null, null, null, null],
+      propellers: jetModel.propellers,
+      exhaustFlames: jetModel.exhaustFlames,
+    });
+  });
 
   populateCommonProps(
     rng,

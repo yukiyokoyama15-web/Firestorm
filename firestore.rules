@@ -124,7 +124,7 @@ service cloud.firestore {
         && isValidMode(data.mode)
         && data.teamSize in ['solo', 'duo', 'squad']
         && data.difficulty in ['recruta', 'novato', 'veterano', 'mestre']
-        && data.mapId in ['bermuda', 'bermuda2', 'laguna']
+        && data.mapId in ['bermuda', 'bermuda2', 'laguna', 'metropole', 'ruina', 'sandbox']
         && data.noBots is bool
         && data.status in ['waiting', 'playing', 'finished']
         && data.isPublic is bool
@@ -209,7 +209,7 @@ service cloud.firestore {
     match /profiles/{uid} {
       allow get: if isSignedIn() && isValidId(uid);
       allow list: if isSignedIn() && existing().rankPoints is int && existing().name is string;
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(uid)
         && request.auth.uid == uid
         && incoming().keys().hasAll([
@@ -228,7 +228,7 @@ service cloud.firestore {
         && incoming().rankPoints == 1000
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerified()
+      allow update: if isSignedIn()
         && isValidId(uid)
         && isOwner(uid)
         && isValidPlayerProfile(incoming())
@@ -343,7 +343,7 @@ service cloud.firestore {
     match /rooms/{roomId} {
       allow get: if isSignedIn() && isValidId(roomId);
       allow list: if isSignedIn() && existing().isPublic == true;
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(roomId)
         && incoming().keys().hasAll([
           'code', 'name', 'hostUid', 'hostName', 'mode', 'teamSize', 'difficulty',
@@ -361,7 +361,7 @@ service cloud.firestore {
         && incoming().playerCount == 0
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerified()
+      allow update: if isSignedIn()
         && isValidId(roomId)
         && isValidGameRoom(incoming())
         && existing().status != 'finished'
@@ -411,7 +411,7 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isVerified()
+      allow delete: if isSignedIn()
         && isValidId(roomId)
         && existing().hostUid == request.auth.uid;
 
@@ -419,7 +419,7 @@ service cloud.firestore {
       match /members/{uid} {
         allow get: if isSignedIn() && isValidId(roomId) && isValidId(uid);
         allow list: if isSignedIn() && existing().uid is string;
-        allow create: if isVerified()
+        allow create: if isSignedIn()
           && isValidId(roomId)
           && isValidId(uid)
           && isOwner(uid)
@@ -436,7 +436,7 @@ service cloud.firestore {
           && incoming().uid == request.auth.uid
           && incoming().joinedAt == request.time
           && incoming().updatedAt == request.time;
-        allow update: if isVerified()
+        allow update: if isSignedIn()
           && isValidId(roomId)
           && isValidId(uid)
           && isValidRoomMember(incoming())
@@ -457,7 +457,7 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['teamId', 'updatedAt'])
             )
           );
-        allow delete: if isVerified()
+        allow delete: if isSignedIn()
           && isValidId(roomId)
           && isValidId(uid)
           && (isOwner(uid) || isRoomHost(roomId));
@@ -467,7 +467,7 @@ service cloud.firestore {
       match /messages/{messageId} {
         allow get: if isValidId(roomId) && isValidId(messageId) && isRoomMember(roomId);
         allow list: if isRoomMember(roomId) && existing().uid is string;
-        allow create: if isVerified()
+        allow create: if isSignedIn()
           && isValidId(roomId)
           && isValidId(messageId)
           && isRoomMember(roomId)
@@ -486,7 +486,7 @@ service cloud.firestore {
           && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
         allow list: if isRoomMember(roomId)
           && (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid);
-        allow create: if isVerified()
+        allow create: if isSignedIn()
           && isValidId(roomId)
           && isValidId(signalId)
           && isRoomMember(roomId)
@@ -496,7 +496,7 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(incoming().toUid));
         allow update: if false;
-        allow delete: if isVerified()
+        allow delete: if isSignedIn()
           && isValidId(roomId)
           && isValidId(signalId)
           && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);

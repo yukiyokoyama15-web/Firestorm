@@ -5987,6 +5987,230 @@ export function createC4Model(): { group: THREE.Group; ledMat: THREE.MeshBasicMa
   return { group, ledMat };
 }
 
+export function createJetPlaneModel(
+  bodyColor = 0x475569,
+  accentColor = 0xf59e0b
+): { group: THREE.Group; wheels: THREE.Group[]; propellers: THREE.Object3D[]; exhaustFlames: THREE.Mesh[] } {
+  const group = new THREE.Group();
+  const wheels: THREE.Group[] = [];
+  const propellers: THREE.Object3D[] = [];
+  const exhaustFlames: THREE.Mesh[] = [];
+
+  const bodyMat = new THREE.MeshStandardMaterial({ color: bodyColor, roughness: 0.42, metalness: 0.58 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.35, metalness: 0.45 });
+  const darkMetalMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5, metalness: 0.82 });
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.88, metalness: 0.08 });
+  const chromeMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.22, metalness: 0.92 });
+  const canopyMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0369a1,
+    emissiveIntensity: 0.35,
+    roughness: 0.08,
+    metalness: 0.88,
+    transparent: true,
+    opacity: 0.78,
+  });
+  const afterburnerOuterMat = new THREE.MeshBasicMaterial({
+    color: 0xf97316,
+    transparent: true,
+    opacity: 0.85,
+  });
+  const afterburnerInnerMat = new THREE.MeshBasicMaterial({
+    color: 0xbae6fd,
+    transparent: true,
+    opacity: 0.95,
+  });
+  const missileMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.35, metalness: 0.4 });
+  const redTipMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+  const greenTipMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
+
+  // Lift root so landing gear bottom rests at y = 0
+  const airframe = new THREE.Group();
+  airframe.position.y = 1.15;
+  group.add(airframe);
+
+  // 1. Sculpted Central Fuselage (+Z = forward)
+  const midHull = new THREE.Mesh(createRoundedBoxGeometry(1.55, 0.96, 6.4, 0.26, 2), bodyMat);
+  midHull.position.set(0, 0.08, -0.4);
+  midHull.castShadow = true;
+  airframe.add(midHull);
+
+  const spine = new THREE.Mesh(createRoundedBoxGeometry(0.72, 0.42, 4.4, 0.16, 2), accentMat);
+  spine.position.set(0, 0.62, -1.05);
+  airframe.add(spine);
+
+  // Sleek tapered nose cone
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.74, 3.6, 14), darkMetalMat);
+  nose.rotation.x = Math.PI / 2;
+  nose.scale.set(0.95, 1.0, 0.72);
+  nose.position.set(0, 0.04, 4.55);
+  nose.castShadow = true;
+  airframe.add(nose);
+
+  const pitot = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.04, 0.85, 6), chromeMat);
+  pitot.rotation.x = Math.PI / 2;
+  pitot.position.set(0, 0.04, 6.72);
+  airframe.add(pitot);
+
+  // 2. Bubble Cockpit Canopy with Metal Frame
+  const canopy = new THREE.Mesh(new THREE.SphereGeometry(0.62, 16, 12), canopyMat);
+  canopy.scale.set(0.88, 0.74, 2.35);
+  canopy.position.set(0, 0.66, 1.85);
+  airframe.add(canopy);
+
+  const canopyFrame = new THREE.Mesh(new THREE.TorusGeometry(0.54, 0.045, 6, 14), darkMetalMat);
+  canopyFrame.position.set(0, 0.56, 2.2);
+  canopyFrame.scale.set(0.98, 0.72, 1);
+  airframe.add(canopyFrame);
+
+  // 3. Side Air Intakes + Spinning Turbofan Disks
+  [-0.96, 0.96].forEach((ix) => {
+    const intake = new THREE.Mesh(createRoundedBoxGeometry(0.56, 0.58, 3.2, 0.12, 1), darkMetalMat);
+    intake.position.set(ix, -0.02, 0.55);
+    airframe.add(intake);
+
+    const fan = new THREE.Group();
+    fan.position.set(ix, -0.02, 2.12);
+    const blade1 = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.07, 0.04), chromeMat);
+    const blade2 = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.42, 0.04), chromeMat);
+    fan.add(blade1, blade2);
+    airframe.add(fan);
+    propellers.push(fan);
+  });
+
+  // 4. Swept Delta Main Wings (ExtrudeGeometry with bevel)
+  const wingShape = new THREE.Shape();
+  wingShape.moveTo(0.65, 1.3);
+  wingShape.lineTo(5.6, -1.8);
+  wingShape.lineTo(5.6, -2.55);
+  wingShape.lineTo(0.65, -2.35);
+  wingShape.closePath();
+
+  const wingGeo = new THREE.ExtrudeGeometry(wingShape, {
+    depth: 0.14,
+    bevelEnabled: true,
+    bevelThickness: 0.04,
+    bevelSize: 0.04,
+    bevelSegments: 2,
+  });
+  wingGeo.rotateX(-Math.PI / 2);
+
+  const rightWing = new THREE.Mesh(wingGeo, bodyMat);
+  rightWing.position.set(0, -0.06, 0.2);
+  rightWing.castShadow = true;
+  airframe.add(rightWing);
+
+  const leftWing = rightWing.clone();
+  leftWing.scale.x = -1;
+  airframe.add(leftWing);
+
+  // Wing Accent Stripes & Nav Lights
+  [-1, 1].forEach((side) => {
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.21, 0.55), accentMat);
+    stripe.position.set(side * 3.15, 0.01, -0.85);
+    stripe.rotation.y = side * 0.52;
+    airframe.add(stripe);
+
+    const navLight = new THREE.Mesh(
+      new THREE.SphereGeometry(0.11, 8, 8),
+      side < 0 ? redTipMat : greenTipMat
+    );
+    navLight.position.set(side * 5.65, 0.02, -2.05);
+    airframe.add(navLight);
+
+    // Under-wing Air-to-Ground Missiles
+    [2.55, 4.15].forEach((mx) => {
+      const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.26, 0.8), darkMetalMat);
+      pylon.position.set(side * mx, -0.22, -0.75 - mx * 0.22);
+      const missileBody = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 1.85, 8), missileMat);
+      missileBody.rotation.x = Math.PI / 2;
+      missileBody.position.set(side * mx, -0.4, -0.65 - mx * 0.22);
+      const mTip = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.34, 8), redTipMat);
+      mTip.rotation.x = Math.PI / 2;
+      mTip.position.set(side * mx, -0.4, 0.44 - mx * 0.22);
+      airframe.add(pylon, missileBody, mTip);
+    });
+  });
+
+  // 5. Horizontal Stabilizers & Twin Canted Vertical Tail Fins
+  const stabShape = new THREE.Shape();
+  stabShape.moveTo(0.45, 0.6);
+  stabShape.lineTo(2.4, -0.8);
+  stabShape.lineTo(2.4, -1.35);
+  stabShape.lineTo(0.45, -1.1);
+  stabShape.closePath();
+  const stabGeo = new THREE.ExtrudeGeometry(stabShape, { depth: 0.09, bevelEnabled: false });
+  stabGeo.rotateX(-Math.PI / 2);
+  const stabR = new THREE.Mesh(stabGeo, bodyMat);
+  stabR.position.set(0, -0.02, -3.2);
+  const stabL = stabR.clone();
+  stabL.scale.x = -1;
+  airframe.add(stabR, stabL);
+
+  const finShape = new THREE.Shape();
+  finShape.moveTo(0, 0);
+  finShape.lineTo(-1.35, 1.95);
+  finShape.lineTo(-2.15, 1.95);
+  finShape.lineTo(-1.95, 0);
+  finShape.closePath();
+  const finGeo = new THREE.ExtrudeGeometry(finShape, { depth: 0.1, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.02, bevelSegments: 1 });
+  finGeo.rotateY(-Math.PI / 2);
+  [-0.78, 0.78].forEach((fx) => {
+    const fin = new THREE.Mesh(finGeo, accentMat);
+    fin.position.set(fx, 0.35, -2.55);
+    fin.rotation.z = fx < 0 ? 0.24 : -0.24;
+    fin.castShadow = true;
+    airframe.add(fin);
+  });
+
+  // 6. Twin Jet Exhaust Nozzles + Dynamic Afterburner Cones
+  [-0.44, 0.44].forEach((ex) => {
+    const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.38, 0.9, 12), darkMetalMat);
+    nozzle.rotation.x = Math.PI / 2;
+    nozzle.position.set(ex, 0.05, -3.9);
+    airframe.add(nozzle);
+
+    const flameOuter = new THREE.Mesh(new THREE.ConeGeometry(0.28, 2.6, 10), afterburnerOuterMat);
+    flameOuter.rotation.x = -Math.PI / 2;
+    flameOuter.position.set(ex, 0.05, -5.55);
+    flameOuter.visible = false;
+    airframe.add(flameOuter);
+
+    const flameInner = new THREE.Mesh(new THREE.ConeGeometry(0.15, 1.65, 8), afterburnerInnerMat);
+    flameInner.rotation.x = -Math.PI / 2;
+    flameInner.position.set(ex, 0.05, -5.05);
+    flameInner.visible = false;
+    airframe.add(flameInner);
+
+    exhaustFlames.push(flameOuter, flameInner);
+  });
+
+  // 7. Tricycle Landing Gear Wheels (resting flush at y = 0)
+  const wheelCoords: Array<[number, number, number]> = [
+    [0, 0.26, 2.65],
+    [-1.4, 0.3, -1.2],
+    [1.4, 0.3, -1.2],
+  ];
+  wheelCoords.forEach(([wx, wy, wz]) => {
+    const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.92, 6), chromeMat);
+    strut.position.set(wx, wy + 0.45, wz);
+    group.add(strut);
+
+    const wGroup = new THREE.Group();
+    wGroup.position.set(wx, wy, wz);
+    const tire = new THREE.Mesh(new THREE.CylinderGeometry(wy, wy, 0.2, 12), tireMat);
+    tire.rotation.z = Math.PI / 2;
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(wy * 0.5, wy * 0.5, 0.22, 8), chromeMat);
+    rim.rotation.z = Math.PI / 2;
+    wGroup.add(tire, rim);
+    group.add(wGroup);
+    wheels.push(wGroup);
+  });
+
+  return { group, wheels, propellers, exhaustFlames };
+}
+
+
 
 
 

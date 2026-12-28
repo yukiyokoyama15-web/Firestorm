@@ -22,6 +22,7 @@ import {
   FirebaseUser,
   handleFirestoreError,
   OperationType,
+  signInAnonymouslyFirebase,
   signInWithEmailPasswordFirebase,
   signInWithGoogleFirebase,
   signOutFirebase,
@@ -248,7 +249,11 @@ export async function ensureFirebaseProfile(
   const nick = fallbackNick;
   const inferredProvider: ServerUser['provider'] =
     options?.provider ||
-    (fbUser.providerData?.some((p) => p.providerId === 'google.com') ? 'google' : 'account');
+    (fbUser.isAnonymous
+      ? 'guest'
+      : fbUser.providerData?.some((p) => p.providerId === 'google.com')
+      ? 'google'
+      : 'account');
   const avatarUrl = (fbUser.photoURL || '').slice(0, 512);
   const numericId = deriveNumericId(uid);
   const email = (fbUser.email || '').slice(0, 254);
@@ -270,12 +275,14 @@ export async function ensureFirebaseProfile(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    batch.set(doc(db, 'usersPrivate', uid), {
-      uid,
-      email,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    if (!fbUser.isAnonymous) {
+      batch.set(doc(db, 'usersPrivate', uid), {
+        uid,
+        email,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
     await batch.commit();
     return {
       uid,
@@ -291,7 +298,7 @@ export async function ensureFirebaseProfile(
       createdAt: Date.now(),
     };
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `${profilePath}+${privatePath}`);
+    handleFirestoreError(err, OperationType.WRITE, fbUser.isAnonymous ? profilePath : `${profilePath}+${privatePath}`);
   }
 }
 
@@ -330,6 +337,15 @@ export async function loginWithFirebaseAccount(
   const email = nicknameToSyntheticEmail(check.normalized);
   const fbUser = await signInWithEmailPasswordFirebase(email, password);
   return ensureFirebaseProfile(fbUser, { preferredNick: check.normalized, provider: 'account' });
+}
+
+export async function loginAsFirebaseGuest(preferredNick?: string): Promise<ServerUser> {
+  const fbUser = auth.currentUser?.isAnonymous
+    ? auth.currentUser
+    : await signInAnonymouslyFirebase();
+  const guestTag = deriveNumericId(fbUser.uid).slice(-4);
+  const nick = sanitizeNick(preferredNick || `Convidado_${guestTag}`);
+  return ensureFirebaseProfile(fbUser, { preferredNick: nick, provider: 'guest' });
 }
 
 export async function logoutFromFirebase(): Promise<void> {
@@ -387,19 +403,20 @@ export async function recordFirebaseMatchResult(payload: {
     );
     const nextRp = Math.max(0, Math.min(100000, cur.rankPoints + rpDelta));
 
-    const reportRef = doc(collection(db, 'matchReports'));
     const batch = writeBatch(db);
-    batch.set(reportRef, {
-      uid,
-      kills,
-      damageDealt,
-      booyah,
-      placement,
-      mode: payload.mode,
-      rpDelta,
-      abandoned: Boolean(payload.abandoned),
-      createdAt: serverTimestamp(),
-    });
+    if (!fbUser.isAnonymous) {
+      const reportRef = doc(collection(db, 'matchReports'));
+      batch.set(reportRef, {
+        uid,
+        kills,
+        damageDealt,
+        booyah,
+        placement,
+        mode: payload.mode,
+        rpDelta,
+        createdAt: serverTimestamp(),
+      });
+    }
     batch.update(profileRef, {
       kills: cur.kills + kills,
       booyahs: cur.booyahs + (booyah ? 1 : 0),
@@ -1068,6 +1085,20 @@ export async function startFirebaseRoomMatch(
   const maxPlayers = params.mode === 'gladiadores' ? 2 : params.mode === 'treinamento' ? 20 : 61;
 
   try {
+    const rSnap = await getDoc(roomRef);
+    if (!rSnap.exists()) {
+      throw new Error('A sala não existe mais. Atualize a lista de salas.');
+    }
+    const rData = rSnap.data() as Record<string, unknown>;
+    const existingHostUid = typeof rData.hostUid === 'string' ? rData.hostUid : '';
+    const existingHostName = typeof rData.hostName === 'string' ? rData.hostName : 'Host';
+    const isPresetRoom = DEFAULT_PUBLIC_ROOMS.some((p) => p.id === cleanRoomId);
+    if (!isPresetRoom && existingHostUid && existingHostUid !== uid) {
+      const hostMemberSnap = await getDoc(doc(db, 'rooms', cleanRoomId, 'members', existingHostUid)).catch(() => null);
+      if (hostMemberSnap && hostMemberSnap.exists()) {
+        throw new Error(`Aguarde o líder da sala (${existingHostName}) iniciar a partida.`);
+      }
+    }
     await updateDoc(roomRef, {
       hostUid: uid,
       hostName: sanitizeNick(hostName),
@@ -1085,6 +1116,9 @@ export async function startFirebaseRoomMatch(
     });
     return { planeAngle, zoneSeed, matchToken };
   } catch (err) {
+    if (err instanceof Error && (err.message.startsWith('Aguarde o líder') || err.message.startsWith('A sala não existe'))) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.UPDATE, `rooms/${cleanRoomId}`);
   }
 }
@@ -1282,40 +1316,70 @@ export function subscribeFirebaseRtcSignals(
     limit(50)
   );
   const processedIds = new Set<string>();
+  let disposed = false;
+  let unsubCurrent: (() => void) | null = null;
+  let retryTimer: number | null = null;
+  let retries = 0;
 
-  return onSnapshot(
-    signalsQ,
-    (snap) => {
-      snap.docChanges().forEach((chg) => {
-        if (chg.type !== 'added') return;
-        if (processedIds.has(chg.doc.id)) return;
-        processedIds.add(chg.doc.id);
-        const d = chg.doc.data() as Record<string, unknown>;
-        const kind = d.kind === 'offer' || d.kind === 'answer' || d.kind === 'ice' ? d.kind : null;
-        if (!kind || typeof d.fromUid !== 'string' || typeof d.payload !== 'string') return;
-        let parsed: unknown = null;
-        try {
-          parsed = JSON.parse(d.payload);
-        } catch {
-          parsed = null;
+  const attach = () => {
+    if (disposed || !auth.currentUser) return;
+    unsubCurrent = onSnapshot(
+      signalsQ,
+      (snap) => {
+        retries = 0;
+        snap.docChanges().forEach((chg) => {
+          if (chg.type !== 'added') return;
+          if (processedIds.has(chg.doc.id)) return;
+          processedIds.add(chg.doc.id);
+          const d = chg.doc.data() as Record<string, unknown>;
+          const kind = d.kind === 'offer' || d.kind === 'answer' || d.kind === 'ice' ? d.kind : null;
+          if (!kind || typeof d.fromUid !== 'string' || typeof d.payload !== 'string') return;
+          let parsed: unknown = null;
+          try {
+            parsed = JSON.parse(d.payload);
+          } catch {
+            parsed = null;
+          }
+          if (parsed !== null) {
+            onSignal({
+              id: chg.doc.id,
+              fromUid: String(d.fromUid),
+              fromName: String(d.fromName || 'Jogador'),
+              toUid: cleanMyUid,
+              kind,
+              payload: parsed,
+            });
+          }
+          void deleteDoc(chg.doc.ref).catch(() => {});
+        });
+      },
+      (err) => {
+        console.warn('Firebase RTC signal subscription error:', err);
+        unsubCurrent?.();
+        unsubCurrent = null;
+        if (!disposed && retries < 6 && auth.currentUser) {
+          const waitMs = Math.min(8000, 700 * Math.pow(2, retries));
+          retries += 1;
+          retryTimer = window.setTimeout(() => {
+            retryTimer = null;
+            attach();
+          }, waitMs);
         }
-        if (parsed !== null) {
-          onSignal({
-            id: chg.doc.id,
-            fromUid: String(d.fromUid),
-            fromName: String(d.fromName || 'Jogador'),
-            toUid: cleanMyUid,
-            kind,
-            payload: parsed,
-          });
-        }
-        void deleteDoc(chg.doc.ref).catch(() => {});
-      });
-    },
-    (err) => {
-      console.warn('Firebase RTC signal subscription error:', err);
+      }
+    );
+  };
+
+  attach();
+
+  return () => {
+    disposed = true;
+    if (retryTimer !== null) {
+      window.clearTimeout(retryTimer);
+      retryTimer = null;
     }
-  );
+    unsubCurrent?.();
+    unsubCurrent = null;
+  };
 }
 
 export async function sendFirebaseRoomInvite(params: {
