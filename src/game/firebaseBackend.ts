@@ -475,26 +475,35 @@ export async function recordFirebaseMatchResult(payload: {
   }
 }
 
+function isGhostGuestProfile(data: Record<string, unknown>): boolean {
+  const provider = String(data.provider || '');
+  const name = String(data.name || '').trim();
+  return provider === 'guest' || /^Convidado_\d{4}$/i.test(name);
+}
+
 export async function fetchFirebaseLeaderboard(): Promise<LeaderboardEntry[]> {
   if (!auth.currentUser) return [];
   const path = 'profiles';
   try {
-    const q = query(collection(db, path), orderBy('rankPoints', 'desc'), limit(50));
+    const q = query(collection(db, path), orderBy('rankPoints', 'desc'), limit(80));
     const snaps = await getDocs(q);
-    return snaps.docs.map((d) => {
-      const data = d.data() as Record<string, unknown>;
-      return {
-        uid: d.id,
-        numericId: String(data.numericId || ''),
-        name: String(data.name || 'Jogador'),
-        provider: (data.provider as LeaderboardEntry['provider']) || 'google',
-        avatarUrl: String(data.avatarUrl || ''),
-        kills: Number(data.kills) || 0,
-        booyahs: Number(data.booyahs) || 0,
-        matches: Number(data.matches) || 0,
-        rankPoints: Number(data.rankPoints) || 1000,
-      };
-    });
+    return snaps.docs
+      .filter((d) => !isGhostGuestProfile(d.data() as Record<string, unknown>))
+      .slice(0, 50)
+      .map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          uid: d.id,
+          numericId: String(data.numericId || ''),
+          name: String(data.name || 'Jogador'),
+          provider: (data.provider as LeaderboardEntry['provider']) || 'google',
+          avatarUrl: String(data.avatarUrl || ''),
+          kills: Number(data.kills) || 0,
+          booyahs: Number(data.booyahs) || 0,
+          matches: Number(data.matches) || 0,
+          rankPoints: Number(data.rankPoints) || 1000,
+        };
+      });
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -521,7 +530,7 @@ export async function searchFirebasePlayers(searchText: string): Promise<FriendP
   const isPureNumeric = norm.length > 0 && /^[0-9\s-]+$/.test(norm);
 
   try {
-    const baseQuery = query(collection(db, 'profiles'), orderBy('rankPoints', 'desc'), limit(100));
+    const baseQuery = query(collection(db, 'profiles'), orderBy('rankPoints', 'desc'), limit(120));
     const exactIdPromise =
       digitsOnly.length >= 6
         ? getDocs(query(collection(db, 'profiles'), where('numericId', '==', digitsOnly), limit(10))).catch(
@@ -547,7 +556,9 @@ export async function searchFirebasePlayers(searchText: string): Promise<FriendP
       if (!snap) return;
       for (const d of snap.docs) {
         if (d.id === fbUser.uid || seen.has(d.id)) continue;
-        seen.set(d.id, d.data() as Record<string, unknown>);
+        const data = d.data() as Record<string, unknown>;
+        if (isGhostGuestProfile(data)) continue;
+        seen.set(d.id, data);
       }
     };
     addSnap(idSnap);
@@ -629,30 +640,20 @@ export async function fetchFirebaseFriends(): Promise<{
     const [fA, fB, reqIn, reqOut] = await Promise.all([
       getDocs(query(collection(db, 'friendships'), where('uidA', '==', uid), limit(50))),
       getDocs(query(collection(db, 'friendships'), where('uidB', '==', uid), limit(50))),
-      getDocs(
-        query(
-          collection(db, 'friendRequests'),
-          where('toUid', '==', uid),
-          where('status', '==', 'pending'),
-          limit(30)
-        )
-      ),
-      getDocs(
-        query(
-          collection(db, 'friendRequests'),
-          where('fromUid', '==', uid),
-          where('status', '==', 'pending'),
-          limit(30)
-        )
-      ),
+      getDocs(query(collection(db, 'friendRequests'), where('toUid', '==', uid), limit(50))),
+      getDocs(query(collection(db, 'friendRequests'), where('fromUid', '==', uid), limit(50))),
     ]);
 
     const friendUids = new Set<string>();
     fA.docs.forEach((d) => friendUids.add(String(d.data().uidB)));
     fB.docs.forEach((d) => friendUids.add(String(d.data().uidA)));
 
-    const incomingUids = reqIn.docs.map((d) => String(d.data().fromUid));
-    const sentUids = reqOut.docs.map((d) => String(d.data().toUid));
+    const incomingUids = reqIn.docs
+      .filter((d) => d.data().status === 'pending')
+      .map((d) => String(d.data().fromUid));
+    const sentUids = reqOut.docs
+      .filter((d) => d.data().status === 'pending')
+      .map((d) => String(d.data().toUid));
 
     const loadProfiles = async (uids: string[]): Promise<FriendProfile[]> => {
       const unique = Array.from(new Set(uids)).filter((id) => id && id !== uid).slice(0, 30);
@@ -938,6 +939,18 @@ export async function fetchFirebaseRooms(): Promise<OnlineRoomSummary[]> {
   }
 }
 
+export async function fetchFirebaseRoomById(roomId: string): Promise<OnlineRoomSummary | null> {
+  if (!auth.currentUser || !roomId.trim()) return null;
+  const cleanRoomId = sanitizeId(roomId.trim());
+  try {
+    const snap = await getDoc(doc(db, 'rooms', cleanRoomId));
+    if (!snap.exists()) return null;
+    return mapRoomDocToSummary(snap.id, snap.data() as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
+
 export async function createFirebaseRoom(params: {
   name: string;
   hostName: string;
@@ -953,7 +966,8 @@ export async function createFirebaseRoom(params: {
   const roomRef = doc(collection(db, 'rooms'));
   const code = generateRoomCode();
   const maxPlayers = params.mode === 'gladiadores' ? 2 : params.mode === 'treinamento' ? 20 : 61;
-  const cleanName = (params.name || 'Sala Firebase').trim().slice(0, ROOM_NAME_MAX) || 'Sala Firebase';
+  const trimmedName = (params.name || '').trim().slice(0, ROOM_NAME_MAX);
+  const cleanName = trimmedName.length >= 2 ? trimmedName : 'Sala Online';
   try {
     await setDoc(roomRef, {
       code,
@@ -1038,6 +1052,8 @@ export async function joinFirebaseRoom(
       if (!rSnap.exists()) return;
     }
     const roomData = rSnap.data() as Record<string, unknown>;
+    const isPresetRoom = DEFAULT_PUBLIC_ROOMS.some((p) => p.id === cleanRoomId);
+    const currentCount = Number(roomData.playerCount) || 0;
     const batch = writeBatch(db);
     if (mSnap.exists()) {
       batch.update(memRef, {
@@ -1049,12 +1065,17 @@ export async function joinFirebaseRoom(
         ready: true,
         updatedAt: serverTimestamp(),
       });
-      if (Number(roomData.playerCount) === 0) {
+      if (
+        currentCount === 0 ||
+        (roomData.status === 'playing' &&
+          currentCount <= 1 &&
+          (roomData.hostUid === uid || isPresetRoom))
+      ) {
         batch.update(roomRef, {
           hostUid: uid,
           hostName: sanitizeNick(player.name),
           status: 'waiting',
-          playerCount: 1,
+          playerCount: Math.max(1, currentCount),
           updatedAt: serverTimestamp(),
         });
       }
@@ -1554,14 +1575,18 @@ export async function sendFirebaseRoomInvite(params: {
   const fbUser = auth.currentUser;
   if (!fbUser) return;
   const invRef = doc(collection(db, 'invites'));
+  const rawCode = (params.roomCode || 'SALA').trim().slice(0, 10);
+  const safeCode = rawCode.length >= 4 ? rawCode : rawCode.padEnd(4, '0');
+  const rawRoomName = (params.roomName || '').trim().slice(0, ROOM_NAME_MAX);
+  const safeRoomName = rawRoomName.length >= 2 ? rawRoomName : 'Sala Online';
   try {
     await setDoc(invRef, {
       fromUid: sanitizeId(fbUser.uid),
       fromName: sanitizeNick(params.fromName),
       toUid: sanitizeId(params.toUid),
       roomId: sanitizeId(params.roomId),
-      roomCode: params.roomCode.slice(0, 10),
-      roomName: params.roomName.slice(0, ROOM_NAME_MAX),
+      roomCode: safeCode,
+      roomName: safeRoomName,
       mode: params.mode,
       status: 'pending',
       createdAt: serverTimestamp(),
@@ -1572,14 +1597,26 @@ export async function sendFirebaseRoomInvite(params: {
   }
 }
 
+export async function respondFirebaseRoomInvite(inviteId: string, accept: boolean): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || fbUser.isAnonymous || !inviteId.trim()) return;
+  try {
+    await updateDoc(doc(db, 'invites', sanitizeId(inviteId.trim())), {
+      status: accept ? 'accepted' : 'declined',
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // ignore if already resolved or removed
+  }
+}
+
 export function subscribeFirebaseInvites(onInvite: (inv: RoomInvite) => void): () => void {
   const fbUser = auth.currentUser;
   if (!fbUser) return () => {};
   const q = query(
     collection(db, 'invites'),
     where('toUid', '==', sanitizeId(fbUser.uid)),
-    where('status', '==', 'pending'),
-    limit(10)
+    limit(25)
   );
   return onSnapshot(
     q,
@@ -1587,6 +1624,7 @@ export function subscribeFirebaseInvites(onInvite: (inv: RoomInvite) => void): (
       snap.docChanges().forEach((chg) => {
         if (chg.type !== 'added') return;
         const d = chg.doc.data() as Record<string, unknown>;
+        if (d.status !== 'pending') return;
         onInvite({
           id: chg.doc.id,
           fromUid: String(d.fromUid || ''),

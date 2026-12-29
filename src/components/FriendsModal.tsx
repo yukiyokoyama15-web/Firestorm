@@ -406,11 +406,21 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
                           <div className="flex items-center gap-1.5 text-[10px] text-zinc-400">
                             <span className="font-mono-num">ID {f.numericId}</span>
                             <span>·</span>
-                            <span className={f.online ? 'text-emerald-400 font-semibold' : 'text-zinc-500'}>
+                            <span
+                              className={
+                                f.online
+                                  ? 'text-emerald-400 font-semibold'
+                                  : auth.currentUser
+                                  ? 'text-sky-400 font-medium'
+                                  : 'text-zinc-500'
+                              }
+                            >
                               {f.online
                                 ? f.roomCode
                                   ? `Sala #${f.roomCode}`
                                   : 'Online'
+                                : auth.currentUser
+                                ? 'Convite ao vivo'
                                 : 'Offline'}
                             </span>
                           </div>
@@ -418,7 +428,7 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {f.online && (
+                        {(f.online || Boolean(auth.currentUser)) && (
                           <button
                             onClick={() => handleInvite(f)}
                             disabled={!activeRoom || sentInvite}

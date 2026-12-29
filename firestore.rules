@@ -208,7 +208,7 @@ service cloud.firestore {
     // --- Public Player Profiles (No PII) ---
     match /profiles/{uid} {
       allow get: if isSignedIn() && isValidId(uid);
-      allow list: if isSignedIn() && existing().rankPoints is int && existing().name is string;
+      allow list: if isSignedIn();
       allow create: if isSignedIn()
         && isValidId(uid)
         && request.auth.uid == uid
@@ -418,7 +418,7 @@ service cloud.firestore {
       // --- Room Members Subcollection (Master Gate source of truth) ---
       match /members/{uid} {
         allow get: if isSignedIn() && isValidId(roomId) && isValidId(uid);
-        allow list: if isSignedIn() && existing().uid is string;
+        allow list: if isSignedIn() && isValidId(roomId);
         allow create: if isSignedIn()
           && isValidId(roomId)
           && isValidId(uid)
@@ -466,7 +466,7 @@ service cloud.firestore {
       // --- Room Chat Subcollection (Master Gate: must be room member) ---
       match /messages/{messageId} {
         allow get: if isValidId(roomId) && isValidId(messageId) && isRoomMember(roomId);
-        allow list: if isRoomMember(roomId) && existing().uid is string;
+        allow list: if isValidId(roomId) && isRoomMember(roomId);
         allow create: if isSignedIn()
           && isValidId(roomId)
           && isValidId(messageId)

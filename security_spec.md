@@ -8,7 +8,7 @@
 5. **Immutable Fields & Timestamps**: `uid`, `createdAt`, `hostUid`, `fromUid`, `toUid` cannot be changed on update; `createdAt` and `updatedAt` must equal `request.time`.
 6. **Anti-Shadow / Bounded Arrays**: Every `create` checks `keys().hasAll(...) && keys().hasOnly(...)`; every `update` checks `affectedKeys().hasOnly(...)`; `friendships.uids` is strictly bounded to `.size() == 2` with string elements.
 7. **Match Report Integrity**: `matchReports` are immutable (`allow update, delete: if false`) with realistic per-match caps (`kills <= 60`, `damageDealt <= 30000`, `-100 <= rpDelta <= 120`).
-8. **Secure List Queries**: `friendRequests`, `friendships`, `invites`, `matchReports`, and `signals` enforce `resource.data` identity predicates in `allow list`.
+8. **Secure List Queries**: Authenticated `profiles` and `rooms/{roomId}/members` list queries gate on `isSignedIn()`, `rooms/{roomId}/messages` gates on `isRoomMember(roomId)`, and `friendRequests`, `friendships`, `invites`, `matchReports`, and `signals` enforce `resource.data` identity predicates in `allow list`.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Ghost Field on Profile Create**: `{ ...validProfile, "isAdmin": true }` -> **DENIED** (`hasOnly`).

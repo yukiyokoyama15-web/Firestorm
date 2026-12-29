@@ -1700,9 +1700,12 @@ async function startServer() {
             requestIncoming: false,
           };
 
+    const isGhostGuest = (u: StoredUser) =>
+      u.provider === 'guest' || /^Convidado_\d{4}$/i.test((u.name || '').trim());
+
     if (!rawQ) {
       const suggested = Object.values(db.users)
-        .filter((u) => !me || u.uid !== me.uid)
+        .filter((u) => (!me || u.uid !== me.uid) && !isGhostGuest(u))
         .sort((a, b) => Number(isUserOnline(b.uid)) - Number(isUserOnline(a.uid)) || b.rankPoints - a.rankPoints)
         .slice(0, 20)
         .map(mapProfile);
@@ -1714,7 +1717,7 @@ async function startServer() {
     const nameKey = normalizeNickKey(rawQ);
     const matches = Object.values(db.users)
       .filter((u) => {
-        if (me && u.uid === me.uid) return false;
+        if ((me && u.uid === me.uid) || isGhostGuest(u)) return false;
         const numId = u.numericId || deriveNumericId(u.uid);
         if (digitsOnly.length >= 1 && numId.includes(digitsOnly)) return true;
         if (nameKey && normalizeNickKey(u.name).includes(nameKey)) return true;
@@ -2370,6 +2373,7 @@ async function startServer() {
   // Global Ranking Leaderboard
   app.get('/api/leaderboard', (_req, res) => {
     const top = Object.values(db.users)
+      .filter((u) => u.provider !== 'guest' && !/^Convidado_\d{4}$/i.test((u.name || '').trim()))
       .sort((a, b) => b.rankPoints - a.rankPoints || b.kills - a.kills)
       .slice(0, 20)
       .map((u) => ({

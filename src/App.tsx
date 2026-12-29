@@ -47,6 +47,7 @@ import {
   ensureDefaultFirebaseRooms,
   ensureFirebaseProfile,
   fetchFirebaseFriends,
+  fetchFirebaseRoomById,
   fetchFirebaseRooms,
   joinFirebaseRoom,
   leaveFirebaseRoom,
@@ -54,6 +55,7 @@ import {
   logoutFromFirebase,
   recordFirebaseMatchResult,
   resetFirebaseRoomToWaiting,
+  respondFirebaseRoomInvite,
   sendFirebaseRoomChat,
   startFirebaseRoomMatch,
   subscribeFirebaseInvites,
@@ -382,6 +384,7 @@ export default function App() {
         chat: [],
       });
       setChatMessages([]);
+      let initialSnapshotChecked = false;
       fbRoomUnsubRef.current = subscribeFirebaseRoom(summary.id, (detail, chat) => {
         const prev = activeRoomRef.current;
         const base: OnlineRoomDetail =
@@ -441,6 +444,16 @@ export default function App() {
         if (detail.mapId) setSelectedMap((cur) => (cur === detail.mapId ? cur : detail.mapId!));
         if (prevChatSig !== nextChatSig) {
           setChatMessages(chat);
+        }
+
+        // Ignore a pre-existing stale 'playing' matchToken on initial room attachment;
+        // only launch when a host triggers a fresh match transition after we joined.
+        if (!initialSnapshotChecked && detail.status) {
+          initialSnapshotChecked = true;
+          if (detail.status === 'playing' && detail.matchToken) {
+            lastFirebaseMatchTokenRef.current = detail.matchToken;
+            return;
+          }
         }
 
         if (
@@ -627,7 +640,10 @@ export default function App() {
           setRoomError(null);
           await activateFirebaseLobby(profile);
         })
-        .catch(() => {});
+        .catch((err) => {
+          console.warn('Firebase lobby sync error:', err);
+          setRoomError('Erro ao sincronizar perfil online. Recarregue ou entre novamente.');
+        });
     });
 
     refreshRooms();
@@ -1575,6 +1591,9 @@ export default function App() {
                 (r) => r.id === needle || r.code.toUpperCase() === needleUpper
               );
             }
+            if (!match && needle.length >= 4) {
+              match = (await fetchFirebaseRoomById(needle)) ?? undefined;
+            }
             if (!match) {
               setRoomError('Sala não encontrada. Atualize a lista ou crie uma nova sala.');
               return;
@@ -2252,10 +2271,19 @@ export default function App() {
           onOpenEmotes={() => setShowEmotes(true)}
           onAcceptInvite={() => {
             if (!pendingInvite) return;
-            handleJoinRoom(pendingInvite.roomId);
+            const inv = pendingInvite;
+            setPendingInvite(null);
+            if (auth.currentUser && !wsConnectedRef.current) {
+              void respondFirebaseRoomInvite(inv.id, true);
+            }
+            handleJoinRoom(inv.roomId);
+          }}
+          onDismissInvite={() => {
+            if (pendingInvite && auth.currentUser && !wsConnectedRef.current) {
+              void respondFirebaseRoomInvite(pendingInvite.id, false);
+            }
             setPendingInvite(null);
           }}
-          onDismissInvite={() => setPendingInvite(null)}
           onUpdateSettings={handleUpdateSettings}
           onRefreshRooms={() => {
             setRoomError(null);
