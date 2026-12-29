@@ -120,6 +120,7 @@ interface LobbyUIProps {
   onOpenPromo2015?: () => void;
   onOpenElGato?: () => void;
   onOpenTrailerCode?: () => void;
+  onOpenPoolCode?: () => void;
   onOpenAnimEditor?: () => void;
   onOpenIPhoneInstall?: () => void;
 }
@@ -206,6 +207,7 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
   onOpenPromo2015,
   onOpenElGato,
   onOpenTrailerCode,
+  onOpenPoolCode,
   onOpenAnimEditor,
   onOpenIPhoneInstall,
 }) => {
@@ -284,6 +286,11 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
     const text = chatInput.trim();
     if (!text) return;
     const cleanedCode = text.replace(/[\s#]/g, '');
+    if (cleanedCode === '1' && onOpenPoolCode) {
+      setChatInput('');
+      onOpenPoolCode();
+      return;
+    }
     if (cleanedCode.toLowerCase() === 'trailer' && onOpenTrailerCode) {
       setChatInput('');
       onOpenTrailerCode();
@@ -1253,6 +1260,11 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                       e.preventDefault();
                       const raw = roomCodeInput.trim();
                       const cleaned = raw.replace(/[\s#]/g, '');
+                      if (cleaned === '1') {
+                        setRoomCodeInput('');
+                        onOpenPoolCode?.();
+                        return;
+                      }
                       if (cleaned.toLowerCase() === 'trailer') {
                         setRoomCodeInput('');
                         onOpenTrailerCode?.();
@@ -1841,7 +1853,12 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                 onSubmit={(e) => {
                   e.preventDefault();
                   const cleaned = secretCode.replace(/[\s#]/g, '');
-                  if (cleaned.toLowerCase() === 'trailer') {
+                  if (cleaned === '1') {
+                    setSecretCode('');
+                    setSecretCodeMsg(null);
+                    setShowSettings(false);
+                    onOpenPoolCode?.();
+                  } else if (cleaned.toLowerCase() === 'trailer') {
                     setSecretCode('');
                     setSecretCodeMsg(null);
                     setShowSettings(false);
@@ -1885,7 +1902,11 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                       setSecretCode(val);
                       setSecretCodeMsg(null);
                       const cleaned = val.replace(/[\s#]/g, '');
-                      if (cleaned.toLowerCase() === 'trailer') {
+                      if (cleaned === '1') {
+                        setSecretCode('');
+                        setShowSettings(false);
+                        onOpenPoolCode?.();
+                      } else if (cleaned.toLowerCase() === 'trailer') {
                         setSecretCode('');
                         setShowSettings(false);
                         onOpenTrailerCode?.();

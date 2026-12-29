@@ -2148,6 +2148,225 @@ async function startServer() {
     res.send(result.buf);
   });
 
+  const POOL_SHORTS_VOICE_DIR = path.resolve(PLAYER_VOICE_DIR, 'pool-shorts');
+  const poolShortsVoiceMemCache = new Map<string, Buffer>();
+  const poolShortsVoiceInFlight = new Map<
+    string,
+    Promise<{ buf: Buffer | null; retryAfterSec?: number }>
+  >();
+  const POOL_SHORTS_NARRATION_CUES: Record<string, { text: string; style: string }> = {
+    intro: {
+      text: 'Quer construir uma piscina em 3D? Vem comigo!',
+      style: 'Excited upbeat Brazilian YouTube Shorts narrator hook, crisp and fast under 2.2 seconds',
+    },
+    err1: {
+      text: 'Erro um! Cavar sem marcar deixa o buraco torto e raso!',
+      style: 'Playful alarmed reaction calling out a funny construction mistake, punchy under 3 seconds',
+    },
+    fix1: {
+      text: 'O certo é usar laser e cavar fundo nas medidas exatas!',
+      style: 'Confident upbeat teaching tone showing the right fix, crisp under 2.8 seconds',
+    },
+    err2: {
+      text: 'Erro dois! Concreto sem ferro trinca inteiro!',
+      style: 'Energetic surprised warning about concrete cracking, punchy under 2.5 seconds',
+    },
+    fix2: {
+      text: 'Coloca brita e armação de aço completa pra segurar a pressão!',
+      style: 'Enthusiastic fast educational delivery, clear Brazilian Portuguese under 3.6 seconds',
+    },
+    err3: {
+      text: 'Erro três! Esqueceu os canos e o ralo de fundo!',
+      style: 'Playful shocked Shorts narrator tone, crisp under 2.8 seconds',
+    },
+    fix3: {
+      text: 'No raio-x: ralo, skimmer, bomba e retorno ligados certinho!',
+      style: 'Lively clear explainer tone pointing at an X-ray plumbing diagram, under 3.8 seconds',
+    },
+    err4: {
+      text: 'Erro quatro! Sem impermeabilizar, vazou tudo na terra!',
+      style: 'Animated urgent funny reaction watching water leak away, under 3.2 seconds',
+    },
+    fix4: {
+      text: 'Manta azul e pastilha cerâmica: vedação cem por cento!',
+      style: 'Satisfied upbeat tone showing perfect waterproofing, under 3.3 seconds',
+    },
+    err5: {
+      text: 'Erro cinco! Piso liso demais é escorregão garantido!',
+      style: 'Funny playful warning as the worker slips on marble, under 3.2 seconds',
+    },
+    fix5: {
+      text: 'Troca por deck antiderrapante e escada de inox!',
+      style: 'Confident cheerful narrator presenting a safe upgrade, under 3 seconds',
+    },
+    err6: {
+      text: 'Erro seis! Desligou o filtro e a água virou pântano!',
+      style: 'Comedic disgusted reaction seeing green swamp water, under 3.2 seconds',
+    },
+    fix6: {
+      text: 'Ligou a bomba: água cristalina na hora!',
+      style: 'Triumphant excited reveal tone, bright and crisp under 2.6 seconds',
+    },
+    reveal: {
+      text: 'LEDs acesos, pôr do sol e prancha pronta!',
+      style: 'Hyped cinematic reveal voice for the sunset pool finale, under 2.8 seconds',
+    },
+    finale: {
+      text: 'Piscina dos sonhos pronta! Curte e bora construir!',
+      style: 'Joyful celebratory Shorts outro call-to-action, energetic under 3 seconds',
+    },
+  };
+
+  // Server-side Kael narration TTS for the 3D Pool Construction Shorts (cached to disk & throttled)
+  app.get('/api/audio/pool-shorts-narration', async (req, res) => {
+    const cue = typeof req.query.cue === 'string' ? req.query.cue : '';
+    if (!Object.prototype.hasOwnProperty.call(POOL_SHORTS_NARRATION_CUES, cue)) {
+      res.status(400).json({ error: 'Invalid cue id.' });
+      return;
+    }
+
+    const memHit = poolShortsVoiceMemCache.get(cue);
+    if (memHit) {
+      res.type('audio/wav');
+      res.setHeader('Cache-Control', 'public, max-age=31536000');
+      res.send(memHit);
+      return;
+    }
+
+    const diskPath = path.resolve(POOL_SHORTS_VOICE_DIR, `${cue}.wav`);
+    try {
+      if (fs.existsSync(diskPath)) {
+        const diskBuf = fs.readFileSync(diskPath);
+        if (diskBuf.length > 44) {
+          poolShortsVoiceMemCache.set(cue, diskBuf);
+          res.type('audio/wav');
+          res.setHeader('Cache-Control', 'public, max-age=31536000');
+          res.send(diskBuf);
+          return;
+        }
+      }
+    } catch {
+      // Proceed to generate if disk read failed
+    }
+
+    if (!audioAi) {
+      res.status(503).json({ error: 'TTS service not configured.' });
+      return;
+    }
+
+    const nowMs = Date.now();
+    if (nowMs < ttsCooldownUntil) {
+      const retryAfterSec = Math.max(1, Math.ceil((ttsCooldownUntil - nowMs) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({ error: 'TTS rate limit active.', retryAfterSec });
+      return;
+    }
+
+    let task = poolShortsVoiceInFlight.get(cue);
+    if (!task) {
+      task = (async () => {
+        let resolveUpstream!: () => void;
+        const prevQueue = ttsUpstreamQueue;
+        ttsUpstreamQueue = new Promise<void>((r) => {
+          resolveUpstream = r;
+        });
+
+        try {
+          await prevQueue;
+          const nowInside = Date.now();
+          if (nowInside < ttsCooldownUntil) {
+            return {
+              buf: null,
+              retryAfterSec: Math.max(1, Math.ceil((ttsCooldownUntil - nowInside) / 1000)),
+            };
+          }
+          const sinceLast = nowInside - ttsLastUpstreamAt;
+          if (sinceLast < 1400) {
+            await new Promise((r) => setTimeout(r, 1400 - sinceLast));
+          }
+          if (Date.now() < ttsCooldownUntil) {
+            return {
+              buf: null,
+              retryAfterSec: Math.max(1, Math.ceil((ttsCooldownUntil - Date.now()) / 1000)),
+            };
+          }
+
+          ttsLastUpstreamAt = Date.now();
+          const cueSpec = POOL_SHORTS_NARRATION_CUES[cue];
+          const kaelPersona = PLAYER_VOICE_PERSONAS.kael;
+          const interaction = await audioAi.interactions.create({
+            model: 'gemini-3.8-flash-lite-tts',
+            input: [
+              {
+                type: 'text',
+                text: cueSpec.text,
+                annotations: [
+                  {
+                    type: 'speech_metadata',
+                    style: `${kaelPersona.desc}. ${cueSpec.style}`,
+                  },
+                ],
+              },
+            ],
+            response_format: { type: 'audio' },
+            generation_config: {
+              speech_config: [
+                {
+                  language: 'pt-BR',
+                  voice: kaelPersona.voice,
+                },
+              ],
+            },
+            store: false,
+          });
+          const b64 = interaction.output_audio?.data;
+          if (!b64) return { buf: null };
+          const wavBuf = Buffer.from(b64, 'base64');
+          if (wavBuf.length <= 44) return { buf: null };
+          if (!fs.existsSync(POOL_SHORTS_VOICE_DIR)) {
+            fs.mkdirSync(POOL_SHORTS_VOICE_DIR, { recursive: true });
+          }
+          fs.writeFileSync(diskPath, wavBuf);
+          poolShortsVoiceMemCache.set(cue, wavBuf);
+          return { buf: wavBuf };
+        } catch (err) {
+          const retryMs = parseTtsRateLimitMs(err);
+          if (retryMs !== null) {
+            ttsCooldownUntil = Math.max(ttsCooldownUntil, Date.now() + retryMs);
+            const retryAfterSec = Math.max(1, Math.ceil(retryMs / 1000));
+            console.warn(
+              `[TTS] Rate limit reached for Pool Shorts narration; cooling down for ${retryAfterSec}s.`
+            );
+            return { buf: null, retryAfterSec };
+          }
+          console.error('Gemini TTS Pool Shorts narration failed:', err);
+          return { buf: null };
+        } finally {
+          resolveUpstream();
+          poolShortsVoiceInFlight.delete(cue);
+        }
+      })();
+      poolShortsVoiceInFlight.set(cue, task);
+    }
+
+    const result = await task;
+    if (!result.buf) {
+      if (result.retryAfterSec) {
+        res.setHeader('Retry-After', String(result.retryAfterSec));
+        res.status(429).json({
+          error: 'TTS rate limit active.',
+          retryAfterSec: result.retryAfterSec,
+        });
+        return;
+      }
+      res.status(502).json({ error: 'Failed to generate narration audio.' });
+      return;
+    }
+    res.type('audio/wav');
+    res.setHeader('Cache-Control', 'public, max-age=31536000');
+    res.send(result.buf);
+  });
+
   // Global Ranking Leaderboard
   app.get('/api/leaderboard', (_req, res) => {
     const top = Object.values(db.users)

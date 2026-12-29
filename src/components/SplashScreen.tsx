@@ -21,6 +21,7 @@ interface SplashScreenProps {
   onOpenPromo2015?: () => void;
   onOpenElGato?: () => void;
   onOpenTrailerCode?: () => void;
+  onOpenPoolCode?: () => void;
 }
 
 export const SplashScreen: React.FC<SplashScreenProps> = ({
@@ -42,6 +43,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   onOpenPromo2015,
   onOpenElGato,
   onOpenTrailerCode,
+  onOpenPoolCode,
 }) => {
   const isXmas = splashTheme === 'christmas';
   const isLoading = loadingProgress !== null;
@@ -52,6 +54,13 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   const tryActivateCode = (raw: string): boolean => {
     const cleaned = raw.replace(/[\s#]/g, '');
     const lower = cleaned.toLowerCase();
+    if (cleaned === '1') {
+      setCodeValue('');
+      setCodeError(null);
+      setShowCodeModal(false);
+      onOpenPoolCode?.();
+      return true;
+    }
     if (lower === 'trailer') {
       setCodeValue('');
       setCodeError(null);

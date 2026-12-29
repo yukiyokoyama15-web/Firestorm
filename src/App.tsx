@@ -23,6 +23,7 @@ import { Promo2015Modal } from './components/Promo2015Modal';
 import { isEmoteUnlocked, Shop3DScreen, ShopTab } from './components/Shop3DScreen';
 import { SplashScreen } from './components/SplashScreen';
 import { TrailerCodeModal } from './components/TrailerCodeModal';
+import { PoolShortsModal } from './components/PoolShortsModal';
 import { TrailerExportModal } from './components/TrailerExportModal';
 import { WorldMapModal } from './components/WorldMapModal';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -232,6 +233,7 @@ export default function App() {
   const [showPromo2015, setShowPromo2015] = useState(false);
   const [showElGato, setShowElGato] = useState(false);
   const [showTrailerCode, setShowTrailerCode] = useState(false);
+  const [showPoolCode, setShowPoolCode] = useState(false);
   const [showAnimEditor, setShowAnimEditor] = useState(false);
   const [showIPhoneInstall, setShowIPhoneInstall] = useState(false);
   const [splashTheme, setSplashTheme] = useState<'christmas' | 'classic'>('christmas');
@@ -328,6 +330,7 @@ export default function App() {
   const activeRoomRef = useRef<OnlineRoomDetail | null>(activeRoom);
   const fbRoomUnsubRef = useRef<(() => void) | null>(null);
   const lastFirebaseMatchTokenRef = useRef<string>('');
+  const lastSyncedLoadoutRef = useRef<string>('');
   const launchOnlineMatchRef = useRef<(payload: MatchStartPayload) => Promise<void>>(async () => {});
   screenRef.current = screen;
   selectedCharRef.current = selectedChar;
@@ -373,79 +376,104 @@ export default function App() {
       });
       setChatMessages([]);
       fbRoomUnsubRef.current = subscribeFirebaseRoom(summary.id, (detail, chat) => {
-        let shouldAutoLaunchPayload: MatchStartPayload | null = null;
-        setActiveRoom((prev) => {
-          const base =
-            prev && prev.id === summary.id
-              ? prev
-              : {
-                  ...summary,
-                  hostUid: currentUser?.uid || null,
-                  useFirebaseP2P: true,
-                  players: initialPlayers,
-                  chat: [],
-                };
-          const nextPlayers = detail.players && detail.players.length > 0 ? detail.players : base.players;
-          const nextRoom: OnlineRoomDetail = {
-            ...base,
-            ...detail,
-            id: summary.id,
-            useFirebaseP2P: true,
-            players: nextPlayers,
-            playerCount: Math.max(nextPlayers.length, Number(detail.playerCount) || 0),
-            chat,
-          };
+        const prev = activeRoomRef.current;
+        const base: OnlineRoomDetail =
+          prev && prev.id === summary.id
+            ? prev
+            : {
+                ...summary,
+                hostUid: currentUser?.uid || null,
+                useFirebaseP2P: true,
+                players: initialPlayers,
+                chat: [],
+              };
+        const nextPlayers = detail.players && detail.players.length > 0 ? detail.players : base.players;
+        const nextRoom: OnlineRoomDetail = {
+          ...base,
+          ...detail,
+          id: summary.id,
+          useFirebaseP2P: true,
+          players: nextPlayers,
+          playerCount: Math.max(nextPlayers.length, Number(detail.playerCount) || 0),
+          chat,
+        };
 
-          if (
-            nextRoom.status === 'playing' &&
-            nextRoom.matchToken &&
-            nextRoom.matchToken !== lastFirebaseMatchTokenRef.current &&
-            screenRef.current !== 'playing'
-          ) {
-            lastFirebaseMatchTokenRef.current = nextRoom.matchToken;
-            const me = userRef.current;
-            const mappedPlayers = nextRoom.players.map((p) => ({
-              uid: p.uid,
-              name: p.name,
-              characterId: p.characterId,
-              weaponId: p.weaponId,
-              skinId: p.skinId,
-            }));
-            if (me && !mappedPlayers.some((p) => p.uid === me.uid)) {
-              mappedPlayers.push({
-                uid: me.uid,
-                name: me.name,
-                characterId: selectedCharRef.current,
-                weaponId: selectedWeaponRef.current,
-                skinId: selectedSkinRef.current,
-              });
-            }
-            shouldAutoLaunchPayload = {
-              mode: nextRoom.mode,
-              teamSize: nextRoom.teamSize || 'solo',
-              difficulty: nextRoom.difficulty,
-              mapId: nextRoom.mapId,
-              noBots: Boolean(nextRoom.noBots),
-              hostUid: nextRoom.hostUid || mappedPlayers[0]?.uid || me?.uid || null,
-              botHostUid: nextRoom.hostUid || mappedPlayers[0]?.uid || me?.uid || null,
-              planeAngle: typeof nextRoom.planeAngle === 'number' ? nextRoom.planeAngle : 0,
-              zoneSeed: typeof nextRoom.zoneSeed === 'number' ? nextRoom.zoneSeed : 424242,
-              matchToken: nextRoom.matchToken,
-              players: mappedPlayers,
-            };
+        const prevPlayersSig = (base.players || [])
+          .map((p) => `${p.uid}:${p.name}:${p.characterId}:${p.weaponId}:${p.skinId}:${p.ready ? 1 : 0}`)
+          .join('|');
+        const nextPlayersSig = nextPlayers
+          .map((p) => `${p.uid}:${p.name}:${p.characterId}:${p.weaponId}:${p.skinId}:${p.ready ? 1 : 0}`)
+          .join('|');
+        const prevChatSig = (base.chat || []).map((m) => m.id).join(',');
+        const nextChatSig = chat.map((m) => m.id).join(',');
+
+        const roomChanged =
+          !prev ||
+          prev.id !== nextRoom.id ||
+          prev.hostUid !== nextRoom.hostUid ||
+          prev.mode !== nextRoom.mode ||
+          prev.teamSize !== nextRoom.teamSize ||
+          prev.difficulty !== nextRoom.difficulty ||
+          prev.mapId !== nextRoom.mapId ||
+          Boolean(prev.noBots) !== Boolean(nextRoom.noBots) ||
+          prev.status !== nextRoom.status ||
+          prev.playerCount !== nextRoom.playerCount ||
+          prev.matchToken !== nextRoom.matchToken ||
+          prevPlayersSig !== nextPlayersSig ||
+          prevChatSig !== nextChatSig;
+
+        if (roomChanged) {
+          activeRoomRef.current = nextRoom;
+          setActiveRoom(nextRoom);
+        }
+
+        if (detail.mode) setMatchMode((cur) => (cur === detail.mode ? cur : detail.mode!));
+        if (detail.teamSize) setTeamSize((cur) => (cur === detail.teamSize ? cur : detail.teamSize!));
+        if (detail.difficulty) setDifficulty((cur) => (cur === detail.difficulty ? cur : detail.difficulty!));
+        if (typeof detail.noBots === 'boolean') setNoBots((cur) => (cur === detail.noBots ? cur : detail.noBots!));
+        if (detail.mapId) setSelectedMap((cur) => (cur === detail.mapId ? cur : detail.mapId!));
+        if (prevChatSig !== nextChatSig) {
+          setChatMessages(chat);
+        }
+
+        if (
+          nextRoom.status === 'playing' &&
+          nextRoom.matchToken &&
+          nextRoom.matchToken !== lastFirebaseMatchTokenRef.current &&
+          screenRef.current !== 'playing' &&
+          !wsConnectedRef.current
+        ) {
+          lastFirebaseMatchTokenRef.current = nextRoom.matchToken;
+          const me = userRef.current;
+          const mappedPlayers = nextRoom.players.map((p) => ({
+            uid: p.uid,
+            name: p.name,
+            characterId: p.characterId,
+            weaponId: p.weaponId,
+            skinId: p.skinId,
+          }));
+          if (me && !mappedPlayers.some((p) => p.uid === me.uid)) {
+            mappedPlayers.push({
+              uid: me.uid,
+              name: me.name,
+              characterId: selectedCharRef.current,
+              weaponId: selectedWeaponRef.current,
+              skinId: selectedSkinRef.current,
+            });
           }
-          return nextRoom;
-        });
-
-        if (detail.mode) setMatchMode(detail.mode);
-        if (detail.teamSize) setTeamSize(detail.teamSize);
-        if (detail.difficulty) setDifficulty(detail.difficulty);
-        if (typeof detail.noBots === 'boolean') setNoBots(detail.noBots);
-        if (detail.mapId) setSelectedMap(detail.mapId);
-        setChatMessages(chat);
-
-        if (shouldAutoLaunchPayload && !wsConnectedRef.current) {
-          void launchOnlineMatchRef.current(shouldAutoLaunchPayload);
+          void launchOnlineMatchRef.current({
+            mode: nextRoom.mode,
+            teamSize: nextRoom.teamSize || 'solo',
+            difficulty: nextRoom.difficulty,
+            mapId: nextRoom.mapId,
+            noBots: Boolean(nextRoom.noBots),
+            hostUid: nextRoom.hostUid || mappedPlayers[0]?.uid || me?.uid || null,
+            botHostUid: nextRoom.hostUid || mappedPlayers[0]?.uid || me?.uid || null,
+            planeAngle: typeof nextRoom.planeAngle === 'number' ? nextRoom.planeAngle : 0,
+            zoneSeed: typeof nextRoom.zoneSeed === 'number' ? nextRoom.zoneSeed : 424242,
+            matchToken: nextRoom.matchToken,
+            players: mappedPlayers,
+          });
         }
       });
     },
@@ -827,7 +855,7 @@ export default function App() {
   // Start screen (Christmas / Classic Splash / Auth) & Lobby music lifecycle
   useEffect(() => {
     const cinemaMuted =
-      showBadApple || showPromo2015 || showElGato || showTrailerCode || showAnimEditor || showTrailerModal;
+      showBadApple || showPromo2015 || showElGato || showTrailerCode || showPoolCode || showAnimEditor || showTrailerModal;
     gameAudio.setEnabled(settings.soundEnabled && !cinemaMuted);
     const shouldPlayChristmasMusic =
       !cinemaMuted &&
@@ -842,7 +870,7 @@ export default function App() {
     if (screen === 'splash') {
       engineRef.current?.setSplashTheme(splashTheme);
     }
-  }, [screen, onboardingStep, splashTheme, settings.soundEnabled, showBadApple, showPromo2015, showElGato, showTrailerCode, showAnimEditor, showTrailerModal]);
+  }, [screen, onboardingStep, splashTheme, settings.soundEnabled, showBadApple, showPromo2015, showElGato, showTrailerCode, showPoolCode, showAnimEditor, showTrailerModal]);
 
   useEffect(() => {
     const handleUnlock = () => {
@@ -870,20 +898,36 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const activeRoomId = activeRoom?.id || '';
+  const activeRoomUseFirebaseP2P = Boolean(activeRoom?.useFirebaseP2P);
+  const activeRoomHostUid = activeRoom?.hostUid || null;
+  const activeRoomPlayersKey = (activeRoom?.players || [])
+    .map((p) => `${p.uid}:${p.name}`)
+    .sort()
+    .join('|');
+  const userUid = user?.uid || '';
+  const userName = user?.name || '';
+
   useEffect(() => {
     engineRef.current?.setLobbySelection(selectedChar, selectedWeapon, selectedSkin);
-    if (activeRoom) {
-      if (wsConnectedRef.current) {
-        onlineClient.updateLoadout(selectedChar, selectedWeapon, selectedSkin);
-      } else if (auth.currentUser && activeRoom.useFirebaseP2P) {
-        void updateFirebaseMemberLoadout(activeRoom.id, {
-          characterId: selectedChar,
-          weaponId: selectedWeapon,
-          skinId: selectedSkin,
-        });
-      }
+    if (!activeRoomId) {
+      lastSyncedLoadoutRef.current = '';
+      return;
     }
-  }, [selectedChar, selectedWeapon, selectedSkin, activeRoom]);
+    const loadoutKey = `${activeRoomId}|${wsConnectedRef.current ? 'ws' : 'fb'}|${selectedChar}|${selectedWeapon}|${selectedSkin}`;
+    if (lastSyncedLoadoutRef.current === loadoutKey) return;
+    lastSyncedLoadoutRef.current = loadoutKey;
+
+    if (wsConnectedRef.current) {
+      onlineClient.updateLoadout(selectedChar, selectedWeapon, selectedSkin);
+    } else if (auth.currentUser && activeRoomUseFirebaseP2P) {
+      void updateFirebaseMemberLoadout(activeRoomId, {
+        characterId: selectedChar,
+        weaponId: selectedWeapon,
+        skinId: selectedSkin,
+      });
+    }
+  }, [selectedChar, selectedWeapon, selectedSkin, activeRoomId, activeRoomUseFirebaseP2P]);
 
   const handleSelectElGatoOutfit = useCallback((outfit: ElGatoOutfitId) => {
     saveElGatoOutfit(outfit);
@@ -914,18 +958,19 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!wsConnected && activeRoom?.useFirebaseP2P && user && auth.currentUser) {
+    if (!wsConnected && activeRoomUseFirebaseP2P && activeRoomId && userUid && auth.currentUser) {
+      const players = activeRoomRef.current?.players || [];
       firebaseP2P.setRoomContext({
-        roomId: activeRoom.id,
-        myUid: user.uid,
-        myName: user.name,
-        hostUid: activeRoom.hostUid,
-        players: activeRoom.players.map((p) => ({ uid: p.uid, name: p.name })),
+        roomId: activeRoomId,
+        myUid: userUid,
+        myName: userName,
+        hostUid: activeRoomHostUid,
+        players: players.map((p) => ({ uid: p.uid, name: p.name })),
       });
     } else {
       firebaseP2P.disconnect();
     }
-  }, [wsConnected, activeRoom, user]);
+  }, [wsConnected, activeRoomId, activeRoomUseFirebaseP2P, activeRoomHostUid, activeRoomPlayersKey, userUid, userName]);
 
   useEffect(() => {
     const onUnload = () => {
@@ -963,8 +1008,8 @@ export default function App() {
   }, [equippedCar]);
 
   useEffect(() => {
-    engineRef.current?.setPaused(showShop || showBadApple || showPromo2015 || showElGato || showTrailerCode || showAnimEditor || globalUpdate.active);
-  }, [showShop, showBadApple, showPromo2015, showElGato, showTrailerCode, showAnimEditor, globalUpdate.active]);
+    engineRef.current?.setPaused(showShop || showBadApple || showPromo2015 || showElGato || showTrailerCode || showPoolCode || showAnimEditor || globalUpdate.active);
+  }, [showShop, showBadApple, showPromo2015, showElGato, showTrailerCode, showPoolCode, showAnimEditor, globalUpdate.active]);
 
   const updateAppliedOkRef = useRef(false);
 
@@ -1178,6 +1223,15 @@ export default function App() {
     setShowTrailerCode(false);
   }, []);
 
+  const handleOpenPoolCode = useCallback(() => {
+    if (document.pointerLockElement) document.exitPointerLock?.();
+    setShowPoolCode(true);
+  }, []);
+
+  const handleClosePoolCode = useCallback(() => {
+    setShowPoolCode(false);
+  }, []);
+
   // Global T-key shortcut for Emotes & V-key shortcut for Team Voice Mic
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1212,12 +1266,12 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [screen, showShop, showMissions, showFriends, showWorldMap, isCutsceneActive]);
 
-  // Global sequence listener so typing "2015", "25112015", "elgato", or "trailer" opens secret 3D videos
+  // Global sequence listener so typing "1", "2015", "25112015", "elgato", or "trailer" opens secret 3D videos
   useEffect(() => {
     let buffer = '';
     let lastKeyAt = 0;
     const onSecretKey = (e: KeyboardEvent) => {
-      if (showBadApple || showPromo2015 || showElGato || showTrailerCode || showAnimEditor) return;
+      if (showBadApple || showPromo2015 || showElGato || showTrailerCode || showPoolCode || showAnimEditor) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -1231,6 +1285,12 @@ export default function App() {
       const now = Date.now();
       if (now - lastKeyAt > 2800) buffer = '';
       lastKeyAt = now;
+      // Avoid interfering with weapon slot 1 while playing a match
+      if (screen !== 'playing' && e.key === '1' && !buffer.endsWith('20') && !buffer.endsWith('25') && !buffer.endsWith('251120')) {
+        buffer = '';
+        handleOpenPoolCode();
+        return;
+      }
       buffer = (buffer + e.key.toLowerCase()).slice(-8);
       if (buffer.endsWith('trailer')) {
         buffer = '';
@@ -1254,11 +1314,13 @@ export default function App() {
     showPromo2015,
     showElGato,
     showTrailerCode,
+    showPoolCode,
     showAnimEditor,
     handleOpenBadApple,
     handleOpenPromo2015,
     handleOpenElGato,
     handleOpenTrailerCode,
+    handleOpenPoolCode,
   ]);
 
   const handleTriggerEmote = useCallback(
@@ -2113,6 +2175,7 @@ export default function App() {
           onOpenPromo2015={handleOpenPromo2015}
           onOpenElGato={handleOpenElGato}
           onOpenTrailerCode={handleOpenTrailerCode}
+          onOpenPoolCode={handleOpenPoolCode}
         />
       )}
 
@@ -2221,6 +2284,7 @@ export default function App() {
           onOpenPromo2015={handleOpenPromo2015}
           onOpenElGato={handleOpenElGato}
           onOpenTrailerCode={handleOpenTrailerCode}
+          onOpenPoolCode={handleOpenPoolCode}
           onOpenAnimEditor={() => setShowAnimEditor(true)}
           onOpenIPhoneInstall={() => setShowIPhoneInstall(true)}
         />
@@ -2394,6 +2458,7 @@ export default function App() {
           onOpenPromo2015={handleOpenPromo2015}
           onOpenElGato={handleOpenElGato}
           onOpenTrailerCode={handleOpenTrailerCode}
+          onOpenPoolCode={handleOpenPoolCode}
           voiceState={voiceState}
           onToggleVoiceMic={() => void voiceRef.current?.toggleMic()}
           onToggleVoiceSpeaker={() => voiceRef.current?.toggleSpeaker()}
@@ -2429,6 +2494,8 @@ export default function App() {
       {showElGato && <ElGatoModal onClose={handleCloseElGato} />}
 
       {showTrailerCode && <TrailerCodeModal onClose={handleCloseTrailerCode} />}
+
+      {showPoolCode && <PoolShortsModal onClose={handleClosePoolCode} />}
 
       {showAnimEditor && (
         <AnimEditor3DModal

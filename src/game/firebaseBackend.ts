@@ -206,100 +206,128 @@ export function validateFirebaseNicknameLocal(raw: string): {
   };
 }
 
+const inFlightProfileEnsures = new Map<string, Promise<ServerUser>>();
+let pendingGuestNick: string | null = null;
+
 export async function ensureFirebaseProfile(
   fbUser: FirebaseUser,
   options?: { preferredNick?: string; provider?: ServerUser['provider'] }
 ): Promise<ServerUser> {
   const uid = sanitizeId(fbUser.uid);
-  const profilePath = `profiles/${uid}`;
-  const privatePath = `usersPrivate/${uid}`;
-  const fallbackNick = sanitizeNick(
-    options?.preferredNick ||
-      fbUser.displayName ||
-      decodeSyntheticEmailNickname(fbUser.email) ||
-      (fbUser.email && !fbUser.email.toLowerCase().endsWith('@account.firestormroyale.com')
-        ? fbUser.email.split('@')[0]
-        : '') ||
-      'Jogador'
-  );
-
-  try {
-    const snap = await getDoc(doc(db, 'profiles', uid));
-    if (snap.exists()) {
-      const data = snap.data() as Record<string, unknown>;
-      const existingName = String(data.name || '');
-      if (isSyntheticHexNick(existingName) && fallbackNick !== 'Jogador' && !isSyntheticHexNick(fallbackNick)) {
-        try {
-          await updateDoc(doc(db, 'profiles', uid), {
-            name: fallbackNick,
-            nameLower: fallbackNick.toLowerCase(),
-            updatedAt: serverTimestamp(),
-          });
-          return mapProfileDocToServerUser(uid, { ...data, name: fallbackNick });
-        } catch {
-          return mapProfileDocToServerUser(uid, { ...data, name: fallbackNick });
-        }
-      }
-      return mapProfileDocToServerUser(uid, data);
-    }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.GET, profilePath);
+  const existingInFlight = inFlightProfileEnsures.get(uid);
+  if (existingInFlight) {
+    return existingInFlight;
   }
 
-  const nick = fallbackNick;
-  const inferredProvider: ServerUser['provider'] =
-    options?.provider ||
-    (fbUser.isAnonymous
-      ? 'guest'
-      : fbUser.providerData?.some((p) => p.providerId === 'google.com')
-      ? 'google'
-      : 'account');
-  const avatarUrl = (fbUser.photoURL || '').slice(0, 512);
-  const numericId = deriveNumericId(uid);
-  const email = (fbUser.email || '').slice(0, 254);
+  const run = async (): Promise<ServerUser> => {
+    const profilePath = `profiles/${uid}`;
+    const privatePath = `usersPrivate/${uid}`;
+    const fallbackNick = sanitizeNick(
+      options?.preferredNick ||
+        (fbUser.isAnonymous ? pendingGuestNick : null) ||
+        fbUser.displayName ||
+        decodeSyntheticEmailNickname(fbUser.email) ||
+        (fbUser.email && !fbUser.email.toLowerCase().endsWith('@account.firestormroyale.com')
+          ? fbUser.email.split('@')[0]
+          : '') ||
+        (fbUser.isAnonymous ? `Convidado_${deriveNumericId(uid).slice(-4)}` : 'Jogador')
+    );
 
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'profiles', uid), {
-      uid,
-      numericId,
-      name: nick,
-      nameLower: nick.toLowerCase(),
-      avatarUrl,
-      provider: inferredProvider,
-      kills: 0,
-      booyahs: 0,
-      matches: 0,
-      damage: 0,
-      rankPoints: 1000,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    if (!fbUser.isAnonymous) {
-      batch.set(doc(db, 'usersPrivate', uid), {
+    try {
+      const snap = await getDoc(doc(db, 'profiles', uid));
+      if (snap.exists()) {
+        const data = snap.data() as Record<string, unknown>;
+        const existingName = String(data.name || '');
+        if (isSyntheticHexNick(existingName) && fallbackNick !== 'Jogador' && !isSyntheticHexNick(fallbackNick)) {
+          try {
+            await updateDoc(doc(db, 'profiles', uid), {
+              name: fallbackNick,
+              nameLower: fallbackNick.toLowerCase(),
+              updatedAt: serverTimestamp(),
+            });
+            return mapProfileDocToServerUser(uid, { ...data, name: fallbackNick });
+          } catch {
+            return mapProfileDocToServerUser(uid, { ...data, name: fallbackNick });
+          }
+        }
+        return mapProfileDocToServerUser(uid, data);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, profilePath);
+    }
+
+    const nick = fallbackNick;
+    const inferredProvider: ServerUser['provider'] =
+      options?.provider ||
+      (fbUser.isAnonymous
+        ? 'guest'
+        : fbUser.providerData?.some((p) => p.providerId === 'google.com')
+        ? 'google'
+        : 'account');
+    const avatarUrl = (fbUser.photoURL || '').slice(0, 512);
+    const numericId = deriveNumericId(uid);
+    const email = (fbUser.email || '').slice(0, 254);
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'profiles', uid), {
         uid,
-        email,
+        numericId,
+        name: nick,
+        nameLower: nick.toLowerCase(),
+        avatarUrl,
+        provider: inferredProvider,
+        kills: 0,
+        booyahs: 0,
+        matches: 0,
+        damage: 0,
+        rankPoints: 1000,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      if (!fbUser.isAnonymous) {
+        batch.set(doc(db, 'usersPrivate', uid), {
+          uid,
+          email,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      if (fbUser.isAnonymous) pendingGuestNick = null;
+      return {
+        uid,
+        numericId,
+        provider: inferredProvider,
+        name: nick,
+        avatarUrl,
+        kills: 0,
+        booyahs: 0,
+        matches: 0,
+        damage: 0,
+        rankPoints: 1000,
+        createdAt: Date.now(),
+      };
+    } catch (err) {
+      // If another session or listener created the profile concurrently, read it instead of failing.
+      try {
+        const retrySnap = await getDoc(doc(db, 'profiles', uid));
+        if (retrySnap.exists()) {
+          if (fbUser.isAnonymous) pendingGuestNick = null;
+          return mapProfileDocToServerUser(uid, retrySnap.data() as Record<string, unknown>);
+        }
+      } catch {
+        // fall through to structured error
+      }
+      handleFirestoreError(err, OperationType.WRITE, fbUser.isAnonymous ? profilePath : `${profilePath}+${privatePath}`);
     }
-    await batch.commit();
-    return {
-      uid,
-      numericId,
-      provider: inferredProvider,
-      name: nick,
-      avatarUrl,
-      kills: 0,
-      booyahs: 0,
-      matches: 0,
-      damage: 0,
-      rankPoints: 1000,
-      createdAt: Date.now(),
-    };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, fbUser.isAnonymous ? profilePath : `${profilePath}+${privatePath}`);
-  }
+  };
+
+  const promise = run().finally(() => {
+    inFlightProfileEnsures.delete(uid);
+  });
+  inFlightProfileEnsures.set(uid, promise);
+  return promise;
 }
 
 export async function loginWithFirebaseGoogle(): Promise<ServerUser> {
@@ -340,11 +368,14 @@ export async function loginWithFirebaseAccount(
 }
 
 export async function loginAsFirebaseGuest(preferredNick?: string): Promise<ServerUser> {
+  if (preferredNick) {
+    pendingGuestNick = sanitizeNick(preferredNick);
+  }
   const fbUser = auth.currentUser?.isAnonymous
     ? auth.currentUser
     : await signInAnonymouslyFirebase();
   const guestTag = deriveNumericId(fbUser.uid).slice(-4);
-  const nick = sanitizeNick(preferredNick || `Convidado_${guestTag}`);
+  const nick = sanitizeNick(preferredNick || pendingGuestNick || `Convidado_${guestTag}`);
   return ensureFirebaseProfile(fbUser, { preferredNick: nick, provider: 'guest' });
 }
 
@@ -1174,8 +1205,10 @@ export function subscribeFirebaseRoom(
   let latestRoom: Partial<OnlineRoomDetail> = { id: cleanRoomId };
   let latestChat: RoomChatMessage[] = [];
   let latestMembers: OnlineRoomDetail['players'] = [];
+  let disposed = false;
 
   const emit = () => {
+    if (disposed) return;
     onDetail(
       {
         ...latestRoom,
@@ -1188,78 +1221,121 @@ export function subscribeFirebaseRoom(
     );
   };
 
-  const unsubRoom = onSnapshot(
-    roomRef,
-    (snap) => {
-      if (!snap.exists()) return;
-      const r = snap.data() as Record<string, unknown>;
-      latestRoom = {
-        id: cleanRoomId,
-        code: String(r.code || ''),
-        name: String(r.name || 'Sala Online'),
-        hostUid: typeof r.hostUid === 'string' ? r.hostUid : null,
-        mode: (r.mode as MatchMode) || 'classic',
-        teamSize: (r.teamSize as TeamSize) || 'solo',
-        difficulty: (r.difficulty as BotDifficulty) || 'veterano',
-        mapId: (r.mapId as MapId) || 'bermuda2',
-        noBots: Boolean(r.noBots),
-        status: r.status === 'playing' ? 'playing' : 'waiting',
-        isPublic: Boolean(r.isPublic),
-        playerCount: Number(r.playerCount) || latestMembers.length,
-        maxPlayers: Number(r.maxPlayers) || 61,
-        planeAngle: typeof r.planeAngle === 'number' ? r.planeAngle : undefined,
-        zoneSeed: typeof r.zoneSeed === 'number' ? r.zoneSeed : undefined,
-        matchToken: typeof r.matchToken === 'string' ? r.matchToken : undefined,
-        useFirebaseP2P: true,
-      };
-      emit();
-    },
-    (err) => handleFirestoreError(err, OperationType.GET, `rooms/${cleanRoomId}`)
-  );
+  const attachWithRetry = (
+    label: string,
+    subscribe: (onErr: (err: unknown) => void) => () => void
+  ): (() => void) => {
+    let unsubCurrent: (() => void) | null = null;
+    let retryTimer: number | null = null;
+    let retries = 0;
 
-  const unsubMembers = onSnapshot(
-    membersQ,
-    (snap) => {
-      latestMembers = snap.docs.map((d) => {
-        const m = d.data() as Record<string, unknown>;
-        return {
-          uid: d.id,
-          name: String(m.name || 'Jogador'),
-          provider: 'google',
-          characterId: (m.characterId as CharacterId) || 'kael',
-          weaponId: (m.weaponId as WeaponId) || 'm4a1',
-          skinId: (m.skinId as WeaponSkinId) || 'default',
-          ready: Boolean(m.ready),
-        };
+    const start = () => {
+      if (disposed || !auth.currentUser) return;
+      unsubCurrent = subscribe((err) => {
+        console.warn(`Firestore ${label} subscription warning:`, err);
+        unsubCurrent?.();
+        unsubCurrent = null;
+        if (!disposed && retries < 6 && auth.currentUser) {
+          const waitMs = Math.min(8000, 600 * Math.pow(2, retries));
+          retries += 1;
+          retryTimer = window.setTimeout(() => {
+            retryTimer = null;
+            start();
+          }, waitMs);
+        }
       });
-      emit();
-    },
-    (err) => handleFirestoreError(err, OperationType.LIST, `rooms/${cleanRoomId}/members`)
+    };
+
+    start();
+    return () => {
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      unsubCurrent?.();
+      unsubCurrent = null;
+    };
+  };
+
+  const unsubRoom = attachWithRetry(`rooms/${cleanRoomId}`, (onErr) =>
+    onSnapshot(
+      roomRef,
+      (snap) => {
+        if (!snap.exists()) return;
+        const r = snap.data() as Record<string, unknown>;
+        latestRoom = {
+          id: cleanRoomId,
+          code: String(r.code || ''),
+          name: String(r.name || 'Sala Online'),
+          hostUid: typeof r.hostUid === 'string' ? r.hostUid : null,
+          mode: (r.mode as MatchMode) || 'classic',
+          teamSize: (r.teamSize as TeamSize) || 'solo',
+          difficulty: (r.difficulty as BotDifficulty) || 'veterano',
+          mapId: (r.mapId as MapId) || 'bermuda2',
+          noBots: Boolean(r.noBots),
+          status: r.status === 'playing' ? 'playing' : 'waiting',
+          isPublic: Boolean(r.isPublic),
+          playerCount: Number(r.playerCount) || latestMembers.length,
+          maxPlayers: Number(r.maxPlayers) || 61,
+          planeAngle: typeof r.planeAngle === 'number' ? r.planeAngle : undefined,
+          zoneSeed: typeof r.zoneSeed === 'number' ? r.zoneSeed : undefined,
+          matchToken: typeof r.matchToken === 'string' ? r.matchToken : undefined,
+          useFirebaseP2P: true,
+        };
+        emit();
+      },
+      onErr
+    )
   );
 
-  const unsubMsgs = onSnapshot(
-    messagesQ,
-    (snap) => {
-      latestChat = snap.docs
-        .map((d) => {
+  const unsubMembers = attachWithRetry(`rooms/${cleanRoomId}/members`, (onErr) =>
+    onSnapshot(
+      membersQ,
+      (snap) => {
+        latestMembers = snap.docs.map((d) => {
           const m = d.data() as Record<string, unknown>;
           return {
-            id: d.id,
-            sender: String(m.name || 'Jogador'),
-            text: String(m.text || ''),
-            timestamp:
-              m.createdAt && typeof (m.createdAt as { toMillis?: () => number }).toMillis === 'function'
-                ? (m.createdAt as { toMillis: () => number }).toMillis()
-                : Date.now(),
+            uid: d.id,
+            name: String(m.name || 'Jogador'),
+            provider: 'google',
+            characterId: (m.characterId as CharacterId) || 'kael',
+            weaponId: (m.weaponId as WeaponId) || 'm4a1',
+            skinId: (m.skinId as WeaponSkinId) || 'default',
+            ready: Boolean(m.ready),
           };
-        })
-        .reverse();
-      emit();
-    },
-    (err) => handleFirestoreError(err, OperationType.LIST, `rooms/${cleanRoomId}/messages`)
+        });
+        emit();
+      },
+      onErr
+    )
+  );
+
+  const unsubMsgs = attachWithRetry(`rooms/${cleanRoomId}/messages`, (onErr) =>
+    onSnapshot(
+      messagesQ,
+      (snap) => {
+        latestChat = snap.docs
+          .map((d) => {
+            const m = d.data() as Record<string, unknown>;
+            return {
+              id: d.id,
+              sender: String(m.name || 'Jogador'),
+              text: String(m.text || ''),
+              timestamp:
+                m.createdAt && typeof (m.createdAt as { toMillis?: () => number }).toMillis === 'function'
+                  ? (m.createdAt as { toMillis: () => number }).toMillis()
+                  : Date.now(),
+            };
+          })
+          .reverse();
+        emit();
+      },
+      onErr
+    )
   );
 
   return () => {
+    disposed = true;
     unsubRoom();
     unsubMembers();
     unsubMsgs();

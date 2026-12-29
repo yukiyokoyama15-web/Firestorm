@@ -130,6 +130,7 @@ interface GameHUDProps {
   onOpenPromo2015?: () => void;
   onOpenElGato?: () => void;
   onOpenTrailerCode?: () => void;
+  onOpenPoolCode?: () => void;
   voiceState?: VoiceChatSnapshot | null;
   onToggleVoiceMic?: () => void;
   onToggleVoiceSpeaker?: () => void;
@@ -215,6 +216,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onOpenPromo2015,
   onOpenElGato,
   onOpenTrailerCode,
+  onOpenPoolCode,
   voiceState,
   onToggleVoiceMic,
   onToggleVoiceSpeaker,
@@ -4275,7 +4277,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               onSubmit={(e) => {
                 e.preventDefault();
                 const cleaned = secretCode.replace(/[\s#]/g, '');
-                if (cleaned.toLowerCase() === 'trailer') {
+                if (cleaned === '1') {
+                  setSecretCode('');
+                  setSecretCodeMsg(null);
+                  setShowPause(false);
+                  onOpenPoolCode?.();
+                } else if (cleaned.toLowerCase() === 'trailer') {
                   setSecretCode('');
                   setSecretCodeMsg(null);
                   setShowPause(false);
@@ -4315,7 +4322,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     setSecretCode(val);
                     setSecretCodeMsg(null);
                     const cleaned = val.replace(/[\s#]/g, '');
-                    if (cleaned.toLowerCase() === 'trailer') {
+                    if (cleaned === '1') {
+                      setSecretCode('');
+                      setShowPause(false);
+                      onOpenPoolCode?.();
+                    } else if (cleaned.toLowerCase() === 'trailer') {
                       setSecretCode('');
                       setShowPause(false);
                       onOpenTrailerCode?.();
