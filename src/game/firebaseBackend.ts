@@ -663,6 +663,11 @@ export async function fetchFirebaseFriends(): Promise<{
           const snap = await getDoc(doc(db, 'profiles', targetId));
           if (!snap.exists()) return;
           const data = snap.data() as Record<string, unknown>;
+          const updatedAtMs =
+            data.updatedAt && typeof (data.updatedAt as { toMillis?: () => number }).toMillis === 'function'
+              ? (data.updatedAt as { toMillis: () => number }).toMillis()
+              : 0;
+          const isOnline = updatedAtMs > 0 && Date.now() - updatedAtMs <= 150_000;
           out.push({
             uid: targetId,
             numericId: String(data.numericId || ''),
@@ -671,11 +676,12 @@ export async function fetchFirebaseFriends(): Promise<{
             kills: Number(data.kills) || 0,
             booyahs: Number(data.booyahs) || 0,
             rankPoints: Number(data.rankPoints) || 1000,
-            online: false,
+            online: isOnline,
             roomCode: null,
           });
         })
       );
+      out.sort((a, b) => Number(b.online) - Number(a.online) || b.rankPoints - a.rankPoints);
       return out;
     };
 
@@ -833,7 +839,36 @@ const DEFAULT_PUBLIC_ROOMS: Array<{
 
 let defaultRoomsSeedPromise: Promise<void> | null = null;
 
+function getTimestampMs(val: unknown): number {
+  if (val && typeof (val as { toMillis?: () => number }).toMillis === 'function') {
+    return (val as { toMillis: () => number }).toMillis();
+  }
+  return 0;
+}
+
+const ROOM_ONLINE_TTL_MS = 95_000;
+const ROOM_STALE_PRUNE_MS = 125_000;
+const ROOM_DIR_STALE_MS = 120_000;
+
+function deriveDeterministicRoomCode(seed: string): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  let out = '';
+  let n = Math.abs(h) + 98765;
+  for (let i = 0; i < 6; i++) {
+    out += chars[n % chars.length];
+    n = Math.floor(n / chars.length) + i * 7 + 13;
+  }
+  return out;
+}
+
 function mapRoomDocToSummary(id: string, r: Record<string, unknown>): OnlineRoomSummary {
+  const updatedMs = getTimestampMs(r.updatedAt);
+  const isStale = updatedMs > 0 && Date.now() - updatedMs > ROOM_DIR_STALE_MS;
   return {
     id,
     code: String(r.code || ''),
@@ -843,9 +878,9 @@ function mapRoomDocToSummary(id: string, r: Record<string, unknown>): OnlineRoom
     difficulty: (r.difficulty as BotDifficulty) || 'veterano',
     mapId: (r.mapId as MapId) || 'bermuda2',
     noBots: Boolean(r.noBots),
-    status: r.status === 'playing' ? 'playing' : 'waiting',
+    status: !isStale && r.status === 'playing' ? 'playing' : 'waiting',
     isPublic: Boolean(r.isPublic),
-    playerCount: Number(r.playerCount) || 0,
+    playerCount: isStale ? 0 : Number(r.playerCount) || 0,
     maxPlayers: Number(r.maxPlayers) || 61,
   };
 }
@@ -939,16 +974,97 @@ export async function fetchFirebaseRooms(): Promise<OnlineRoomSummary[]> {
   }
 }
 
-export async function fetchFirebaseRoomById(roomId: string): Promise<OnlineRoomSummary | null> {
-  if (!auth.currentUser || !roomId.trim()) return null;
-  const cleanRoomId = sanitizeId(roomId.trim());
+export async function touchFirebaseProfilePresence(): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!fbUser) return;
+  const uid = sanitizeId(fbUser.uid);
   try {
-    const snap = await getDoc(doc(db, 'rooms', cleanRoomId));
-    if (!snap.exists()) return null;
-    return mapRoomDocToSummary(snap.id, snap.data() as Record<string, unknown>);
+    await updateDoc(doc(db, 'profiles', uid), {
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // ignore transient presence ping error
+  }
+}
+
+export async function ensurePersonalFirebaseRoom(playerName: string): Promise<OnlineRoomSummary | null> {
+  const fbUser = auth.currentUser;
+  if (!fbUser) return null;
+  const uid = sanitizeId(fbUser.uid);
+  const roomId = sanitizeId(`priv_${uid.slice(0, 48)}`);
+  const roomRef = doc(db, 'rooms', roomId);
+  const cleanHost = sanitizeNick(playerName);
+  const roomNameRaw = `Sala de ${cleanHost}`.slice(0, ROOM_NAME_MAX);
+  const roomName = roomNameRaw.length >= 2 ? roomNameRaw : 'Minha Sala';
+  const code = deriveDeterministicRoomCode(uid);
+  try {
+    const snap = await getDoc(roomRef);
+    if (snap.exists()) {
+      return mapRoomDocToSummary(snap.id, snap.data() as Record<string, unknown>);
+    }
+    await setDoc(roomRef, {
+      code,
+      name: roomName,
+      hostUid: uid,
+      hostName: cleanHost,
+      mode: 'classic',
+      teamSize: 'solo',
+      difficulty: 'veterano',
+      mapId: 'bermuda2',
+      noBots: false,
+      status: 'waiting',
+      isPublic: false,
+      playerCount: 0,
+      maxPlayers: 61,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      id: roomId,
+      code,
+      name: roomName,
+      mode: 'classic',
+      teamSize: 'solo',
+      difficulty: 'veterano',
+      mapId: 'bermuda2',
+      noBots: false,
+      status: 'waiting',
+      isPublic: false,
+      playerCount: 0,
+      maxPlayers: 61,
+    };
   } catch {
     return null;
   }
+}
+
+export async function fetchFirebaseRoomById(roomIdOrCode: string): Promise<OnlineRoomSummary | null> {
+  if (!auth.currentUser || !roomIdOrCode.trim()) return null;
+  const raw = roomIdOrCode.trim();
+  const cleanRoomId = sanitizeId(raw);
+  try {
+    const snap = await getDoc(doc(db, 'rooms', cleanRoomId));
+    if (snap.exists()) {
+      return mapRoomDocToSummary(snap.id, snap.data() as Record<string, unknown>);
+    }
+  } catch {
+    // continue to code lookup
+  }
+  const cleanCode = raw.replace(/^#/, '').toUpperCase();
+  if (/^[A-Z0-9]{4,10}$/.test(cleanCode)) {
+    try {
+      const codeSnaps = await getDocs(
+        query(collection(db, 'rooms'), where('code', '==', cleanCode), limit(1))
+      );
+      if (!codeSnaps.empty) {
+        const first = codeSnaps.docs[0];
+        return mapRoomDocToSummary(first.id, first.data() as Record<string, unknown>);
+      }
+    } catch {
+      // ignore lookup error
+    }
+  }
+  return null;
 }
 
 export async function createFirebaseRoom(params: {
@@ -1054,6 +1170,8 @@ export async function joinFirebaseRoom(
     const roomData = rSnap.data() as Record<string, unknown>;
     const isPresetRoom = DEFAULT_PUBLIC_ROOMS.some((p) => p.id === cleanRoomId);
     const currentCount = Number(roomData.playerCount) || 0;
+    const roomUpdatedMs = getTimestampMs(roomData.updatedAt);
+    const isRoomStale = roomUpdatedMs > 0 && Date.now() - roomUpdatedMs > ROOM_STALE_PRUNE_MS;
     const batch = writeBatch(db);
     if (mSnap.exists()) {
       batch.update(memRef, {
@@ -1067,6 +1185,7 @@ export async function joinFirebaseRoom(
       });
       if (
         currentCount === 0 ||
+        isRoomStale ||
         (roomData.status === 'playing' &&
           currentCount <= 1 &&
           (roomData.hostUid === uid || isPresetRoom))
@@ -1075,7 +1194,7 @@ export async function joinFirebaseRoom(
           hostUid: uid,
           hostName: sanitizeNick(player.name),
           status: 'waiting',
-          playerCount: Math.max(1, currentCount),
+          playerCount: Math.max(1, isRoomStale ? 1 : currentCount),
           updatedAt: serverTimestamp(),
         });
       }
@@ -1092,9 +1211,10 @@ export async function joinFirebaseRoom(
         joinedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      const currentCount = Number(roomData.playerCount) || 0;
-      const nextCount = Math.min(Number(roomData.maxPlayers) || 61, currentCount + 1);
-      if (currentCount === 0) {
+      const nextCount = isRoomStale
+        ? 1
+        : Math.min(Number(roomData.maxPlayers) || 61, currentCount + 1);
+      if (currentCount === 0 || isRoomStale) {
         batch.update(roomRef, {
           hostUid: uid,
           hostName: sanitizeNick(player.name),
@@ -1109,6 +1229,30 @@ export async function joinFirebaseRoom(
     await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `rooms/${cleanRoomId}/members/${uid}`);
+  }
+}
+
+export async function heartbeatFirebaseRoomMember(
+  roomId: string,
+  options?: { isHost?: boolean; onlineCount?: number }
+): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !roomId) return;
+  const uid = sanitizeId(fbUser.uid);
+  const cleanRoomId = sanitizeId(roomId);
+  try {
+    await updateDoc(doc(db, 'rooms', cleanRoomId, 'members', uid), {
+      updatedAt: serverTimestamp(),
+    });
+    if (options?.isHost) {
+      const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      if (typeof options.onlineCount === 'number' && options.onlineCount >= 1) {
+        patch.playerCount = Math.min(61, Math.max(1, Math.round(options.onlineCount)));
+      }
+      await updateDoc(doc(db, 'rooms', cleanRoomId), patch).catch(() => {});
+    }
+  } catch {
+    // ignore transient heartbeat failure
   }
 }
 
@@ -1308,17 +1452,27 @@ export function subscribeFirebaseRoom(
     limit(30)
   );
 
+  const myUid = sanitizeId(auth.currentUser.uid);
+  const joinedAtMs = Date.now();
   let latestRoom: Partial<OnlineRoomDetail> = { id: cleanRoomId };
   let latestChat: RoomChatMessage[] = [];
   let latestMembers: OnlineRoomDetail['players'] = [];
+  let rawHostUid: string | null = null;
   let disposed = false;
+  const prunedGhostUids = new Set<string>();
 
   const emit = () => {
     if (disposed) return;
+    const effectiveHostUid =
+      rawHostUid && latestMembers.some((m) => m.uid === rawHostUid)
+        ? rawHostUid
+        : latestMembers[0]?.uid || rawHostUid || myUid;
     onDetail(
       {
         ...latestRoom,
         id: cleanRoomId,
+        hostUid: effectiveHostUid,
+        playerCount: latestMembers.length,
         useFirebaseP2P: true,
         players: latestMembers,
         chat: latestChat,
@@ -1369,11 +1523,12 @@ export function subscribeFirebaseRoom(
       (snap) => {
         if (!snap.exists()) return;
         const r = snap.data() as Record<string, unknown>;
+        rawHostUid = typeof r.hostUid === 'string' ? r.hostUid : null;
         latestRoom = {
           id: cleanRoomId,
           code: String(r.code || ''),
           name: String(r.name || 'Sala Online'),
-          hostUid: typeof r.hostUid === 'string' ? r.hostUid : null,
+          hostUid: rawHostUid,
           mode: (r.mode as MatchMode) || 'classic',
           teamSize: (r.teamSize as TeamSize) || 'solo',
           difficulty: (r.difficulty as BotDifficulty) || 'veterano',
@@ -1381,7 +1536,7 @@ export function subscribeFirebaseRoom(
           noBots: Boolean(r.noBots),
           status: r.status === 'playing' ? 'playing' : 'waiting',
           isPublic: Boolean(r.isPublic),
-          playerCount: Number(r.playerCount) || latestMembers.length,
+          playerCount: latestMembers.length,
           maxPlayers: Number(r.maxPlayers) || 61,
           planeAngle: typeof r.planeAngle === 'number' ? r.planeAngle : undefined,
           zoneSeed: typeof r.zoneSeed === 'number' ? r.zoneSeed : undefined,
@@ -1398,9 +1553,23 @@ export function subscribeFirebaseRoom(
     onSnapshot(
       membersQ,
       (snap) => {
-        latestMembers = snap.docs.map((d) => {
+        const now = Date.now();
+        const online: OnlineRoomDetail['players'] = [];
+        for (const d of snap.docs) {
           const m = d.data() as Record<string, unknown>;
-          return {
+          const updatedAtMs = getTimestampMs(m.updatedAt);
+          const isMe = d.id === myUid;
+          const isFresh =
+            isMe ||
+            (updatedAtMs > 0 ? now - updatedAtMs <= ROOM_ONLINE_TTL_MS : d.metadata.hasPendingWrites);
+          if (!isFresh) {
+            if (updatedAtMs > 0 && now - updatedAtMs > ROOM_STALE_PRUNE_MS && !prunedGhostUids.has(d.id)) {
+              prunedGhostUids.add(d.id);
+              void deleteDoc(d.ref).catch(() => {});
+            }
+            continue;
+          }
+          online.push({
             uid: d.id,
             name: String(m.name || 'Jogador'),
             provider: 'google',
@@ -1408,8 +1577,9 @@ export function subscribeFirebaseRoom(
             weaponId: (m.weaponId as WeaponId) || 'm4a1',
             skinId: (m.skinId as WeaponSkinId) || 'default',
             ready: Boolean(m.ready),
-          };
-        });
+          });
+        }
+        latestMembers = online;
         emit();
       },
       onErr
@@ -1420,19 +1590,19 @@ export function subscribeFirebaseRoom(
     onSnapshot(
       messagesQ,
       (snap) => {
+        const cutoffMs = joinedAtMs - 10 * 60_000;
         latestChat = snap.docs
           .map((d) => {
             const m = d.data() as Record<string, unknown>;
+            const createdMs = getTimestampMs(m.createdAt) || Date.now();
             return {
               id: d.id,
               sender: String(m.name || 'Jogador'),
               text: String(m.text || ''),
-              timestamp:
-                m.createdAt && typeof (m.createdAt as { toMillis?: () => number }).toMillis === 'function'
-                  ? (m.createdAt as { toMillis: () => number }).toMillis()
-                  : Date.now(),
+              timestamp: createdMs,
             };
           })
+          .filter((msg) => msg.timestamp >= cutoffMs)
           .reverse();
         emit();
       },
@@ -1440,8 +1610,22 @@ export function subscribeFirebaseRoom(
     )
   );
 
+  const heartbeatTimer = window.setInterval(() => {
+    if (disposed || !auth.currentUser) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    const isEffectiveHost =
+      !rawHostUid ||
+      rawHostUid === myUid ||
+      !latestMembers.some((m) => m.uid === rawHostUid);
+    void heartbeatFirebaseRoomMember(cleanRoomId, {
+      isHost: isEffectiveHost,
+      onlineCount: Math.max(1, latestMembers.length),
+    });
+  }, 35_000);
+
   return () => {
     disposed = true;
+    window.clearInterval(heartbeatTimer);
     unsubRoom();
     unsubMembers();
     unsubMsgs();

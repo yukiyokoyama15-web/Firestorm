@@ -5,6 +5,8 @@ import {
 } from './firebaseBackend';
 import { OnlineMatchBridge, OnlineMatchHandlers, VoiceSignalHandlers } from './network';
 import {
+  CarModelId,
+  CarSkinId,
   CharacterId,
   EmoteId,
   GlooSkinId,
@@ -13,6 +15,11 @@ import {
   MatchStartPayload,
   RemotePlayerState,
   SyncedBotState,
+  SyncedBuildPiece,
+  SyncedSandboxBarrelItem,
+  SyncedSandboxBuilding,
+  SyncedSandboxRamp,
+  SyncedSandboxVehicle,
   SyncedVehicleState,
   TeamSize,
   WeaponId,
@@ -68,10 +75,15 @@ export class FirebaseP2PMatchManager {
   private lobbyEmoteHandlers = new Set<(data: { uid: string; emoteId: string }) => void>();
   private connectionListeners = new Set<(connectedCount: number, totalPeers: number) => void>();
 
-  // Host authoritative registries for the current match
+  // Host/mesh synced world state registries for the current match (replayed when DataChannels open)
   private hostBots = new Map<string, HostBotRecord>();
   private hostVehicles = new Map<string, SyncedVehicleState>();
   private hostPlayerPositions = new Map<string, { x: number; y: number; z: number; alive: boolean; hp: number }>();
+  private syncedSandboxVehicles = new Map<string, SyncedSandboxVehicle>();
+  private syncedBuilds = new Map<string, SyncedBuildPiece>();
+  private syncedSandboxBuildings = new Map<string, SyncedSandboxBuilding>();
+  private syncedSandboxRamps = new Map<string, SyncedSandboxRamp>();
+  private syncedSandboxBarrelBatches: SyncedSandboxBarrelItem[][] = [];
 
   // Victim tracking for accurate PvP elimination attribution (accounts for armor + downed state)
   private myLastHp = 200;
@@ -205,6 +217,11 @@ export class FirebaseP2PMatchManager {
     this.hostBots.clear();
     this.hostVehicles.clear();
     this.hostPlayerPositions.clear();
+    this.syncedSandboxVehicles.clear();
+    this.syncedBuilds.clear();
+    this.syncedSandboxBuildings.clear();
+    this.syncedSandboxRamps.clear();
+    this.syncedSandboxBarrelBatches = [];
     this.roomId = '';
     this.myUid = '';
     this.hostUid = null;
@@ -253,6 +270,9 @@ export class FirebaseP2PMatchManager {
         peer.connected = true;
         this.notifyConnectionListeners();
         this.emitVoicePeersList();
+        if (dc.label === 'events') {
+          this.replayWorldToPeer(peer.uid);
+        }
       };
       dc.onclose = () => {
         if (peer.eventsDc?.readyState !== 'open' && peer.syncDc?.readyState !== 'open') {
@@ -471,6 +491,37 @@ export class FirebaseP2PMatchManager {
     return Math.floor(idxA / groupSize) === Math.floor(idxB / groupSize);
   }
 
+  private canShareVoiceWith(otherUid: string): boolean {
+    if (!otherUid || otherUid === this.myUid) return false;
+    // Always allow voice in Sandbox/Training/Solo custom rooms; in team modes keep strict team chat
+    if (this.matchMode === 'treinamento' || this.teamSize === 'solo') return true;
+    return this.areAllies(this.myUid, otherUid);
+  }
+
+  private replayWorldToPeer(targetUid: string) {
+    if (this.matchHandlers.size === 0) return;
+    for (const v of this.syncedSandboxVehicles.values()) {
+      this.sendToPeer(targetUid, { type: 'sandbox_vehicle_spawn', vehicle: v });
+    }
+    if (this.isHost()) {
+      for (const veh of this.hostVehicles.values()) {
+        this.sendToPeer(targetUid, { type: 'vehicle_sync', vehicle: veh });
+      }
+    }
+    for (const piece of this.syncedBuilds.values()) {
+      this.sendToPeer(targetUid, { type: 'build_place', piece });
+    }
+    for (const bldg of this.syncedSandboxBuildings.values()) {
+      this.sendToPeer(targetUid, { type: 'sandbox_building_spawn', building: bldg });
+    }
+    for (const ramp of this.syncedSandboxRamps.values()) {
+      this.sendToPeer(targetUid, { type: 'sandbox_ramp_spawn', ramp });
+    }
+    for (const items of this.syncedSandboxBarrelBatches) {
+      this.sendToPeer(targetUid, { type: 'sandbox_barrels_spawn', items });
+    }
+  }
+
   private handleDataMessage(fromUid: string, fromName: string, raw: string) {
     let msg: Record<string, unknown>;
     try {
@@ -608,6 +659,97 @@ export class FirebaseP2PMatchManager {
       return;
     }
 
+    if (type === 'build_place') {
+      const piece = msg.piece as SyncedBuildPiece | undefined;
+      if (!piece || !piece.id || !piece.key) return;
+      this.syncedBuilds.set(piece.key, piece);
+      for (const h of this.matchHandlers) h.onRemoteBuildPlace?.(piece);
+      return;
+    }
+
+    if (type === 'build_damage') {
+      const id = String(msg.id || '');
+      const key = typeof msg.key === 'string' ? msg.key : undefined;
+      const damage = Number(msg.damage) || 0;
+      for (const h of this.matchHandlers) {
+        h.onRemoteBuildDamage?.({
+          id,
+          key,
+          damage,
+          x: typeof msg.x === 'number' ? msg.x : undefined,
+          y: typeof msg.y === 'number' ? msg.y : undefined,
+          z: typeof msg.z === 'number' ? msg.z : undefined,
+        });
+      }
+      return;
+    }
+
+    if (type === 'build_explosion') {
+      for (const h of this.matchHandlers) {
+        h.onRemoteBuildExplosion?.({
+          x: Number(msg.x) || 0,
+          y: Number(msg.y) || 0,
+          z: Number(msg.z) || 0,
+          radius: Number(msg.radius) || 6,
+          maxDmg: Number(msg.maxDmg) || 150,
+          isC4: Boolean(msg.isC4),
+        });
+      }
+      return;
+    }
+
+    if (type === 'sandbox_vehicle_spawn') {
+      const vehicle = msg.vehicle as SyncedSandboxVehicle | undefined;
+      if (!vehicle || !vehicle.id) return;
+      this.syncedSandboxVehicles.set(vehicle.id, vehicle);
+      if (!this.hostVehicles.has(vehicle.id)) {
+        this.hostVehicles.set(vehicle.id, {
+          id: vehicle.id,
+          kind: vehicle.kind,
+          carId: vehicle.carId,
+          skinId: vehicle.skinId,
+          x: vehicle.x,
+          y: vehicle.y,
+          z: vehicle.z,
+          yaw: vehicle.yaw,
+          speed: 0,
+          wheeliePitch: 0,
+          hp: vehicle.hp,
+          maxHp: vehicle.maxHp,
+          maxSeats: vehicle.kind === 'motorcycle' ? 2 : vehicle.kind === 'surfboard' ? 1 : 4,
+          seats: [null, null, null, null],
+        });
+      }
+      for (const h of this.matchHandlers) h.onRemoteSandboxVehicleSpawn?.(vehicle);
+      return;
+    }
+
+    if (type === 'sandbox_building_spawn') {
+      const building = msg.building as SyncedSandboxBuilding | undefined;
+      if (!building || !building.id) return;
+      this.syncedSandboxBuildings.set(building.id, building);
+      for (const h of this.matchHandlers) h.onRemoteSandboxBuildingSpawn?.(building);
+      return;
+    }
+
+    if (type === 'sandbox_ramp_spawn') {
+      const ramp = msg.ramp as SyncedSandboxRamp | undefined;
+      if (!ramp || !ramp.id) return;
+      this.syncedSandboxRamps.set(ramp.id, ramp);
+      for (const h of this.matchHandlers) h.onRemoteSandboxRampSpawn?.(ramp);
+      return;
+    }
+
+    if (type === 'sandbox_barrels_spawn') {
+      const items = Array.isArray(msg.items) ? (msg.items as SyncedSandboxBarrelItem[]) : [];
+      if (items.length === 0) return;
+      if (this.syncedSandboxBarrelBatches.length < 40) {
+        this.syncedSandboxBarrelBatches.push(items);
+      }
+      for (const h of this.matchHandlers) h.onRemoteSandboxBarrelsSpawn?.(items);
+      return;
+    }
+
     if (type === 'loot_pickup') {
       for (const h of this.matchHandlers) h.onRemoteLootPickup(String(msg.lootId || ''));
       return;
@@ -737,8 +879,28 @@ export class FirebaseP2PMatchManager {
 
     if (type === 'vehicle_update') {
       const vehicleId = String(msg.vehicleId || '');
-      const veh = this.hostVehicles.get(vehicleId);
-      if (veh) {
+      if (!vehicleId) return;
+      let veh = this.hostVehicles.get(vehicleId);
+      if (!veh) {
+        const spawned = this.syncedSandboxVehicles.get(vehicleId);
+        veh = {
+          id: vehicleId,
+          kind: spawned?.kind,
+          carId: spawned?.carId,
+          skinId: spawned?.skinId,
+          x: Number(msg.x) || 0,
+          y: Number(msg.y) || 0,
+          z: Number(msg.z) || 0,
+          yaw: Number(msg.yaw) || 0,
+          speed: Number(msg.speed) || 0,
+          wheeliePitch: Number(msg.wheeliePitch) || 0,
+          hp: Number(msg.hp) || spawned?.hp || 300,
+          maxHp: spawned?.maxHp || 300,
+          maxSeats: spawned?.kind === 'motorcycle' ? 2 : spawned?.kind === 'surfboard' ? 1 : 4,
+          seats: [fromUid, null, null, null],
+        };
+        this.hostVehicles.set(vehicleId, veh);
+      } else {
         veh.x = Number(msg.x) || veh.x;
         veh.y = Number(msg.y) || veh.y;
         veh.z = Number(msg.z) || veh.z;
@@ -746,8 +908,8 @@ export class FirebaseP2PMatchManager {
         veh.speed = Number(msg.speed) || 0;
         veh.wheeliePitch = Number(msg.wheeliePitch) || 0;
         veh.hp = Number(msg.hp) || veh.hp;
-        for (const h of this.matchHandlers) h.onVehicleSync(veh);
       }
+      for (const h of this.matchHandlers) h.onVehicleSync(veh);
       return;
     }
 
@@ -913,12 +1075,16 @@ export class FirebaseP2PMatchManager {
     const role = msg.role === 'driver' ? 'driver' : msg.role === 'passenger' ? 'passenger' : 'auto';
     let veh = this.hostVehicles.get(vehicleId);
     if (!veh) {
+      const spawned = this.syncedSandboxVehicles.get(vehicleId);
       const requestedMax = Math.max(
         1,
-        Math.min(4, Math.floor(Number(msg.maxSeats) || (vehicleId.startsWith('moto_') ? 2 : vehicleId.startsWith('surf') ? 1 : 4)))
+        Math.min(4, Math.floor(Number(msg.maxSeats) || (vehicleId.startsWith('moto_') || vehicleId.startsWith('sb_moto_') ? 2 : vehicleId.startsWith('surf') ? 1 : 4)))
       );
       veh = {
         id: vehicleId,
+        kind: (typeof msg.kind === 'string' ? msg.kind : spawned?.kind) as SyncedVehicleState['kind'],
+        carId: (typeof msg.carId === 'string' ? msg.carId : spawned?.carId) as CarModelId | undefined,
+        skinId: (typeof msg.skinId === 'string' ? msg.skinId : spawned?.skinId) as CarSkinId | undefined,
         x: Number(msg.x) || 0,
         y: Number(msg.y) || 0,
         z: Number(msg.z) || 0,
@@ -1058,7 +1224,7 @@ export class FirebaseP2PMatchManager {
     if (this.voiceHandlers.size === 0) return;
     const list: Array<{ uid: string; name: string }> = [];
     for (const p of this.roomPlayers.values()) {
-      if (p.uid !== this.myUid && this.areAllies(this.myUid, p.uid)) {
+      if (p.uid !== this.myUid && this.canShareVoiceWith(p.uid)) {
         list.push({ uid: p.uid, name: p.name });
       }
     }
@@ -1099,9 +1265,15 @@ export class FirebaseP2PMatchManager {
     this.hostBots.clear();
     this.hostVehicles.clear();
     this.hostPlayerPositions.clear();
+    this.syncedSandboxVehicles.clear();
+    this.syncedBuilds.clear();
+    this.syncedSandboxBuildings.clear();
+    this.syncedSandboxRamps.clear();
+    this.syncedSandboxBarrelBatches = [];
     this.myLastHp = 200;
     this.myLastPvpAttacker = null;
     this.eliminationSentForLife = false;
+    this.emitVoicePeersList();
 
     const myEntry = payload.players.find((p) => p.uid === this.myUid);
 
@@ -1173,6 +1345,19 @@ export class FirebaseP2PMatchManager {
 
       sendGlooDestroy: (id) => {
         this.broadcast({ type: 'gloo_destroy', id });
+      },
+
+      sendBuildPlace: (piece) => {
+        this.syncedBuilds.set(piece.key, piece);
+        this.broadcast({ type: 'build_place', piece });
+      },
+
+      sendBuildDamage: (ev) => {
+        this.broadcast({ type: 'build_damage', ...ev });
+      },
+
+      sendBuildExplosion: (ev) => {
+        this.broadcast({ type: 'build_explosion', ...ev });
       },
 
       sendLootPickup: (lootId) => {
@@ -1306,6 +1491,46 @@ export class FirebaseP2PMatchManager {
           existing.hp = veh.hp;
         }
         this.broadcast({ type: 'vehicle_update', ...veh }, true);
+      },
+
+      sendSandboxVehicleSpawn: (vehicle) => {
+        this.syncedSandboxVehicles.set(vehicle.id, vehicle);
+        if (!this.hostVehicles.has(vehicle.id)) {
+          this.hostVehicles.set(vehicle.id, {
+            id: vehicle.id,
+            kind: vehicle.kind,
+            carId: vehicle.carId,
+            skinId: vehicle.skinId,
+            x: vehicle.x,
+            y: vehicle.y,
+            z: vehicle.z,
+            yaw: vehicle.yaw,
+            speed: 0,
+            wheeliePitch: 0,
+            hp: vehicle.hp,
+            maxHp: vehicle.maxHp,
+            maxSeats: vehicle.kind === 'motorcycle' ? 2 : vehicle.kind === 'surfboard' ? 1 : 4,
+            seats: [null, null, null, null],
+          });
+        }
+        this.broadcast({ type: 'sandbox_vehicle_spawn', vehicle });
+      },
+
+      sendSandboxBuildingSpawn: (building) => {
+        this.syncedSandboxBuildings.set(building.id, building);
+        this.broadcast({ type: 'sandbox_building_spawn', building });
+      },
+
+      sendSandboxRampSpawn: (ramp) => {
+        this.syncedSandboxRamps.set(ramp.id, ramp);
+        this.broadcast({ type: 'sandbox_ramp_spawn', ramp });
+      },
+
+      sendSandboxBarrelsSpawn: (items) => {
+        if (this.syncedSandboxBarrelBatches.length < 40) {
+          this.syncedSandboxBarrelBatches.push(items);
+        }
+        this.broadcast({ type: 'sandbox_barrels_spawn', items });
       },
 
       sendAirdropSpawn: (drop) => {

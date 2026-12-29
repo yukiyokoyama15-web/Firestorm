@@ -800,6 +800,9 @@ interface ServerBotRecord {
 
 interface ServerVehicleRecord {
   id: string;
+  kind?: 'jeep' | 'supercar' | 'surfboard' | 'motorcycle' | 'plane';
+  carId?: string;
+  skinId?: string;
   x: number;
   y: number;
   z: number;
@@ -857,6 +860,11 @@ interface OnlineRoom {
   explodedBarrels: Set<string>;
   glooWalls: Array<{ id: string; x: number; y: number; z: number; yaw: number; skinId?: string }>;
   airdrops: Array<{ id: string; x: number; z: number }>;
+  builds: Map<string, Record<string, unknown>>;
+  sandboxVehicles: Map<string, Record<string, unknown>>;
+  sandboxBuildings: Map<string, Record<string, unknown>>;
+  sandboxRamps: Map<string, Record<string, unknown>>;
+  sandboxBarrelBatches: Array<Array<Record<string, unknown>>>;
 }
 
 const rooms = new Map<string, OnlineRoom>();
@@ -937,6 +945,11 @@ function createEmptyRoomMatchState() {
     explodedBarrels: new Set<string>(),
     glooWalls: [] as Array<{ id: string; x: number; y: number; z: number; yaw: number; skinId?: string }>,
     airdrops: [] as Array<{ id: string; x: number; z: number }>,
+    builds: new Map<string, Record<string, unknown>>(),
+    sandboxVehicles: new Map<string, Record<string, unknown>>(),
+    sandboxBuildings: new Map<string, Record<string, unknown>>(),
+    sandboxRamps: new Map<string, Record<string, unknown>>(),
+    sandboxBarrelBatches: [] as Array<Array<Record<string, unknown>>>,
   };
 }
 
@@ -948,6 +961,11 @@ function resetRoomMatchState(room: OnlineRoom) {
   room.explodedBarrels.clear();
   room.glooWalls = [];
   room.airdrops = [];
+  room.builds.clear();
+  room.sandboxVehicles.clear();
+  room.sandboxBuildings.clear();
+  room.sandboxRamps.clear();
+  room.sandboxBarrelBatches = [];
 }
 
 function createPublicRooms() {
@@ -1102,6 +1120,12 @@ function areRoomPlayersAllies(room: OnlineRoom, uidA: string, uidB: string): boo
   if (room.teamSize === 'solo') return false;
   const cap = room.teamSize === 'duo' ? 2 : 4;
   return Math.floor(idxA / cap) === Math.floor(idxB / cap);
+}
+
+function canShareRoomVoice(room: OnlineRoom, uidA: string, uidB: string): boolean {
+  if (uidA === uidB) return false;
+  if (room.mode === 'treinamento' || room.teamSize === 'solo') return true;
+  return areRoomPlayersAllies(room, uidA, uidB);
 }
 
 function serializeRoomDetail(r: OnlineRoom) {
@@ -2698,6 +2722,21 @@ async function startServer() {
           for (const g of currentRoom.glooWalls) {
             ws.send(JSON.stringify({ type: 'remote_gloo', ...g }));
           }
+          for (const piece of currentRoom.builds.values()) {
+            ws.send(JSON.stringify({ type: 'build_place', piece }));
+          }
+          for (const sv of currentRoom.sandboxVehicles.values()) {
+            ws.send(JSON.stringify({ type: 'sandbox_vehicle_spawn', vehicle: sv }));
+          }
+          for (const sb of currentRoom.sandboxBuildings.values()) {
+            ws.send(JSON.stringify({ type: 'sandbox_building_spawn', building: sb }));
+          }
+          for (const sr of currentRoom.sandboxRamps.values()) {
+            ws.send(JSON.stringify({ type: 'sandbox_ramp_spawn', ramp: sr }));
+          }
+          for (const items of currentRoom.sandboxBarrelBatches) {
+            ws.send(JSON.stringify({ type: 'sandbox_barrels_spawn', items }));
+          }
           for (const lid of currentRoom.lootedIds) {
             ws.send(JSON.stringify({ type: 'remote_loot_pickup', lootId: lid }));
           }
@@ -3338,9 +3377,13 @@ async function startServer() {
 
         let veh = currentRoom.vehicles.get(vehicleId);
         if (!veh) {
-          const requestedMax = Math.max(1, Math.min(4, Math.floor(Number(msg.maxSeats) || (vehicleId.startsWith('moto_') ? 2 : vehicleId.startsWith('surf') ? 1 : 4))));
+          const spawned = currentRoom.sandboxVehicles.get(vehicleId);
+          const requestedMax = Math.max(1, Math.min(4, Math.floor(Number(msg.maxSeats) || (vehicleId.startsWith('moto_') || vehicleId.startsWith('sb_moto_') ? 2 : vehicleId.startsWith('surf') ? 1 : 4))));
           veh = {
             id: vehicleId,
+            kind: (typeof msg.kind === 'string' ? msg.kind : typeof spawned?.kind === 'string' ? spawned.kind : undefined) as ServerVehicleRecord['kind'],
+            carId: typeof msg.carId === 'string' ? msg.carId : typeof spawned?.carId === 'string' ? spawned.carId : undefined,
+            skinId: typeof msg.skinId === 'string' ? msg.skinId : typeof spawned?.skinId === 'string' ? spawned.skinId : undefined,
             x: Number(msg.x) || 0,
             y: Number(msg.y) || 0,
             z: Number(msg.z) || 0,
@@ -3493,15 +3536,15 @@ async function startServer() {
         return;
       }
 
-      // --- WEBRTC TEAM VOICE CHAT SIGNALING (Strict same-room + same-team isolation) ---
+      // --- WEBRTC VOICE CHAT SIGNALING (Same team in team modes, or same room in Solo/Sandbox/Training) ---
       if (msg.type === 'voice_get_peers') {
-        const allies: Array<{ uid: string; name: string }> = [];
+        const peersList: Array<{ uid: string; name: string }> = [];
         for (const p of currentRoom.players.values()) {
-          if (p.uid !== authedUid && areRoomPlayersAllies(currentRoom, authedUid, p.uid)) {
-            allies.push({ uid: p.uid, name: p.name });
+          if (p.uid !== authedUid && canShareRoomVoice(currentRoom, authedUid, p.uid)) {
+            peersList.push({ uid: p.uid, name: p.name });
           }
         }
-        ws.send(JSON.stringify({ type: 'voice_peers', peers: allies }));
+        ws.send(JSON.stringify({ type: 'voice_peers', peers: peersList }));
         return;
       }
 
@@ -3510,7 +3553,7 @@ async function startServer() {
         if (!targetUid || targetUid === authedUid) return;
         const target = currentRoom.players.get(targetUid);
         if (!target || target.ws.readyState !== WebSocket.OPEN) return;
-        if (!areRoomPlayersAllies(currentRoom, authedUid, targetUid)) return;
+        if (!canShareRoomVoice(currentRoom, authedUid, targetUid)) return;
         if (msg.type === 'rtc_ice') {
           if (!msg.candidate || typeof msg.candidate !== 'object') return;
           const candJson = JSON.stringify(msg.candidate);
@@ -3551,7 +3594,7 @@ async function startServer() {
           if (
             p.uid !== authedUid &&
             p.ws.readyState === WebSocket.OPEN &&
-            areRoomPlayersAllies(currentRoom, authedUid, p.uid)
+            canShareRoomVoice(currentRoom, authedUid, p.uid)
           ) {
             p.ws.send(payload);
           }
@@ -3581,6 +3624,111 @@ async function startServer() {
         if (!id) return;
         currentRoom.glooWalls = currentRoom.glooWalls.filter((g) => g.id !== id);
         broadcastRoom(currentRoom, { type: 'remote_gloo_destroy', id }, authedUid);
+        return;
+      }
+
+      if (msg.type === 'build_place') {
+        const piece = msg.piece && typeof msg.piece === 'object' ? (msg.piece as Record<string, unknown>) : null;
+        if (!piece || typeof piece.id !== 'string' || typeof piece.key !== 'string') return;
+        if (currentRoom.builds.size < 450) {
+          currentRoom.builds.set(piece.key, piece);
+        }
+        broadcastRoom(currentRoom, { type: 'build_place', piece }, authedUid);
+        return;
+      }
+
+      if (msg.type === 'build_damage') {
+        const id = typeof msg.id === 'string' ? msg.id.slice(0, 64) : '';
+        const key = typeof msg.key === 'string' ? msg.key.slice(0, 64) : undefined;
+        const damage = Math.max(0, Math.min(2000, Number(msg.damage) || 0));
+        if (!id && !key) return;
+        broadcastRoom(
+          currentRoom,
+          {
+            type: 'build_damage',
+            id,
+            key,
+            damage,
+            x: typeof msg.x === 'number' ? msg.x : undefined,
+            y: typeof msg.y === 'number' ? msg.y : undefined,
+            z: typeof msg.z === 'number' ? msg.z : undefined,
+          },
+          authedUid
+        );
+        return;
+      }
+
+      if (msg.type === 'build_explosion') {
+        broadcastRoom(
+          currentRoom,
+          {
+            type: 'build_explosion',
+            x: Number(msg.x) || 0,
+            y: Number(msg.y) || 0,
+            z: Number(msg.z) || 0,
+            radius: Math.max(1, Math.min(80, Number(msg.radius) || 6)),
+            maxDmg: Math.max(1, Math.min(3000, Number(msg.maxDmg) || 150)),
+            isC4: Boolean(msg.isC4),
+          },
+          authedUid
+        );
+        return;
+      }
+
+      if (msg.type === 'sandbox_vehicle_spawn') {
+        const vehicle = msg.vehicle && typeof msg.vehicle === 'object' ? (msg.vehicle as Record<string, unknown>) : null;
+        if (!vehicle || typeof vehicle.id !== 'string') return;
+        const vid = vehicle.id.slice(0, 48);
+        currentRoom.sandboxVehicles.set(vid, vehicle);
+        if (!currentRoom.vehicles.has(vid)) {
+          currentRoom.vehicles.set(vid, {
+            id: vid,
+            kind: typeof vehicle.kind === 'string' ? (vehicle.kind as ServerVehicleRecord['kind']) : 'supercar',
+            carId: typeof vehicle.carId === 'string' ? vehicle.carId : undefined,
+            skinId: typeof vehicle.skinId === 'string' ? vehicle.skinId : undefined,
+            x: Number(vehicle.x) || 0,
+            y: Number(vehicle.y) || 0,
+            z: Number(vehicle.z) || 0,
+            yaw: Number(vehicle.yaw) || 0,
+            speed: 0,
+            wheeliePitch: 0,
+            hp: Math.max(1, Math.min(600, Number(vehicle.hp) || 300)),
+            maxHp: Math.max(1, Math.min(600, Number(vehicle.maxHp) || 300)),
+            maxSeats: vehicle.kind === 'motorcycle' ? 2 : vehicle.kind === 'surfboard' ? 1 : 4,
+            seats: [null, null, null, null],
+          });
+        }
+        broadcastRoom(currentRoom, { type: 'sandbox_vehicle_spawn', vehicle }, authedUid);
+        return;
+      }
+
+      if (msg.type === 'sandbox_building_spawn') {
+        const building = msg.building && typeof msg.building === 'object' ? (msg.building as Record<string, unknown>) : null;
+        if (!building || typeof building.id !== 'string') return;
+        if (currentRoom.sandboxBuildings.size < 40) {
+          currentRoom.sandboxBuildings.set(building.id.slice(0, 64), building);
+        }
+        broadcastRoom(currentRoom, { type: 'sandbox_building_spawn', building }, authedUid);
+        return;
+      }
+
+      if (msg.type === 'sandbox_ramp_spawn') {
+        const ramp = msg.ramp && typeof msg.ramp === 'object' ? (msg.ramp as Record<string, unknown>) : null;
+        if (!ramp || typeof ramp.id !== 'string') return;
+        if (currentRoom.sandboxRamps.size < 60) {
+          currentRoom.sandboxRamps.set(ramp.id.slice(0, 64), ramp);
+        }
+        broadcastRoom(currentRoom, { type: 'sandbox_ramp_spawn', ramp }, authedUid);
+        return;
+      }
+
+      if (msg.type === 'sandbox_barrels_spawn') {
+        const items = Array.isArray(msg.items) ? (msg.items.slice(0, 12) as Array<Record<string, unknown>>) : [];
+        if (items.length === 0) return;
+        if (currentRoom.sandboxBarrelBatches.length < 40) {
+          currentRoom.sandboxBarrelBatches.push(items);
+        }
+        broadcastRoom(currentRoom, { type: 'sandbox_barrels_spawn', items }, authedUid);
         return;
       }
 

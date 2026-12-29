@@ -46,6 +46,7 @@ import {
   createFirebaseRoom,
   ensureDefaultFirebaseRooms,
   ensureFirebaseProfile,
+  ensurePersonalFirebaseRoom,
   fetchFirebaseFriends,
   fetchFirebaseRoomById,
   fetchFirebaseRooms,
@@ -61,6 +62,7 @@ import {
   subscribeFirebaseInvites,
   subscribeFirebaseRoom,
   subscribeFirebaseRooms,
+  touchFirebaseProfilePresence,
   updateFirebaseMemberLoadout,
   updateFirebaseNickname,
   updateFirebaseRoomSettings,
@@ -587,6 +589,7 @@ export default function App() {
   useEffect(() => {
     let unsubInvites: (() => void) | null = null;
     let unsubRooms: (() => void) | null = null;
+    let presenceTimer: number | null = null;
     let firebaseLobbyStartedForUid: string | null = null;
 
     const activateFirebaseLobby = async (profile: ServerUser) => {
@@ -595,13 +598,24 @@ export default function App() {
         return;
       }
       firebaseLobbyStartedForUid = profile.uid;
+      void touchFirebaseProfilePresence();
+      if (presenceTimer !== null) window.clearInterval(presenceTimer);
+      presenceTimer = window.setInterval(() => {
+        if (auth.currentUser && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
+          void touchFirebaseProfilePresence();
+        }
+      }, 90_000);
+
       await ensureDefaultFirebaseRooms(profile.name);
-      const list = await refreshRooms();
+      const [list, personalRoom] = await Promise.all([
+        refreshRooms(),
+        ensurePersonalFirebaseRoom(profile.name),
+      ]);
       unsubRooms?.();
       unsubRooms = subscribeFirebaseRooms((fbList) => {
         setRooms(fbList);
       });
-      const defaultRoom = list.find((r) => r.id === 'br-bermuda2-1') || list[0];
+      const defaultRoom = personalRoom || list.find((r) => r.id === 'br-bermuda2-1') || list[0];
       if (defaultRoom && !activeRoomRef.current) {
         try {
           await joinFirebaseRoom(defaultRoom.id, {
@@ -632,6 +646,10 @@ export default function App() {
       unsubInvites = null;
       unsubRooms?.();
       unsubRooms = null;
+      if (presenceTimer !== null) {
+        window.clearInterval(presenceTimer);
+        presenceTimer = null;
+      }
       firebaseLobbyStartedForUid = null;
       if (!fbUser) return;
       ensureFirebaseProfile(fbUser)
@@ -649,6 +667,10 @@ export default function App() {
     refreshRooms();
 
     const cleanupFirebase = () => {
+      if (presenceTimer !== null) {
+        window.clearInterval(presenceTimer);
+        presenceTimer = null;
+      }
       unsubInvites?.();
       unsubRooms?.();
       unsubAuth();

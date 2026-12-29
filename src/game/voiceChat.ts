@@ -21,9 +21,13 @@ export interface VoiceChatSnapshot {
 }
 
 const RTC_CONFIG: RTCConfiguration = {
+  bundlePolicy: 'max-bundle',
+  iceCandidatePoolSize: 4,
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
   ],
 };
 
@@ -36,11 +40,13 @@ interface PeerEntry {
   muted: boolean;
   speaking: boolean;
   connected: boolean;
+  lastOfferAt: number;
+  makingOffer: boolean;
 }
 
 /**
- * Real-time WebRTC mesh voice chat restricted strictly to players on the same team
- * inside the active room. Signaling is relayed exclusively via the authenticated WS server.
+ * Real-time WebRTC mesh voice chat within the active room/team.
+ * Signaling is relayed over the active multiplayer transport (WS or Firebase P2P).
  */
 export class TeamVoiceChat {
   private myUid = '';
@@ -62,9 +68,54 @@ export class TeamVoiceChat {
   private transport: VoiceSignalTransport = onlineClient;
   private unsubscribeSignal: (() => void) | null = null;
   private onChange?: (snap: VoiceChatSnapshot) => void;
+  private gestureUnlockBound = false;
 
   constructor(onChange?: (snap: VoiceChatSnapshot) => void) {
     this.onChange = onChange;
+  }
+
+  private readonly handleUserGestureUnlock = () => {
+    if (!this.enabled) return;
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      void this.audioCtx.resume().catch(() => {});
+    }
+    this.unlockAllRemoteAudio();
+  };
+
+  private bindGestureUnlock() {
+    if (this.gestureUnlockBound || typeof window === 'undefined') return;
+    this.gestureUnlockBound = true;
+    window.addEventListener('pointerdown', this.handleUserGestureUnlock, { passive: true, capture: true });
+    window.addEventListener('touchstart', this.handleUserGestureUnlock, { passive: true, capture: true });
+    window.addEventListener('keydown', this.handleUserGestureUnlock, { passive: true, capture: true });
+    window.addEventListener('click', this.handleUserGestureUnlock, { passive: true, capture: true });
+  }
+
+  private unbindGestureUnlock() {
+    if (!this.gestureUnlockBound || typeof window === 'undefined') return;
+    this.gestureUnlockBound = false;
+    window.removeEventListener('pointerdown', this.handleUserGestureUnlock, { capture: true });
+    window.removeEventListener('touchstart', this.handleUserGestureUnlock, { capture: true });
+    window.removeEventListener('keydown', this.handleUserGestureUnlock, { capture: true });
+    window.removeEventListener('click', this.handleUserGestureUnlock, { capture: true });
+  }
+
+  private unlockAllRemoteAudio() {
+    for (const p of this.peers.values()) {
+      p.audioEl.muted = this.speakerMuted;
+      p.audioEl.volume = 1.0;
+      if (p.audioEl.srcObject && p.audioEl.paused) {
+        void p.audioEl.play().catch(() => {});
+      }
+    }
+  }
+
+  private tryPlayAudio(entry: PeerEntry) {
+    entry.audioEl.muted = this.speakerMuted;
+    entry.audioEl.volume = 1.0;
+    void entry.audioEl.play().catch(() => {
+      // Will retry automatically on next user gesture (pointerdown/touchstart/click)
+    });
   }
 
   public getSnapshot(): VoiceChatSnapshot {
@@ -101,7 +152,11 @@ export class TeamVoiceChat {
     this.micMuted = true; // start muted until user explicitly opens mic (privacy & browser policy)
     this.speakerMuted = false;
     this.isSpeaking = false;
+    this.lastSentMuted = true;
+    this.lastSentSpeaking = false;
     this.error = null;
+
+    this.bindGestureUnlock();
 
     this.unsubscribeSignal = this.transport.subscribeVoice({
       onPeersList: (list) => this.syncPeers(list),
@@ -113,17 +168,29 @@ export class TeamVoiceChat {
     });
 
     this.transport.requestVoicePeers();
-    // Periodically refresh ally list in case teammates reconnect or join mid-match
+    // Periodically refresh peers and retry unconnected WebRTC offers (avoids DataChannel startup race)
     this.peerPollTimer = window.setInterval(() => {
-      if (this.enabled && this.transport.isConnected()) {
-        this.transport.requestVoicePeers();
+      if (!this.enabled || !this.transport.isConnected()) return;
+      this.transport.requestVoicePeers();
+      const now = Date.now();
+      for (const entry of this.peers.values()) {
+        if (
+          !entry.connected &&
+          entry.pc.signalingState === 'stable' &&
+          this.myUid.localeCompare(entry.uid) < 0 &&
+          now - entry.lastOfferAt > 4200
+        ) {
+          void this.renegotiateOffer(entry);
+        }
       }
-    }, 6000);
+      this.unlockAllRemoteAudio();
+    }, 3500);
 
     this.emit();
   }
 
   public stopSession() {
+    this.unbindGestureUnlock();
     if (this.vadTimer !== null) {
       window.clearInterval(this.vadTimer);
       this.vadTimer = null;
@@ -156,12 +223,13 @@ export class TeamVoiceChat {
 
   public async toggleMic(): Promise<void> {
     if (!this.enabled) return;
+    this.unlockAllRemoteAudio();
     if (!this.micMuted) {
       // Mute mic cleanly
       this.micMuted = true;
       this.isSpeaking = false;
       this.applyLocalTrackEnabled(false);
-      this.pushVoiceState(true, false);
+      this.pushVoiceState(true, false, true);
       this.emit();
       return;
     }
@@ -169,29 +237,37 @@ export class TeamVoiceChat {
     // Request mic permission only when user opens microphone
     if (!this.localStream) {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        this.error = 'Microfone não suportado neste navegador.';
+        this.error = 'Microfone não suportado neste navegador/WebView.';
         this.emit();
         return;
       }
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-          video: false,
-        });
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+            video: false,
+          });
+        } catch {
+          // Fallback for Android WebView / OEM devices that reject strict audio constraints
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        }
         this.localStream = stream;
         this.error = null;
         this.setupVad(stream);
         // Attach local audio track to all existing peer connections and renegotiate
         for (const entry of this.peers.values()) {
-          this.attachLocalTracks(entry.pc);
-          void this.renegotiateOffer(entry);
+          const attached = await this.attachOrReplaceLocalTrack(entry.pc);
+          if (attached.addedNew || !entry.connected) {
+            void this.renegotiateOffer(entry);
+          }
         }
       } catch {
-        this.error = 'Permissão de microfone negada.';
+        this.error = 'Permissão de microfone negada nas configurações do aparelho/navegador.';
         this.micMuted = true;
         this.emit();
         return;
@@ -200,7 +276,7 @@ export class TeamVoiceChat {
 
     this.micMuted = false;
     this.applyLocalTrackEnabled(true);
-    this.pushVoiceState(false, this.isSpeaking);
+    this.pushVoiceState(false, this.isSpeaking, true);
     this.transport.requestVoicePeers();
     this.emit();
   }
@@ -209,6 +285,10 @@ export class TeamVoiceChat {
     this.speakerMuted = !this.speakerMuted;
     for (const p of this.peers.values()) {
       p.audioEl.muted = this.speakerMuted;
+      p.audioEl.volume = 1.0;
+      if (!this.speakerMuted && p.audioEl.srcObject) {
+        void p.audioEl.play().catch(() => {});
+      }
     }
     this.emit();
   }
@@ -225,6 +305,9 @@ export class TeamVoiceChat {
       const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!Ctx) return;
       this.audioCtx = new Ctx();
+      if (this.audioCtx.state === 'suspended') {
+        void this.audioCtx.resume().catch(() => {});
+      }
       const src = this.audioCtx.createMediaStreamSource(stream);
       this.analyser = this.audioCtx.createAnalyser();
       this.analyser.fftSize = 256;
@@ -245,7 +328,7 @@ export class TeamVoiceChat {
         let sum = 0;
         for (let i = 0; i < buf.length; i++) sum += buf[i];
         const avg = sum / buf.length;
-        const speakingNow = avg > 16;
+        const speakingNow = avg > 14;
         if (speakingNow !== this.isSpeaking) {
           this.isSpeaking = speakingNow;
           this.pushVoiceState(false, speakingNow);
@@ -257,22 +340,47 @@ export class TeamVoiceChat {
     }
   }
 
-  private pushVoiceState(muted: boolean, speaking: boolean) {
-    if (this.lastSentMuted === muted && this.lastSentSpeaking === speaking) return;
+  private pushVoiceState(muted: boolean, speaking: boolean, force = false) {
+    if (!force && this.lastSentMuted === muted && this.lastSentSpeaking === speaking) return;
     this.lastSentMuted = muted;
     this.lastSentSpeaking = speaking;
     this.transport.sendVoiceState(muted, speaking);
   }
 
-  private attachLocalTracks(pc: RTCPeerConnection) {
-    if (!this.localStream) return;
-    const senders = pc.getSenders();
-    for (const track of this.localStream.getAudioTracks()) {
-      track.enabled = !this.micMuted;
-      if (!senders.some((s) => s.track && s.track.id === track.id)) {
-        pc.addTrack(track, this.localStream);
+  private async attachOrReplaceLocalTrack(pc: RTCPeerConnection): Promise<{ addedNew: boolean }> {
+    if (!this.localStream) return { addedNew: false };
+    const track = this.localStream.getAudioTracks()[0];
+    if (!track) return { addedNew: false };
+    track.enabled = !this.micMuted;
+
+    const transceivers = pc.getTransceivers();
+    for (const tc of transceivers) {
+      if (tc.receiver?.track?.kind === 'audio' || tc.sender?.track?.kind === 'audio' || tc.mid !== null) {
+        if (tc.sender) {
+          if (tc.sender.track?.id === track.id) {
+            return { addedNew: false };
+          }
+          if (!tc.sender.track) {
+            try {
+              if (tc.direction === 'recvonly' || tc.direction === 'inactive') {
+                tc.direction = 'sendrecv';
+              }
+              await tc.sender.replaceTrack(track);
+              return { addedNew: false };
+            } catch {
+              // Fall back to addTrack
+            }
+          }
+        }
       }
     }
+
+    const senders = pc.getSenders();
+    if (!senders.some((s) => s.track && s.track.id === track.id)) {
+      pc.addTrack(track, this.localStream);
+      return { addedNew: true };
+    }
+    return { addedNew: false };
   }
 
   private ensurePeer(uid: string, name: string): PeerEntry {
@@ -286,6 +394,8 @@ export class TeamVoiceChat {
     const audioEl = document.createElement('audio');
     audioEl.autoplay = true;
     audioEl.setAttribute('playsinline', 'true');
+    audioEl.setAttribute('webkit-playsinline', 'true');
+    audioEl.volume = 1.0;
     audioEl.muted = this.speakerMuted;
     audioEl.style.display = 'none';
     document.body.appendChild(audioEl);
@@ -299,6 +409,8 @@ export class TeamVoiceChat {
       muted: true,
       speaking: false,
       connected: false,
+      lastOfferAt: 0,
+      makingOffer: false,
     };
 
     pc.onicecandidate = (ev) => {
@@ -307,11 +419,25 @@ export class TeamVoiceChat {
       }
     };
 
-    pc.ontrack = (ev) => {
-      if (ev.streams && ev.streams[0]) {
-        audioEl.srcObject = ev.streams[0];
-        void audioEl.play().catch(() => {});
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === 'failed' && typeof pc.restartIce === 'function') {
+        try {
+          pc.restartIce();
+        } catch {
+          // Handled by peer poll renegotiation
+        }
       }
+    };
+
+    pc.ontrack = (ev) => {
+      const stream = ev.streams && ev.streams[0] ? ev.streams[0] : new MediaStream([ev.track]);
+      if (audioEl.srcObject !== stream) {
+        audioEl.srcObject = stream;
+      }
+      ev.track.onunmute = () => {
+        this.tryPlayAudio(entry);
+      };
+      this.tryPlayAudio(entry);
     };
 
     pc.onconnectionstatechange = () => {
@@ -319,6 +445,10 @@ export class TeamVoiceChat {
       const connected = state === 'connected';
       if (entry.connected !== connected) {
         entry.connected = connected;
+        if (connected) {
+          this.tryPlayAudio(entry);
+          this.pushVoiceState(this.micMuted, this.isSpeaking, true);
+        }
         this.emit();
       }
       if (state === 'failed' || state === 'closed') {
@@ -327,19 +457,33 @@ export class TeamVoiceChat {
       }
     };
 
-    this.attachLocalTracks(pc);
+    if (this.localStream) {
+      void this.attachOrReplaceLocalTrack(pc);
+    } else if (this.myUid.localeCompare(uid) < 0) {
+      // Pre-allocate bidirectional audio m-line so later unmuting doesn't stall on recvonly negotiation
+      try {
+        pc.addTransceiver('audio', { direction: 'sendrecv' });
+      } catch {
+        // Fallback if addTransceiver is unavailable
+      }
+    }
+
     this.peers.set(uid, entry);
     return entry;
   }
 
   private async renegotiateOffer(entry: PeerEntry) {
     try {
-      if (entry.pc.signalingState !== 'stable') return;
+      if (entry.makingOffer || entry.pc.signalingState !== 'stable') return;
+      entry.makingOffer = true;
+      entry.lastOfferAt = Date.now();
       const offer = await entry.pc.createOffer({ offerToReceiveAudio: true });
       await entry.pc.setLocalDescription(offer);
-      this.transport.sendRtcOffer(entry.uid, offer);
+      this.transport.sendRtcOffer(entry.uid, entry.pc.localDescription || offer);
     } catch {
       // Ignore transient signaling errors
+    } finally {
+      entry.makingOffer = false;
     }
   }
 
@@ -351,14 +495,21 @@ export class TeamVoiceChat {
         this.removePeer(existingUid);
       }
     }
+    let addedNewPeer = false;
     for (const peer of list) {
       if (!peer.uid || peer.uid === this.myUid) continue;
       const already = this.peers.has(peer.uid);
       const entry = this.ensurePeer(peer.uid, peer.name);
-      // Polite-peer deterministic initiator avoids SDP glare when both players join simultaneously
-      if (!already && this.myUid.localeCompare(peer.uid) < 0) {
-        void this.renegotiateOffer(entry);
+      if (!already) {
+        addedNewPeer = true;
+        // Polite-peer deterministic initiator avoids SDP glare when both players join simultaneously
+        if (this.myUid.localeCompare(peer.uid) < 0) {
+          void this.renegotiateOffer(entry);
+        }
       }
+    }
+    if (addedNewPeer) {
+      this.pushVoiceState(this.micMuted, this.isSpeaking, true);
     }
     this.emit();
   }
@@ -367,14 +518,26 @@ export class TeamVoiceChat {
     if (!this.enabled) return;
     const entry = this.ensurePeer(data.fromUid, data.fromName);
     try {
-      if (entry.pc.signalingState !== 'stable') {
+      const offerCollision = entry.makingOffer || entry.pc.signalingState !== 'stable';
+      const polite = this.myUid.localeCompare(data.fromUid) > 0;
+      if (offerCollision && !polite) {
+        return;
+      }
+      if (offerCollision && polite) {
         await entry.pc.setLocalDescription({ type: 'rollback' } as RTCSessionDescriptionInit).catch(() => {});
       }
       await entry.pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
-      this.attachLocalTracks(entry.pc);
+      await this.attachOrReplaceLocalTrack(entry.pc);
+      for (const tc of entry.pc.getTransceivers()) {
+        if (tc.receiver?.track?.kind === 'audio' && (tc.direction === 'recvonly' || tc.direction === 'inactive')) {
+          try {
+            tc.direction = 'sendrecv';
+          } catch {}
+        }
+      }
       const answer = await entry.pc.createAnswer();
       await entry.pc.setLocalDescription(answer);
-      this.transport.sendRtcAnswer(data.fromUid, answer);
+      this.transport.sendRtcAnswer(data.fromUid, entry.pc.localDescription || answer);
       for (const cand of entry.pendingIce.splice(0)) {
         await entry.pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
       }
@@ -388,6 +551,7 @@ export class TeamVoiceChat {
     const entry = this.peers.get(data.fromUid);
     if (!entry) return;
     try {
+      if (entry.pc.signalingState !== 'have-local-offer') return;
       await entry.pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
       for (const cand of entry.pendingIce.splice(0)) {
         await entry.pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});

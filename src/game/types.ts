@@ -107,6 +107,8 @@ export interface GlooSkinSpec {
 
 export type CarModelId = 'skyline_r34' | 'supra_mk4' | 'rx7_fd' | 'apex_hyper';
 
+export type CarSkinId = string;
+
 export type CarSkinPattern =
   | 'solid'
   | 'r34_stripes'
@@ -726,6 +728,9 @@ export interface SyncedBotState {
 
 export interface SyncedVehicleState {
   id: string;
+  kind?: 'jeep' | 'supercar' | 'surfboard' | 'motorcycle' | 'plane';
+  carId?: CarModelId;
+  skinId?: CarSkinId;
   x: number;
   y: number;
   z: number;
@@ -736,4 +741,68 @@ export interface SyncedVehicleState {
   maxHp: number;
   maxSeats?: number;
   seats: [string | null, string | null, string | null, string | null];
+}
+
+export type SyncedBuildPieceType = 'wall' | 'floor' | 'ramp' | 'roof' | 'rampas_es';
+export type SyncedBuildMaterial = 'wood' | 'iron' | 'steel';
+
+export interface SyncedBuildPiece {
+  id: string;
+  type: SyncedBuildPieceType;
+  material: SyncedBuildMaterial;
+  gx: number;
+  gy: number;
+  gz: number;
+  rotIdx: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  key: string;
+}
+
+export interface SyncedSandboxVehicle {
+  id: string;
+  kind: 'jeep' | 'supercar' | 'surfboard' | 'motorcycle' | 'plane';
+  carId?: CarModelId;
+  skinId?: CarSkinId;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+}
+
+export interface SyncedSandboxBuilding {
+  id: string;
+  name: string;
+  x: number;
+  z: number;
+  baseY: number;
+  width: number;
+  depth: number;
+  floors: number;
+  floorHeight: number;
+  style: 'tower' | 'apartment' | 'warehouse' | 'bunker' | 'watchtower';
+  wallColor: number;
+  accentColor: number;
+}
+
+export interface SyncedSandboxRamp {
+  id: string;
+  x: number;
+  z: number;
+  baseY: number;
+  yaw: number;
+  width: number;
+  length: number;
+  height: number;
+}
+
+export interface SyncedSandboxBarrelItem {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
 }

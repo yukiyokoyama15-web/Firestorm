@@ -102,6 +102,11 @@ import {
   RemotePlayerState,
   SquadMemberHud,
   SyncedBotState,
+  SyncedBuildPiece,
+  SyncedSandboxBarrelItem,
+  SyncedSandboxBuilding,
+  SyncedSandboxRamp,
+  SyncedSandboxVehicle,
   SyncedVehicleState,
   TeamSize,
   VendingShopItem,
@@ -648,6 +653,7 @@ export class FirestormEngine {
   private isStreetView = false;
   private isRidingCollapse = false;
   private buildSystem: FortniteBuildSystem | null = null;
+  private buildSeq = 0;
   private buildModeActive = false;
   private buildPiece: BuildPieceType = 'wall';
   private buildMaterial: BuildMaterial = 'wood';
@@ -1625,15 +1631,32 @@ export class FirestormEngine {
       this.buildPiece
     );
     if (!this.buildSystem.canPlaceAt(placement.key)) return;
+    const uidTag = (this.onlineBridge?.myUid || 'loc').replace(/[^a-zA-Z0-9]/g, '').slice(0, 6) || 'loc';
+    const pieceId = `bld_${uidTag}_${++this.buildSeq}_${Date.now().toString(36)}`;
     const placed = this.buildSystem.placePiece(
       this.buildPiece,
       this.buildMaterial,
       placement,
       (x, z, refY) => this.getTerrainHeight(x, z, refY),
-      this.getBuildCallbacks()
+      this.getBuildCallbacks(),
+      pieceId
     );
     if (placed) {
       if (!isInf) this.buildMats[this.buildMaterial] -= BUILD_COST;
+      this.onlineBridge?.sendBuildPlace({
+        id: placed.id,
+        type: placed.type,
+        material: placed.material,
+        gx: placed.gx,
+        gy: placed.gy,
+        gz: placed.gz,
+        rotIdx: placed.rotIdx,
+        x: placed.x,
+        y: placed.y,
+        z: placed.z,
+        yaw: placed.yaw,
+        key: placed.key,
+      });
       gameAudio.playEquip(this.buildMaterial === 'wood' ? 'katana' : 'marreta');
       this.publishHud();
     }
@@ -4201,6 +4224,13 @@ export class FirestormEngine {
         onRemoteFire: (fire) => this.handleRemoteFire(fire),
         onRemoteGloo: (gl) => this.spawnGlooWallAt(gl.id, gl.x, gl.y, gl.z, gl.yaw, gl.skinId),
         onRemoteGlooDestroy: (id) => this.handleRemoteGlooDestroy(id),
+        onRemoteBuildPlace: (piece) => this.handleRemoteBuildPlace(piece),
+        onRemoteBuildDamage: (ev) => this.handleRemoteBuildDamage(ev),
+        onRemoteBuildExplosion: (ev) => this.handleRemoteBuildExplosion(ev),
+        onRemoteSandboxVehicleSpawn: (veh) => this.spawnRemoteSandboxVehicle(veh),
+        onRemoteSandboxBuildingSpawn: (bldg) => this.handleRemoteSandboxBuildingSpawn(bldg),
+        onRemoteSandboxRampSpawn: (ramp) => this.handleRemoteSandboxRampSpawn(ramp),
+        onRemoteSandboxBarrelsSpawn: (items) => this.handleRemoteSandboxBarrelsSpawn(items),
         onRemoteLootPickup: (lootId) => this.handleRemoteLootPickup(lootId),
         onYouWereHit: (hit) => this.damagePlayer(hit.damage, hit.attackerName, hit.isHeadshot, false),
         onPvpEliminated: (ev) => this.handlePvpEliminated(ev),
@@ -4748,9 +4778,242 @@ export class FirestormEngine {
     bot.rig.root.updateMatrixWorld(true);
   }
 
+  private handleRemoteBuildPlace(piece: SyncedBuildPiece) {
+    if (!this.buildSystem) return;
+    if (!this.buildSystem.canPlaceAt(piece.key)) return;
+    const placed = this.buildSystem.placePiece(
+      piece.type,
+      piece.material,
+      {
+        gx: piece.gx,
+        gy: piece.gy,
+        gz: piece.gz,
+        rotIdx: piece.rotIdx,
+        x: piece.x,
+        y: piece.y,
+        z: piece.z,
+        yaw: piece.yaw,
+        key: piece.key,
+      },
+      (x, z, refY) => this.getTerrainHeight(x, z, refY),
+      this.getBuildCallbacks(),
+      piece.id
+    );
+    if (placed) {
+      const dist = Math.hypot(piece.x - this.playerX, piece.z - this.playerZ);
+      if (dist < 42) {
+        gameAudio.playEquip(piece.material === 'wood' ? 'katana' : 'marreta');
+      }
+    }
+  }
+
+  private handleRemoteBuildDamage(ev: { id: string; key?: string; damage: number; x?: number; y?: number; z?: number }) {
+    if (!this.buildSystem || ev.damage <= 0) return;
+    const target = ev.id || ev.key || '';
+    if (!target) return;
+    this.buildSystem.applyDamage(target, ev.damage, ev.x, ev.y, ev.z, this.getBuildCallbacks());
+  }
+
+  private handleRemoteBuildExplosion(ev: { x: number; y: number; z: number; radius: number; maxDmg: number; isC4: boolean }) {
+    if (!this.buildSystem) return;
+    this.buildSystem.applyExplosion(ev.x, ev.y, ev.z, ev.radius, ev.maxDmg, ev.isC4, this.getBuildCallbacks());
+  }
+
+  private spawnRemoteSandboxVehicle(sv: SyncedSandboxVehicle): VehicleEntity | null {
+    if (!this.world || !sv.id) return null;
+    const existing = this.world.vehicles.find((veh) => veh.id === sv.id);
+    if (existing) return existing;
+
+    if (sv.kind === 'motorcycle') {
+      const moto = createMotorcycleModel(0xef4444);
+      moto.group.position.set(sv.x, sv.y, sv.z);
+      moto.group.rotation.y = sv.yaw;
+      this.world.group.add(moto.group);
+      const ent: VehicleEntity = {
+        id: sv.id,
+        kind: 'motorcycle',
+        x: sv.x,
+        y: sv.y,
+        z: sv.z,
+        yaw: sv.yaw,
+        speed: 0,
+        hp: sv.hp,
+        maxHp: sv.maxHp,
+        driverId: null,
+        seats: [null, null, null, null],
+        group: moto.group,
+        wheels: moto.wheels,
+        wheeliePivot: moto.wheeliePivot,
+        exhaustFlames: moto.exhaustFlames,
+      };
+      this.world.vehicles.push(ent);
+      return ent;
+    }
+
+    if (sv.kind === 'plane') {
+      const palette: Array<[number, number]> = [
+        [0x475569, 0xf59e0b],
+        [0x991b1b, 0xfacc15],
+        [0x1e3a8a, 0x38bdf8],
+        [0x065f46, 0x4ade80],
+      ];
+      const [body, accent] = palette[this.world.vehicles.length % palette.length];
+      const jet = createJetPlaneModel(body, accent);
+      jet.group.position.set(sv.x, sv.y, sv.z);
+      jet.group.rotation.y = sv.yaw;
+      this.world.group.add(jet.group);
+      const ent: VehicleEntity = {
+        id: sv.id,
+        kind: 'plane',
+        x: sv.x,
+        y: sv.y,
+        z: sv.z,
+        yaw: sv.yaw,
+        speed: 0,
+        hp: sv.hp,
+        maxHp: sv.maxHp,
+        driverId: null,
+        seats: [null, null, null, null],
+        group: jet.group,
+        wheels: jet.wheels,
+        propellers: jet.propellers,
+        exhaustFlames: jet.exhaustFlames,
+      };
+      this.world.vehicles.push(ent);
+      return ent;
+    }
+
+    // Default / supercar (includes Skyline R34, Supra MK4, RX7 FD, Apex Hyper)
+    const fallbackCarId: CarModelId = sv.id.includes('skyline_r34')
+      ? 'skyline_r34'
+      : sv.id.includes('supra_mk4')
+      ? 'supra_mk4'
+      : sv.id.includes('rx7_fd')
+      ? 'rx7_fd'
+      : sv.id.includes('apex_hyper')
+      ? 'apex_hyper'
+      : this.equippedCar.carId;
+    const targetCarId: CarModelId = sv.carId && CAR_MODELS[sv.carId] ? sv.carId : fallbackCarId;
+    const spec = CAR_MODELS[targetCarId];
+    const targetSkinId = sv.skinId || spec.defaultSkinId;
+    const car = createCustomCarModel(targetCarId, targetSkinId);
+    car.group.userData.carId = car.carId;
+    car.group.userData.skinId = car.skinId;
+    car.group.userData.carName = spec.shortName;
+    car.group.userData.customSpawned = true;
+    car.group.position.set(sv.x, sv.y, sv.z);
+    car.group.rotation.y = sv.yaw;
+    this.world.group.add(car.group);
+    const ent: VehicleEntity = {
+      id: sv.id,
+      kind: 'supercar',
+      x: sv.x,
+      y: sv.y,
+      z: sv.z,
+      yaw: sv.yaw,
+      speed: 0,
+      hp: sv.hp,
+      maxHp: sv.maxHp,
+      driverId: null,
+      seats: [null, null, null, null],
+      group: car.group,
+      wheels: car.wheels,
+    };
+    this.world.vehicles.push(ent);
+    return ent;
+  }
+
+  private handleRemoteSandboxBuildingSpawn(b: SyncedSandboxBuilding) {
+    if (!this.world?.destructibleSystem) return;
+    if (this.world.destructibleSystem.buildings.some((x) => x.id === b.id)) return;
+    this.world.destructibleSystem.addBuilding({
+      id: b.id,
+      name: b.name,
+      x: b.x,
+      z: b.z,
+      baseY: b.baseY,
+      width: b.width,
+      depth: b.depth,
+      floors: b.floors,
+      floorHeight: b.floorHeight,
+      style: b.style,
+      wallColor: b.wallColor,
+      accentColor: b.accentColor,
+      snowy: false,
+    });
+    this.physicsVfx?.spawnDustPuff(b.x, b.baseY + 1.0, b.z, 0xe2e8f0, 3.2);
+  }
+
+  private handleRemoteSandboxRampSpawn(r: SyncedSandboxRamp) {
+    if (!this.world) return;
+    if (!this.world.ramps) this.world.ramps = [];
+    const rampKey = r.id;
+    if (this.world.group.getObjectByName(rampKey)) return;
+    this.world.ramps.push({
+      x: r.x,
+      z: r.z,
+      baseY: r.baseY,
+      yaw: r.yaw,
+      width: r.width,
+      length: r.length,
+      height: r.height,
+    });
+    const rampMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(r.width, 0.45, Math.hypot(r.length, r.height)),
+      new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.55, metalness: 0.35 })
+    );
+    rampMesh.name = rampKey;
+    rampMesh.position.set(r.x, r.baseY + r.height * 0.5, r.z);
+    rampMesh.rotation.order = 'YXZ';
+    rampMesh.rotation.y = r.yaw;
+    rampMesh.rotation.x = -Math.atan2(r.height, r.length);
+    this.world.group.add(rampMesh);
+  }
+
+  private handleRemoteSandboxBarrelsSpawn(items: SyncedSandboxBarrelItem[]) {
+    if (!this.world) return;
+    for (const item of items) {
+      if (this.world.barrels.some((b) => b.id === item.id)) continue;
+      const mesh = createBarrelModel();
+      mesh.position.set(item.x, item.y, item.z);
+      this.world.group.add(mesh);
+      this.world.barrels.push({
+        id: item.id,
+        x: item.x,
+        y: item.y,
+        z: item.z,
+        hp: 35,
+        exploded: false,
+        mesh,
+      });
+    }
+  }
+
   private handleVehicleSync(sv: SyncedVehicleState) {
     if (!this.world) return;
-    const v = this.world.vehicles.find((veh) => veh.id === sv.id);
+    let v = this.world.vehicles.find((veh) => veh.id === sv.id);
+    if (!v && (sv.kind || sv.id.startsWith('sb_') || sv.id.startsWith('sandbox_'))) {
+      const fallbackKind =
+        sv.kind ||
+        (sv.id.startsWith('sb_moto_')
+          ? 'motorcycle'
+          : sv.id.startsWith('sandbox_plane_')
+          ? 'plane'
+          : 'supercar');
+      v =
+        this.spawnRemoteSandboxVehicle({
+          id: sv.id,
+          kind: fallbackKind,
+          carId: sv.carId,
+          skinId: sv.skinId,
+          x: sv.x,
+          y: sv.y,
+          z: sv.z,
+          yaw: sv.yaw,
+          hp: sv.hp,
+          maxHp: sv.maxHp,
+        }) || undefined;
+    }
     if (!v) return;
 
     v.seats = [...sv.seats] as [string | null, string | null, string | null, string | null];
@@ -6062,6 +6325,9 @@ export class FirestormEngine {
     this.onlineBridge.sendVehicleEnter({
       vehicleId: v.id,
       role,
+      kind: v.kind,
+      carId: v.group?.userData?.carId as CarModelId | undefined,
+      skinId: v.group?.userData?.skinId,
       x: v.x,
       y: v.y,
       z: v.z,
@@ -7441,6 +7707,8 @@ export class FirestormEngine {
           vestLv: this.vestLv,
           helmetLv: this.helmetLv,
           backpackLv: this.backpackLv,
+          vehicleId: this.activeVehicle?.id ?? null,
+          seatIndex: this.activeVehicleSeatIndex ?? null,
           ...(this.phase === 'plane'
             ? { cabinX: this.cabinLocalX, cabinY: this.cabinLocalY, cabinZ: this.cabinLocalZ }
             : {}),
@@ -9840,6 +10108,12 @@ export class FirestormEngine {
         });
       }
       if (this.buildSystem) {
+        for (const p of this.buildSystem.pieces) {
+          if (p.state === 'falling') continue;
+          if (Math.hypot(p.x - hx, p.y + 1.2 - hy, p.z - hz) <= 4.5) {
+            this.onlineBridge?.sendBuildDamage({ id: p.id, key: p.key, damage: 110, x: hx, y: hy, z: hz });
+          }
+        }
         this.buildSystem.applyHammerStrike(hx, hy, hz, 2.5, 110, this.getBuildCallbacks());
       }
       for (const barrel of this.world?.barrels ?? []) {
@@ -10094,14 +10368,24 @@ export class FirestormEngine {
             // Check Fortnite-style player build piece hit
             const buildPieceId = hit.object.userData.buildPieceId as string | undefined;
             if (buildPieceId && this.buildSystem) {
+              const bDmg = spec.damage * (spec.category === 'SG' ? 1.25 : 1.0);
+              const bKey = this.buildSystem.getPieceKeyById(buildPieceId);
               this.buildSystem.applyDamage(
                 buildPieceId,
-                spec.damage * (spec.category === 'SG' ? 1.25 : 1.0),
+                bDmg,
                 hit.point.x,
                 hit.point.y,
                 hit.point.z,
                 this.getBuildCallbacks()
               );
+              this.onlineBridge?.sendBuildDamage({
+                id: buildPieceId,
+                key: bKey,
+                damage: bDmg,
+                x: hit.point.x,
+                y: hit.point.y,
+                z: hit.point.z,
+              });
               this.physicsVfx?.spawnImpact(hit.point.x, hit.point.y, hit.point.z, 'metal');
             } else {
               // Check barrel hit
@@ -12046,6 +12330,7 @@ export class FirestormEngine {
     }
     if (this.buildSystem) {
       this.buildSystem.applyExplosion(x, y, z, radius, damage, true, this.getBuildCallbacks());
+      this.onlineBridge?.sendBuildExplosion({ x, y, z, radius, maxDmg: damage, isC4: true });
     }
 
     // Chain-detonate nearby explosive barrels & vehicles
@@ -12130,8 +12415,10 @@ export class FirestormEngine {
     jet.group.position.set(sx, sy, sz);
     jet.group.rotation.y = yaw;
     this.world.group.add(jet.group);
+    const uidTag = (this.onlineBridge?.myUid || 'loc').replace(/[^a-zA-Z0-9]/g, '').slice(0, 6) || 'loc';
+    const planeId = `sandbox_plane_${uidTag}_${Date.now()}_${Math.floor(Math.random() * 999)}`;
     this.world.vehicles.push({
-      id: `sandbox_plane_${Date.now()}_${Math.random()}`,
+      id: planeId,
       kind: 'plane',
       x: sx,
       y: sy,
@@ -12146,6 +12433,16 @@ export class FirestormEngine {
       wheels: jet.wheels,
       propellers: jet.propellers,
       exhaustFlames: jet.exhaustFlames,
+    });
+    this.onlineBridge?.sendSandboxVehicleSpawn({
+      id: planeId,
+      kind: 'plane',
+      x: sx,
+      y: sy,
+      z: sz,
+      yaw,
+      hp: 600,
+      maxHp: 600,
     });
     this.physicsVfx?.spawnDustPuff(sx, sy + 0.5, sz, 0xcbd5e1, 2.2);
     gameAudio.playPickup();
@@ -12267,8 +12564,10 @@ export class FirestormEngine {
     const bz = this.playerZ + Math.cos(this.camYaw) * dist;
     const by = sandboxGroundHeightAt(bx, bz);
 
+    const uidTag = (this.onlineBridge?.myUid || 'loc').replace(/[^a-zA-Z0-9]/g, '').slice(0, 6) || 'loc';
+    const bldgId = `sb_dyn_${uidTag}_${Date.now()}_${Math.floor(Math.random() * 999)}`;
     this.world.destructibleSystem.addBuilding({
-      id: `sb_dyn_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+      id: bldgId,
       name: cfg.name,
       x: bx,
       z: bz,
@@ -12282,6 +12581,20 @@ export class FirestormEngine {
       accentColor: cfg.accent,
       snowy: false,
     });
+    this.onlineBridge?.sendSandboxBuildingSpawn({
+      id: bldgId,
+      name: cfg.name,
+      x: bx,
+      z: bz,
+      baseY: by,
+      width: cfg.w,
+      depth: cfg.d,
+      floors: cfg.floors,
+      floorHeight: cfg.fh,
+      style: cfg.style,
+      wallColor: cfg.color,
+      accentColor: cfg.accent,
+    });
     this.physicsVfx?.spawnDustPuff(bx, by + 1.0, bz, 0xe2e8f0, 3.2);
     gameAudio.playLand('concrete');
     this.collapseBanner = `${cfg.name.toUpperCase()} CONSTRUÍDO!`;
@@ -12294,6 +12607,8 @@ export class FirestormEngine {
     const sx = this.playerX + Math.sin(this.camYaw) * (prop === 'ramp' ? 14 : 9);
     const sz = this.playerZ + Math.cos(this.camYaw) * (prop === 'ramp' ? 14 : 9);
     const sy = this.getTerrainHeight(sx, sz);
+    const uidTag = (this.onlineBridge?.myUid || 'loc').replace(/[^a-zA-Z0-9]/g, '').slice(0, 6) || 'loc';
+    const stamp = `${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`;
 
     if (prop === 'barrels') {
       const offsets: Array<[number, number]> = [
@@ -12303,15 +12618,17 @@ export class FirestormEngine {
         [-0.8, -1.1],
         [0.8, -1.1],
       ];
+      const syncedBarrels: SyncedSandboxBarrelItem[] = [];
       offsets.forEach(([ox, oz], idx) => {
         const bx = sx + ox;
         const bz = sz + oz;
         const by = this.getTerrainHeight(bx, bz);
+        const bid = `sb_barrel_${uidTag}_${stamp}_${idx}`;
         const mesh = createBarrelModel();
         mesh.position.set(bx, by, bz);
         this.world!.group.add(mesh);
         this.world!.barrels.push({
-          id: `sb_barrel_${Date.now()}_${idx}`,
+          id: bid,
           x: bx,
           y: by,
           z: bz,
@@ -12319,7 +12636,9 @@ export class FirestormEngine {
           exploded: false,
           mesh,
         });
+        syncedBarrels.push({ id: bid, x: bx, y: by, z: bz });
       });
+      this.onlineBridge?.sendSandboxBarrelsSpawn(syncedBarrels);
       this.collapseBanner = '5 BARRIS EXPLOSIVOS ADICIONADOS!';
     } else if (prop === 'supercar' || prop === 'r34' || prop === 'supra' || prop === 'rx7' || prop === 'hyper') {
       const targetCarId: CarModelId =
@@ -12336,20 +12655,22 @@ export class FirestormEngine {
       const targetSkinId =
         this.equippedCar.carId === targetCarId ? this.equippedCar.skinId : spec.defaultSkinId;
       const car = createCustomCarModel(targetCarId, targetSkinId);
+      const vehYaw = this.camYaw + Math.PI * 0.5;
+      const vehId = `sb_car_${targetCarId}_${uidTag}_${stamp}`;
       car.group.userData.carId = car.carId;
       car.group.userData.skinId = car.skinId;
       car.group.userData.carName = spec.shortName;
       car.group.userData.customSpawned = prop !== 'supercar';
       car.group.position.set(sx, sy, sz);
-      car.group.rotation.y = this.camYaw + Math.PI * 0.5;
+      car.group.rotation.y = vehYaw;
       this.world.group.add(car.group);
       this.world.vehicles.push({
-        id: `sb_car_${targetCarId}_${Date.now()}`,
+        id: vehId,
         kind: 'supercar',
         x: sx,
         y: sy,
         z: sz,
-        yaw: this.camYaw + Math.PI * 0.5,
+        yaw: vehYaw,
         speed: 0,
         hp: 300,
         maxHp: 300,
@@ -12358,19 +12679,33 @@ export class FirestormEngine {
         group: car.group,
         wheels: car.wheels,
       });
+      this.onlineBridge?.sendSandboxVehicleSpawn({
+        id: vehId,
+        kind: 'supercar',
+        carId: car.carId,
+        skinId: car.skinId,
+        x: sx,
+        y: sy,
+        z: sz,
+        yaw: vehYaw,
+        hp: 300,
+        maxHp: 300,
+      });
       this.collapseBanner = `${spec.name.toUpperCase()} PRONTO!`;
     } else if (prop === 'motorcycle') {
       const moto = createMotorcycleModel(0xef4444);
+      const motoYaw = this.camYaw + Math.PI * 0.5;
+      const motoId = `sb_moto_${uidTag}_${stamp}`;
       moto.group.position.set(sx, sy, sz);
-      moto.group.rotation.y = this.camYaw + Math.PI * 0.5;
+      moto.group.rotation.y = motoYaw;
       this.world.group.add(moto.group);
       this.world.vehicles.push({
-        id: `sb_moto_${Date.now()}`,
+        id: motoId,
         kind: 'motorcycle',
         x: sx,
         y: sy,
         z: sz,
-        yaw: this.camYaw + Math.PI * 0.5,
+        yaw: motoYaw,
         speed: 0,
         hp: 180,
         maxHp: 180,
@@ -12381,22 +12716,44 @@ export class FirestormEngine {
         wheeliePivot: moto.wheeliePivot,
         exhaustFlames: moto.exhaustFlames,
       });
+      this.onlineBridge?.sendSandboxVehicleSpawn({
+        id: motoId,
+        kind: 'motorcycle',
+        x: sx,
+        y: sy,
+        z: sz,
+        yaw: motoYaw,
+        hp: 180,
+        maxHp: 180,
+      });
       this.collapseBanner = 'MOTO ESPORTIVA PRONTA!';
     } else if (prop === 'ramp') {
       if (!this.world.ramps) this.world.ramps = [];
       const w = 6.5;
       const len = 12;
       const h = 3.8;
+      const rampId = `sb_ramp_${uidTag}_${stamp}`;
       this.world.ramps.push({ x: sx, z: sz, baseY: sy, yaw: this.camYaw, width: w, length: len, height: h });
       const rampMesh = new THREE.Mesh(
         new THREE.BoxGeometry(w, 0.45, Math.hypot(len, h)),
         new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.55, metalness: 0.35 })
       );
+      rampMesh.name = rampId;
       rampMesh.position.set(sx, sy + h * 0.5, sz);
       rampMesh.rotation.order = 'YXZ';
       rampMesh.rotation.y = this.camYaw;
       rampMesh.rotation.x = -Math.atan2(h, len);
       this.world.group.add(rampMesh);
+      this.onlineBridge?.sendSandboxRampSpawn({
+        id: rampId,
+        x: sx,
+        z: sz,
+        baseY: sy,
+        yaw: this.camYaw,
+        width: w,
+        length: len,
+        height: h,
+      });
       this.collapseBanner = 'MEGA RAMPA CONSTRUÍDA!';
     }
     this.physicsVfx?.spawnDustPuff(sx, sy + 0.5, sz, 0xfde68a, 1.8);
@@ -12474,6 +12831,9 @@ export class FirestormEngine {
     }
     if (this.buildSystem) {
       this.buildSystem.applyExplosion(x, y, z, radius, maxDmg, isC4, this.getBuildCallbacks());
+      if (fromPlayer) {
+        this.onlineBridge?.sendBuildExplosion({ x, y, z, radius, maxDmg, isC4 });
+      }
     }
 
     // Distance-scaled camera shake & tremor (big sustained tremor reserved for falling skyscrapers!)

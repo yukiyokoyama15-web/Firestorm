@@ -1,5 +1,7 @@
 import {
   BotDifficulty,
+  CarModelId,
+  CarSkinId,
   CharacterId,
   EmoteId,
   FriendProfile,
@@ -17,6 +19,11 @@ import {
   ServerHealthInfo,
   ServerUser,
   SyncedBotState,
+  SyncedBuildPiece,
+  SyncedSandboxBarrelItem,
+  SyncedSandboxBuilding,
+  SyncedSandboxRamp,
+  SyncedSandboxVehicle,
   SyncedVehicleState,
   TeamSize,
   WeaponId,
@@ -131,6 +138,8 @@ export interface OnlineMatchBridge {
     vestLv?: number;
     helmetLv?: number;
     backpackLv?: number;
+    vehicleId?: string | null;
+    seatIndex?: number | null;
     cabinX?: number;
     cabinY?: number;
     cabinZ?: number;
@@ -159,6 +168,9 @@ export interface OnlineMatchBridge {
     skinId?: GlooSkinId;
   }) => void;
   sendGlooDestroy: (id: string) => void;
+  sendBuildPlace: (payload: SyncedBuildPiece) => void;
+  sendBuildDamage: (payload: { id: string; key?: string; damage: number; x?: number; y?: number; z?: number }) => void;
+  sendBuildExplosion: (payload: { x: number; y: number; z: number; radius: number; maxDmg: number; isC4: boolean }) => void;
   sendLootPickup: (lootId: string) => void;
   sendBotsSync: (bots: Array<SyncedBotState & { n?: string }>) => void;
   sendBotFire: (payload: {
@@ -210,6 +222,9 @@ export interface OnlineMatchBridge {
   sendVehicleEnter: (payload: {
     vehicleId: string;
     role: 'driver' | 'passenger' | 'auto';
+    kind?: 'jeep' | 'supercar' | 'surfboard' | 'motorcycle' | 'plane';
+    carId?: CarModelId;
+    skinId?: CarSkinId;
     x: number;
     y: number;
     z: number;
@@ -230,6 +245,10 @@ export interface OnlineMatchBridge {
     wheeliePitch?: number;
     hp: number;
   }) => void;
+  sendSandboxVehicleSpawn: (payload: SyncedSandboxVehicle) => void;
+  sendSandboxBuildingSpawn: (payload: SyncedSandboxBuilding) => void;
+  sendSandboxRampSpawn: (payload: SyncedSandboxRamp) => void;
+  sendSandboxBarrelsSpawn: (items: SyncedSandboxBarrelItem[]) => void;
   sendAirdropSpawn: (payload: { id: string; x: number; z: number }) => void;
   sendAirdropLoot: (id: string) => void;
   sendBarrelExplode: (id: string) => void;
@@ -260,6 +279,13 @@ export interface OnlineMatchHandlers {
   }) => void;
   onRemoteGloo: (data: { id: string; x: number; y: number; z: number; yaw: number; skinId?: GlooSkinId }) => void;
   onRemoteGlooDestroy: (id: string) => void;
+  onRemoteBuildPlace?: (piece: SyncedBuildPiece) => void;
+  onRemoteBuildDamage?: (data: { id: string; key?: string; damage: number; x?: number; y?: number; z?: number }) => void;
+  onRemoteBuildExplosion?: (data: { x: number; y: number; z: number; radius: number; maxDmg: number; isC4: boolean }) => void;
+  onRemoteSandboxVehicleSpawn?: (veh: SyncedSandboxVehicle) => void;
+  onRemoteSandboxBuildingSpawn?: (bldg: SyncedSandboxBuilding) => void;
+  onRemoteSandboxRampSpawn?: (ramp: SyncedSandboxRamp) => void;
+  onRemoteSandboxBarrelsSpawn?: (items: SyncedSandboxBarrelItem[]) => void;
   onRemoteLootPickup: (lootId: string) => void;
   onYouWereHit: (data: { damage: number; attackerName: string; isHeadshot: boolean }) => void;
   onPvpEliminated: (data: {
@@ -928,6 +954,59 @@ class OnlineNetworkClient {
         case 'remote_gloo_destroy':
           this.matchHandlers.forEach((h) => h.onRemoteGlooDestroy(String(msg.id || '')));
           break;
+        case 'build_place':
+          if (msg.piece) {
+            this.matchHandlers.forEach((h) => h.onRemoteBuildPlace?.(msg.piece as SyncedBuildPiece));
+          }
+          break;
+        case 'build_damage':
+          this.matchHandlers.forEach((h) =>
+            h.onRemoteBuildDamage?.({
+              id: String(msg.id || ''),
+              key: typeof msg.key === 'string' ? msg.key : undefined,
+              damage: Number(msg.damage) || 0,
+              x: typeof msg.x === 'number' ? msg.x : undefined,
+              y: typeof msg.y === 'number' ? msg.y : undefined,
+              z: typeof msg.z === 'number' ? msg.z : undefined,
+            })
+          );
+          break;
+        case 'build_explosion':
+          this.matchHandlers.forEach((h) =>
+            h.onRemoteBuildExplosion?.({
+              x: Number(msg.x) || 0,
+              y: Number(msg.y) || 0,
+              z: Number(msg.z) || 0,
+              radius: Number(msg.radius) || 6,
+              maxDmg: Number(msg.maxDmg) || 150,
+              isC4: Boolean(msg.isC4),
+            })
+          );
+          break;
+        case 'sandbox_vehicle_spawn':
+          if (msg.vehicle) {
+            this.matchHandlers.forEach((h) => h.onRemoteSandboxVehicleSpawn?.(msg.vehicle as SyncedSandboxVehicle));
+          }
+          break;
+        case 'sandbox_building_spawn':
+          if (msg.building) {
+            this.matchHandlers.forEach((h) =>
+              h.onRemoteSandboxBuildingSpawn?.(msg.building as SyncedSandboxBuilding)
+            );
+          }
+          break;
+        case 'sandbox_ramp_spawn':
+          if (msg.ramp) {
+            this.matchHandlers.forEach((h) => h.onRemoteSandboxRampSpawn?.(msg.ramp as SyncedSandboxRamp));
+          }
+          break;
+        case 'sandbox_barrels_spawn':
+          if (Array.isArray(msg.items)) {
+            this.matchHandlers.forEach((h) =>
+              h.onRemoteSandboxBarrelsSpawn?.(msg.items as SyncedSandboxBarrelItem[])
+            );
+          }
+          break;
         case 'remote_loot_pickup':
           this.matchHandlers.forEach((h) => h.onRemoteLootPickup(String(msg.lootId || '')));
           break;
@@ -1219,6 +1298,9 @@ class OnlineNetworkClient {
       sendPvpHit: (hit) => this.sendWs({ type: 'pvp_hit', ...hit }),
       sendGlooDeploy: (gloo) => this.sendWs({ type: 'gloo_deploy', ...gloo }),
       sendGlooDestroy: (id) => this.sendWs({ type: 'gloo_destroy', id }),
+      sendBuildPlace: (piece) => this.sendWs({ type: 'build_place', piece }),
+      sendBuildDamage: (ev) => this.sendWs({ type: 'build_damage', ...ev }),
+      sendBuildExplosion: (ev) => this.sendWs({ type: 'build_explosion', ...ev }),
       sendLootPickup: (lootId) => this.sendWs({ type: 'loot_pickup', lootId }),
       sendBotsSync: (bots) => this.sendWs({ type: 'bots_sync', bots }),
       sendBotFire: (fire) => this.sendWs({ type: 'bot_fire', ...fire }),
@@ -1232,6 +1314,10 @@ class OnlineNetworkClient {
         this.sendWs({ type: 'vehicle_switch_seat', vehicleId, targetSeat }),
       sendVehicleExit: (vehicleId) => this.sendWs({ type: 'vehicle_exit', vehicleId }),
       sendVehicleUpdate: (v) => this.sendWs({ type: 'vehicle_update', ...v }),
+      sendSandboxVehicleSpawn: (vehicle) => this.sendWs({ type: 'sandbox_vehicle_spawn', vehicle }),
+      sendSandboxBuildingSpawn: (building) => this.sendWs({ type: 'sandbox_building_spawn', building }),
+      sendSandboxRampSpawn: (ramp) => this.sendWs({ type: 'sandbox_ramp_spawn', ramp }),
+      sendSandboxBarrelsSpawn: (items) => this.sendWs({ type: 'sandbox_barrels_spawn', items }),
       sendAirdropSpawn: (drop) => this.sendWs({ type: 'airdrop_spawn', ...drop }),
       sendAirdropLoot: (id) => this.sendWs({ type: 'airdrop_loot', id }),
       sendBarrelExplode: (id) => this.sendWs({ type: 'barrel_explode', id }),

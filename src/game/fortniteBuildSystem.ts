@@ -509,12 +509,13 @@ export class FortniteBuildSystem {
     material: BuildMaterial,
     placement: { gx: number; gy: number; gz: number; rotIdx: number; x: number; y: number; z: number; yaw: number; key: string },
     getGroundY: (x: number, z: number, refY?: number) => number,
-    callbacks?: BuildCollapseCallbacks
+    callbacks?: BuildCollapseCallbacks,
+    overrideId?: string
   ): BuildPieceEntity | null {
-    if (this.pieceByKey.has(placement.key)) return null;
+    if (this.pieceByKey.has(placement.key) || (overrideId && this.pieceById.has(overrideId))) return null;
 
     const meta = BUILD_MATERIAL_META[material];
-    const id = `bld_${this.nextId++}`;
+    const id = overrideId || `bld_${this.nextId++}`;
     const vis = this.createPieceVisuals(type, material, id);
     vis.group.position.set(placement.x, placement.y, placement.z);
     vis.group.rotation.set(0, placement.yaw, 0);
@@ -746,6 +747,10 @@ export class FortniteBuildSystem {
     }
   }
 
+  public getPieceKeyById(pieceId: string): string | undefined {
+    return this.pieceById.get(pieceId)?.key;
+  }
+
   public applyDamage(
     pieceId: string,
     dmg: number,
@@ -754,7 +759,7 @@ export class FortniteBuildSystem {
     hitZ?: number,
     cb?: BuildCollapseCallbacks
   ): boolean {
-    const p = this.pieceById.get(pieceId);
+    const p = this.pieceById.get(pieceId) || this.pieceByKey.get(pieceId);
     if (!p || p.state === 'falling') return false;
     p.hp -= dmg;
     p.wobbleTimer = 0.22;
