@@ -525,6 +525,7 @@ export interface GameSettings {
   booyahDeathScale?: number;
   uiScale?: number;
   graphicsQuality?: 'suave' | 'padrao' | 'ultra';
+  strictFovCulling?: boolean;
   soundVisualizer?: boolean;
   aimMode?: AimMode;
   battleHudLayout?: import('./battleHudLayout').BattleHudLayout;

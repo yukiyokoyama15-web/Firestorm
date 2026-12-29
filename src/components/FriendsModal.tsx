@@ -49,6 +49,32 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
   const [copiedId, setCopiedId] = useState(false);
   const [invitedUids, setInvitedUids] = useState<Record<string, boolean>>({});
 
+  const formatFriendError = (err: unknown, fallback: string): string => {
+    const rawMsg = err instanceof Error ? err.message : String(err || '');
+    if (rawMsg.startsWith('{') && rawMsg.includes('"error"')) {
+      try {
+        const parsed = JSON.parse(rawMsg) as { error?: string; authInfo?: { isAnonymous?: boolean } };
+        const inner = (parsed.error || '').toLowerCase();
+        if (parsed.authInfo?.isAnonymous) {
+          return 'Entre com Google ou uma conta para adicionar e gerenciar amigos.';
+        }
+        if (inner.includes('permission') || inner.includes('missing or insufficient')) {
+          return 'Sem permissão no momento. Faça login novamente e tente de novo.';
+        }
+        if (inner.includes('quota')) {
+          return 'Limite diário do banco de dados atingido. Tente novamente amanhã.';
+        }
+        if (inner.includes('offline') || inner.includes('network')) {
+          return 'Sem conexão com a internet. Verifique sua rede e tente de novo.';
+        }
+        if (parsed.error) return fallback;
+      } catch {
+        // ignore JSON parse failure
+      }
+    }
+    return rawMsg || fallback;
+  };
+
   const loadFriends = useCallback(async () => {
     setLoading(true);
     try {
@@ -62,7 +88,7 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Erro ao carregar lista de amigos.',
+        text: formatFriendError(err, 'Erro ao carregar lista de amigos.'),
       });
     } finally {
       setLoading(false);
@@ -81,31 +107,48 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
     window.setTimeout(() => setCopiedId(false), 1600);
   };
 
-  const runSearch = useCallback(async (q: string, showEmptyMsg = false) => {
-    setSearching(true);
-    setFeedback(null);
-    try {
-      const list = auth.currentUser
-        ? await searchFirebasePlayers(q)
-        : await onlineClient.searchPlayers(q);
-      setSearchResults(list);
-      if (showEmptyMsg && list.length === 0) {
+  const runSearch = useCallback(
+    async (q: string, showEmptyMsg = false) => {
+      setSearching(true);
+      setFeedback(null);
+      try {
+        const list = auth.currentUser
+          ? await searchFirebasePlayers(q)
+          : await onlineClient.searchPlayers(q);
+        setSearchResults(list);
+        if (list.length === 0) {
+          const clean = q.trim();
+          const digits = clean.replace(/\D/g, '');
+          const myId = (user.numericId || '').replace(/\D/g, '');
+          const isSelf =
+            clean.length >= 2 &&
+            ((digits.length >= 4 && myId && digits === myId) ||
+              clean.toLowerCase() === (user.name || '').toLowerCase());
+          if (isSelf) {
+            setFeedback({
+              type: 'err',
+              text: 'Esse é o seu próprio ID/nick! Digite o ID ou nick de um amigo.',
+            });
+          } else if (showEmptyMsg) {
+            setFeedback({
+              type: 'err',
+              text: clean
+                ? 'Nenhum jogador encontrado com esse ID ou nick.'
+                : 'Nenhum outro jogador cadastrado ainda. Convide amigos para criar conta!',
+            });
+          }
+        }
+      } catch (err) {
         setFeedback({
           type: 'err',
-          text: q
-            ? 'Nenhum jogador encontrado com esse ID ou nick.'
-            : 'Nenhum outro jogador cadastrado ainda. Convide amigos para criar conta!',
+          text: formatFriendError(err, 'Erro ao buscar jogadores. Tente novamente.'),
         });
+      } finally {
+        setSearching(false);
       }
-    } catch (err) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Erro na busca.',
-      });
-    } finally {
-      setSearching(false);
-    }
-  }, []);
+    },
+    [user.name, user.numericId]
+  );
 
   useEffect(() => {
     if (tab !== 'search') return;
@@ -138,16 +181,14 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
         });
       }
       await loadFriends();
-      if (searchQuery.trim()) {
-        const list = auth.currentUser
-          ? await searchFirebasePlayers(searchQuery.trim())
-          : await onlineClient.searchPlayers(searchQuery.trim());
-        setSearchResults(list);
-      }
+      const refreshed = auth.currentUser
+        ? await searchFirebasePlayers(searchQuery.trim())
+        : await onlineClient.searchPlayers(searchQuery.trim());
+      setSearchResults(refreshed);
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Erro ao enviar solicitação.',
+        text: formatFriendError(err, 'Erro ao enviar solicitação.'),
       });
     }
   };
@@ -168,7 +209,7 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Erro ao responder solicitação.',
+        text: formatFriendError(err, 'Erro ao responder solicitação.'),
       });
     }
   };
@@ -215,7 +256,7 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Erro ao enviar convite.',
+        text: formatFriendError(err, 'Erro ao enviar convite.'),
       });
     }
   };
@@ -319,7 +360,7 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 text-center space-y-2">
                   <UserPlus className="mx-auto h-7 w-7 text-zinc-500" />
                   <p className="text-xs text-zinc-300">
-                    Você ainda não adicionou amigos. Busque pelo ID de 10 dígitos ou pelo nick!
+                    Você ainda não adicionou amigos. Busque pelo ID ou pelo nick do jogador!
                   </p>
                   <button
                     onClick={() => setTab('search')}
@@ -420,7 +461,7 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Digite o ID (10 dígitos) ou Nick do jogador..."
+                  placeholder="Digite o ID ou Nick do jogador..."
                   className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white placeholder-zinc-500 focus:border-amber-500 focus:outline-none"
                 />
                 <button
@@ -434,8 +475,23 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
               </form>
 
               <div className="space-y-2">
+                {searching && searchResults.length === 0 ? (
+                  <div className="py-6 text-center text-xs text-zinc-400">Buscando jogadores...</div>
+                ) : !searching && searchResults.length === 0 ? (
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 text-center text-xs text-zinc-400">
+                    {searchQuery.trim()
+                      ? 'Nenhum jogador encontrado com esse ID ou nick.'
+                      : 'Nenhum outro jogador encontrado ainda.'}
+                  </div>
+                ) : null}
+
                 {searchResults.map((p) => {
                   const r = getRankInfo(p.rankPoints);
+                  const isFriend = Boolean(p.isFriend || friends.some((f) => f.uid === p.uid));
+                  const requestSent = Boolean(p.requestSent || sent.some((s) => s.uid === p.uid));
+                  const requestIncoming = Boolean(
+                    p.requestIncoming || incoming.some((inc) => inc.uid === p.uid)
+                  );
                   return (
                     <div
                       key={p.uid}
@@ -451,16 +507,16 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
                         </div>
                       </div>
 
-                      {p.isFriend ? (
+                      {isFriend ? (
                         <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
                           <UserCheck className="h-3 w-3" />
                           Amigo
                         </span>
-                      ) : p.requestSent ? (
+                      ) : requestSent ? (
                         <span className="rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-[11px] font-semibold text-zinc-300">
                           Enviado
                         </span>
-                      ) : p.requestIncoming ? (
+                      ) : requestIncoming ? (
                         <button
                           onClick={() => handleRespond(p.uid, true)}
                           className="rounded-lg bg-emerald-500 px-2.5 py-1 text-[11px] font-bold text-zinc-950 hover:bg-emerald-400 cursor-pointer"

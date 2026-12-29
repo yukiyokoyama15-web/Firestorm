@@ -1975,6 +1975,29 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                 </div>
               </div>
 
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/70 px-3 py-2.5">
+                <div>
+                  <div className="text-xs font-bold text-zinc-200">Só Campo de Visão (A71)</div>
+                  <div className="text-[11px] text-zinc-400">
+                    Oculta tudo fora da câmera e atrás de paredes
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cur = settings.strictFovCulling ?? settings.showTouchControls;
+                    onUpdateSettings({ strictFovCulling: !cur });
+                  }}
+                  className={`shrink-0 rounded-lg border px-3 py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                    (settings.strictFovCulling ?? settings.showTouchControls)
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                      : 'border-zinc-700 bg-zinc-900 text-zinc-400'
+                  }`}
+                >
+                  {(settings.strictFovCulling ?? settings.showTouchControls) ? 'ATIVADO' : 'DESATIVADO'}
+                </button>
+              </div>
+
               <div>
                 <div className="flex justify-between text-xs text-zinc-300 mb-1.5">
                   <span>Precisão de Mira (Estilo FF)</span>

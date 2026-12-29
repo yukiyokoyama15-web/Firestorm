@@ -109,6 +109,7 @@ import {
   WeaponSkinId,
 } from './types';
 import { InteractiveGrassField } from './grassSystem';
+import { FovVisibilityCuller, type FovCullingOptions } from './fovCullingSystem';
 import { PhysicsVfxSystem } from './physicsVfx';
 import { updateAllSkinShaderUniforms } from './skinShaders';
 import {
@@ -874,6 +875,7 @@ export class FirestormEngine {
   }> = [];
   private waterBubbles: Array<{ mesh: THREE.Mesh; vy: number; life: number; maxLife: number }> = [];
   private grassField: InteractiveGrassField | null = null;
+  private fovCuller = new FovVisibilityCuller();
   private physicsVfx: PhysicsVfxSystem | null = null;
   private playerDeathAnimTimer = -1;
   private playerDeathKind: 'body' | 'headshot' | 'explosion' = 'body';
@@ -1921,11 +1923,231 @@ export class FirestormEngine {
     this.publishHud();
   }
 
+  private isStrictFovEnabled(): boolean {
+    if (this.settings.strictFovCulling !== undefined) {
+      return this.settings.strictFovCulling;
+    }
+    return (
+      this.settings.showTouchControls ||
+      this.settings.graphicsQuality === 'suave' ||
+      /Android/i.test(navigator.userAgent || '')
+    );
+  }
+
+  private getFovCullingOptions(): FovCullingOptions {
+    const strict = this.isStrictFovEnabled();
+    const isSuave = (this.settings.graphicsQuality ?? (this.settings.showTouchControls ? 'suave' : 'padrao')) === 'suave';
+    const inPlane = this.phase === 'plane';
+    if (inPlane) {
+      // High altitude view: still strictly cull everything behind/outside camera, relax wall occlusion & extend ground range
+      return {
+        strict,
+        maxStaticDist: strict ? (isSuave ? 620 : 880) : 1600,
+        maxSmallDist: strict ? 260 : 520,
+        maxActorDist: strict ? 180 : 320,
+        maxLootDist: 65,
+        occlusionEnabled: false,
+      };
+    }
+    return {
+      strict,
+      maxStaticDist: strict ? (isSuave ? 210 : 320) : 1400,
+      maxSmallDist: strict ? (isSuave ? 92 : 140) : 400,
+      maxActorDist: strict ? (isSuave ? 135 : 185) : 340,
+      maxLootDist: strict ? (isSuave ? 42 : 58) : 95,
+      occlusionEnabled: strict,
+    };
+  }
+
+  private indexCurrentWorldForFovCulling(): void {
+    if (!this.world) {
+      this.fovCuller.clear();
+      return;
+    }
+    const protectedObjs = new Set<THREE.Object3D>();
+    protectedObjs.add(this.world.oceanMesh);
+    if (this.safeZoneMesh) protectedObjs.add(this.safeZoneMesh);
+    for (const vh of this.world.vehicles) protectedObjs.add(vh.group);
+    for (const lt of this.world.loots) protectedObjs.add(lt.mesh);
+    for (const br of this.world.barrels) protectedObjs.add(br.mesh);
+    this.fovCuller.indexWorld(this.world.group, this.world.colliders, protectedObjs);
+  }
+
+  private runMatchFovCulling(): void {
+    if (this.mode !== 'match' || !this.world) {
+      if (this.grassField) {
+        this.grassField.setCameraFovClip(false, this.camera.position, this.camera.position, -1, 100);
+      }
+      return;
+    }
+    const opts = this.getFovCullingOptions();
+    this.fovCuller.updateCamera(this.camera, opts);
+    this.fovCuller.cullStaticWorld(opts);
+
+    if (this.grassField) {
+      const u = this.fovCuller.shaderUniforms;
+      const isSuave = (this.settings.graphicsQuality ?? (this.settings.showTouchControls ? 'suave' : 'padrao')) === 'suave';
+      const maxGrass = opts.strict ? (isSuave ? 22 : 34) : 46;
+      this.grassField.setCameraFovClip(
+        opts.strict,
+        u.uFovCamPos.value,
+        u.uFovCamFwd.value,
+        u.uFovCosHalf.value,
+        maxGrass
+      );
+    }
+
+    const doOcc = opts.occlusionEnabled;
+    const activeVeh = this.activeVehicle;
+    const isPlaneExterior = this.phase === 'plane' && this.planeExteriorView;
+
+    // Bots (respect death animations & plane cabin visibility)
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i];
+      const animDead = !b.alive && b.deathAnimTimer !== undefined && b.deathAnimTimer >= 0 && b.deathAnimTimer < 1.2;
+      const logicalVis =
+        (b.alive && !(b.inPlane && (this.phase !== 'plane' || isPlaneExterior))) || animDead;
+      this.fovCuller.applyDynamicVisibility(
+        b.rig.root,
+        logicalVis,
+        b.x,
+        b.y + 1.0,
+        b.z,
+        1.55,
+        opts,
+        opts.maxActorDist,
+        doOcc
+      );
+    }
+
+    // Remote human players (respect death animations & cabin visibility)
+    for (const rp of this.remotePlayers.values()) {
+      const animDead =
+        (!rp.alive || rp.phase === 'ended') &&
+        rp.deathAnimTimer !== undefined &&
+        rp.deathAnimTimer >= 0;
+      const inHiddenCabin = rp.phase === 'plane' && (this.phase !== 'plane' || isPlaneExterior);
+      const logicalVis = ((rp.alive && rp.phase !== 'ended') && !inHiddenCabin) || animDead;
+      this.fovCuller.applyDynamicVisibility(
+        rp.rig.root,
+        logicalVis,
+        rp.x,
+        rp.y + 1.0,
+        rp.z,
+        1.55,
+        opts,
+        opts.maxActorDist,
+        doOcc
+      );
+    }
+
+    // Vehicles (never cull the active vehicle the player is driving)
+    for (let i = 0; i < this.world.vehicles.length; i++) {
+      const vh = this.world.vehicles[i];
+      if (activeVeh && vh.id === activeVeh.id) {
+        vh.group.visible = true;
+        continue;
+      }
+      this.fovCuller.applyDynamicVisibility(
+        vh.group,
+        vh.hp > 0,
+        vh.x,
+        vh.y + 1.2,
+        vh.z,
+        3.2,
+        opts,
+        opts.maxStaticDist,
+        doOcc
+      );
+    }
+
+    // Barrels
+    for (let i = 0; i < this.world.barrels.length; i++) {
+      const br = this.world.barrels[i];
+      this.fovCuller.applyDynamicVisibility(
+        br.mesh,
+        !br.exploded,
+        br.x,
+        br.y + 0.7,
+        br.z,
+        1.2,
+        opts,
+        opts.maxSmallDist,
+        doOcc
+      );
+    }
+
+    // Loot pickups
+    for (let i = 0; i < this.world.loots.length; i++) {
+      const lt = this.world.loots[i];
+      this.fovCuller.applyDynamicVisibility(
+        lt.mesh,
+        !lt.collected,
+        lt.x,
+        lt.y + 0.5,
+        lt.z,
+        0.9,
+        opts,
+        opts.maxLootDist,
+        doOcc
+      );
+    }
+
+    // Supply / kill loot chests
+    for (let i = 0; i < this.lootChests.length; i++) {
+      const ch = this.lootChests[i];
+      this.fovCuller.applyDynamicVisibility(
+        ch.data.group,
+        !ch.opened || ch.openProgress < 1,
+        ch.x,
+        ch.y + 0.9,
+        ch.z,
+        1.8,
+        opts,
+        opts.maxSmallDist + 40,
+        doOcc
+      );
+    }
+
+    // Gloo walls
+    for (let i = 0; i < this.glooWalls.length; i++) {
+      const gw = this.glooWalls[i];
+      this.fovCuller.applyDynamicVisibility(
+        gw.mesh,
+        gw.hp > 0,
+        gw.x,
+        gw.y + 1.4,
+        gw.z,
+        3.0,
+        opts,
+        opts.maxStaticDist,
+        false
+      );
+    }
+
+    // Airdrops
+    for (let i = 0; i < this.airdrops.length; i++) {
+      const ad = this.airdrops[i];
+      this.fovCuller.applyDynamicVisibility(
+        ad.mesh,
+        !ad.looted,
+        ad.x,
+        ad.y + 1.8,
+        ad.z,
+        2.8,
+        opts,
+        opts.maxStaticDist + 160,
+        false
+      );
+    }
+  }
+
   private applyPerformanceMode() {
     const isMobile = this.settings.showTouchControls;
     const quality = this.settings.graphicsQuality ?? (isMobile ? 'suave' : 'padrao');
     const isSuave = quality === 'suave';
     const isUltra = quality === 'ultra';
+    const strictFov = this.isStrictFovEnabled();
 
     const targetRatio = this.isSoftwareGl
       ? isSuave
@@ -1933,7 +2155,9 @@ export class FirestormEngine {
         : 1
       : isSuave
       ? isMobile
-        ? 0.75
+        ? strictFov
+          ? 0.72
+          : 0.75
         : 0.9
       : isUltra
       ? Math.min(window.devicePixelRatio, 2)
@@ -1951,9 +2175,12 @@ export class FirestormEngine {
       this.matchHemiLight.intensity = isSuave ? 1.15 : isUltra ? 0.92 : 0.9;
     }
     this.scene.environment = isSuave ? null : this.envTexture;
-    this.camera.far = isSuave ? 2600 : isUltra ? 6800 : 3600;
+    this.camera.far = isSuave ? (strictFov ? 1150 : 2600) : isUltra ? 6800 : 3600;
     if (this.mode === 'match' && this.scene.fog instanceof THREE.FogExp2) {
-      this.scene.fog.density = isSuave ? 0.00105 : isUltra ? 0.00034 : 0.00062;
+      this.scene.fog.density = isSuave ? (strictFov ? 0.00145 : 0.00105) : isUltra ? 0.00034 : 0.00062;
+    }
+    if (!strictFov) {
+      this.fovCuller.restoreVisibility();
     }
     this.camera.updateProjectionMatrix();
     this.onResize();
@@ -1964,9 +2191,11 @@ export class FirestormEngine {
       next.showTouchControls !== undefined && next.showTouchControls !== this.settings.showTouchControls;
     const graphicsChanged =
       next.graphicsQuality !== undefined && next.graphicsQuality !== this.settings.graphicsQuality;
+    const fovChanged =
+      next.strictFovCulling !== undefined && next.strictFovCulling !== this.settings.strictFovCulling;
     this.settings = { ...this.settings, ...next };
     gameAudio.setEnabled(this.settings.soundEnabled);
-    if (mobileChanged || graphicsChanged) {
+    if (mobileChanged || graphicsChanged || fovChanged) {
       this.applyPerformanceMode();
     }
   }
@@ -3589,8 +3818,9 @@ export class FirestormEngine {
     const hasGrass = matchMode !== 'gladiadores';
     if (hasGrass) {
       const q = this.settings.graphicsQuality;
-      const grassCount = q === 'ultra' ? 12000 : q === 'suave' ? 3500 : 7500;
-      const grassRadius = q === 'ultra' ? 44 : q === 'suave' ? 28 : 36;
+      const strictFov = this.isStrictFovEnabled();
+      const grassCount = q === 'ultra' ? 12000 : q === 'suave' ? (strictFov ? 1400 : 2800) : 7500;
+      const grassRadius = q === 'ultra' ? 44 : q === 'suave' ? (strictFov ? 22 : 26) : 36;
       const wLvl = this.getWaterLevel();
       const minGroundY =
         matchMode === 'treinamento'
@@ -3639,6 +3869,7 @@ export class FirestormEngine {
     this.matchGroup.add(this.safeZoneMesh);
 
     this.spawnWorldSupplyChests();
+    this.indexCurrentWorldForFovCulling();
 
     const isInstantGroundMode =
       matchMode === 'gladiadores' || matchMode === 'treinamento' || this.mapId === 'sandbox';
@@ -4065,6 +4296,7 @@ export class FirestormEngine {
       this.grassField.dispose();
       this.grassField = null;
     }
+    this.fovCuller.clear();
     if (this.physicsVfx) {
       this.matchGroup.remove(this.physicsVfx.group);
       this.physicsVfx.dispose();
@@ -4142,9 +4374,6 @@ export class FirestormEngine {
 
     const nameSprite = createNameplateSprite(name, isAlly);
     rig.root.add(nameSprite);
-    rig.root.traverse((obj) => {
-      obj.frustumCulled = false;
-    });
     rig.root.visible = false;
     this.matchGroup.add(rig.root);
 
@@ -6208,6 +6437,9 @@ export class FirestormEngine {
         }
 
         this.sanitizeCameraAndPlayer();
+        if (this.mode === 'match') {
+          this.runMatchFovCulling();
+        }
         this.renderer.render(this.scene, this.camera);
       } catch (err) {
         console.error('[FirestormEngine tick error]', err);
@@ -6709,6 +6941,7 @@ export class FirestormEngine {
     this.updateRain(dt);
     for (let i = 0; i < this.matchXmasOrnaments.length; i++) {
       const orn = this.matchXmasOrnaments[i];
+      if (!orn.mesh.visible) continue;
       const mat = orn.mesh.material as THREE.MeshStandardMaterial;
       mat.emissiveIntensity = 0.85 + 0.6 * Math.sin(elapsed * 3.0 + orn.phase);
       if (i % 23 === 0) orn.mesh.rotation.y += dt * 1.1;
@@ -7215,18 +7448,14 @@ export class FirestormEngine {
       }
     }
 
-    // Rotate & distance-cull loot items (saves massive GPU/CPU on mobile)
+    // Rotate nearby visible loot items (strict frustum + occlusion culling handled in runMatchFovCulling)
     if (this.world) {
       const isMobile = this.settings.showTouchControls;
-      const rotRange = isMobile ? 42 : 85;
-      const checkVis = isMobile && (this.frameCounter & 7) === 0;
+      const rotRange = isMobile ? 38 : 75;
       for (const loot of this.world.loots) {
-        if (loot.collected) continue;
+        if (loot.collected || !loot.mesh.visible) continue;
         const dx = Math.abs(loot.x - this.playerX);
         const dz = Math.abs(loot.z - this.playerZ);
-        if (checkVis) {
-          loot.mesh.visible = dx < 95 && dz < 95;
-        }
         if (dx < rotRange && dz < rotRange) {
           loot.mesh.rotation.y += dt * 1.4;
         }

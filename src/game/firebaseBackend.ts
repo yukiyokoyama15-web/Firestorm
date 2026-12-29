@@ -500,38 +500,117 @@ export async function fetchFirebaseLeaderboard(): Promise<LeaderboardEntry[]> {
   }
 }
 
+function normalizePlayerSearch(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^#/, '')
+    .replace(/^id\s*[:#-]?\s*/i, '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
 export async function searchFirebasePlayers(searchText: string): Promise<FriendProfile[]> {
   const fbUser = auth.currentUser;
   if (!fbUser) return [];
+
   const raw = searchText.trim();
-  if (!raw) return [];
+  const norm = normalizePlayerSearch(raw);
+  const digitsOnly = raw.replace(/\D/g, '');
+  const isPureNumeric = norm.length > 0 && /^[0-9\s-]+$/.test(norm);
+
   try {
-    const isNumeric = /^[0-9]+$/.test(raw);
-    const q = isNumeric
-      ? query(collection(db, 'profiles'), where('numericId', '==', raw), limit(15))
-      : query(
-          collection(db, 'profiles'),
-          where('nameLower', '>=', raw.toLowerCase()),
-          where('nameLower', '<=', raw.toLowerCase() + '\uf8ff'),
-          limit(15)
-        );
-    const snaps = await getDocs(q);
-    return snaps.docs
-      .filter((d) => d.id !== fbUser.uid)
-      .map((d) => {
-        const data = d.data() as Record<string, unknown>;
-        return {
-          uid: d.id,
-          numericId: String(data.numericId || ''),
-          name: String(data.name || 'Jogador'),
-          avatarUrl: String(data.avatarUrl || ''),
-          kills: Number(data.kills) || 0,
-          booyahs: Number(data.booyahs) || 0,
-          rankPoints: Number(data.rankPoints) || 1000,
-          online: false,
-          roomCode: null,
-        };
-      });
+    const baseQuery = query(collection(db, 'profiles'), orderBy('rankPoints', 'desc'), limit(100));
+    const exactIdPromise =
+      digitsOnly.length >= 6
+        ? getDocs(query(collection(db, 'profiles'), where('numericId', '==', digitsOnly), limit(10))).catch(
+            () => null
+          )
+        : Promise.resolve(null);
+    const prefixPromise =
+      norm.length >= 2 && !isPureNumeric
+        ? getDocs(
+            query(
+              collection(db, 'profiles'),
+              where('nameLower', '>=', norm),
+              where('nameLower', '<=', norm + '\uf8ff'),
+              limit(20)
+            )
+          ).catch(() => null)
+        : Promise.resolve(null);
+
+    const [baseSnap, idSnap, prefixSnap] = await Promise.all([baseQuery ? getDocs(baseQuery) : Promise.resolve(null), exactIdPromise, prefixPromise]);
+
+    const seen = new Map<string, Record<string, unknown>>();
+    const addSnap = (snap: Awaited<ReturnType<typeof getDocs>> | null) => {
+      if (!snap) return;
+      for (const d of snap.docs) {
+        if (d.id === fbUser.uid || seen.has(d.id)) continue;
+        seen.set(d.id, d.data() as Record<string, unknown>);
+      }
+    };
+    addSnap(idSnap);
+    addSnap(prefixSnap);
+    addSnap(baseSnap);
+
+    const candidates = Array.from(seen.entries()).map(([id, data]) => {
+      const name = String(data.name || 'Jogador');
+      const numericId = String(data.numericId || deriveNumericId(id));
+      return {
+        uid: id,
+        numericId,
+        name,
+        nameNorm: normalizePlayerSearch(name),
+        nameLowerNorm: normalizePlayerSearch(String(data.nameLower || '')),
+        avatarUrl: String(data.avatarUrl || ''),
+        kills: Number(data.kills) || 0,
+        booyahs: Number(data.booyahs) || 0,
+        rankPoints: Number(data.rankPoints) || 1000,
+      };
+    });
+
+    const filtered = !raw
+      ? candidates
+      : candidates.filter((c) => {
+          if (digitsOnly.length >= 2 && c.numericId.includes(digitsOnly)) return true;
+          if (norm.length >= 1 && (c.nameNorm.includes(norm) || c.nameLowerNorm.includes(norm))) return true;
+          if (norm.length >= 3 && c.uid.toLowerCase().includes(norm)) return true;
+          return false;
+        });
+
+    filtered.sort((a, b) => {
+      if (raw) {
+        const aExact =
+          (digitsOnly.length >= 6 && a.numericId === digitsOnly) || (norm && a.nameNorm === norm) ? 1 : 0;
+        const bExact =
+          (digitsOnly.length >= 6 && b.numericId === digitsOnly) || (norm && b.nameNorm === norm) ? 1 : 0;
+        if (aExact !== bExact) return bExact - aExact;
+
+        const aPrefix =
+          (digitsOnly.length >= 2 && a.numericId.startsWith(digitsOnly)) || (norm && a.nameNorm.startsWith(norm))
+            ? 1
+            : 0;
+        const bPrefix =
+          (digitsOnly.length >= 2 && b.numericId.startsWith(digitsOnly)) || (norm && b.nameNorm.startsWith(norm))
+            ? 1
+            : 0;
+        if (aPrefix !== bPrefix) return bPrefix - aPrefix;
+      }
+      return b.rankPoints - a.rankPoints;
+    });
+
+    return filtered.slice(0, 25).map((c) => ({
+      uid: c.uid,
+      numericId: c.numericId,
+      name: c.name,
+      avatarUrl: c.avatarUrl,
+      kills: c.kills,
+      booyahs: c.booyahs,
+      rankPoints: c.rankPoints,
+      online: false,
+      roomCode: null,
+    }));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'profiles');
   }
@@ -612,7 +691,10 @@ export async function fetchFirebaseFriends(): Promise<{
 
 export async function sendFirebaseFriendRequest(targetUid: string, fromName: string): Promise<void> {
   const fbUser = auth.currentUser;
-  if (!fbUser) throw new Error('Faça login no Firebase primeiro.');
+  if (!fbUser) throw new Error('Faça login primeiro para adicionar amigos.');
+  if (fbUser.isAnonymous) {
+    throw new Error('Entre com Google ou uma conta para enviar pedidos de amizade.');
+  }
   const fromUid = sanitizeId(fbUser.uid);
   const toUid = sanitizeId(targetUid);
   if (fromUid === toUid) throw new Error('Você não pode adicionar a si mesmo.');
@@ -633,7 +715,10 @@ export async function sendFirebaseFriendRequest(targetUid: string, fromName: str
 
 export async function respondFirebaseFriendRequest(fromUid: string, accept: boolean): Promise<void> {
   const fbUser = auth.currentUser;
-  if (!fbUser) throw new Error('Faça login no Firebase primeiro.');
+  if (!fbUser) throw new Error('Faça login primeiro para responder pedidos.');
+  if (fbUser.isAnonymous) {
+    throw new Error('Entre com Google ou uma conta para aceitar pedidos de amizade.');
+  }
   const toUid = sanitizeId(fbUser.uid);
   const senderUid = sanitizeId(fromUid);
   const reqId = `${senderUid}_${toUid}`.slice(0, 128);

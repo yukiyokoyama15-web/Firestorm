@@ -268,12 +268,19 @@ export default function App() {
         savedAimMode = rawAim;
       }
     } catch {}
+    let savedStrictFov: boolean = isMobile || /Android/i.test(navigator.userAgent || '');
+    try {
+      const rawFov = localStorage.getItem('fsr_strict_fov');
+      if (rawFov === 'true') savedStrictFov = true;
+      else if (rawFov === 'false') savedStrictFov = false;
+    } catch {}
     return {
       sensitivity: 1.0,
       autoLoot: true,
       soundEnabled: true,
       showTouchControls: isMobile,
       graphicsQuality: savedQuality,
+      strictFovCulling: savedStrictFov,
       aimMode: savedAimMode,
       battleHudLayout: loadBattleHudLayout(),
     };
@@ -1774,6 +1781,11 @@ export default function App() {
       if (patch.graphicsQuality) {
         try {
           localStorage.setItem('fsr_graphics_quality', patch.graphicsQuality);
+        } catch {}
+      }
+      if (patch.strictFovCulling !== undefined) {
+        try {
+          localStorage.setItem('fsr_strict_fov', String(patch.strictFovCulling));
         } catch {}
       }
       if (patch.aimMode) {

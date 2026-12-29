@@ -47,6 +47,11 @@ export class InteractiveGrassField {
   private readonly uPlayerPos = { value: new THREE.Vector3(99999, 0, 99999) };
   private readonly uVehiclePos = { value: new THREE.Vector3(99999, 0, 99999) };
   private readonly uVehicleRadius = { value: 0 };
+  private readonly uFovClipActive = { value: 0 };
+  private readonly uCamPos = { value: new THREE.Vector3() };
+  private readonly uCamFwd = { value: new THREE.Vector3(0, 0, -1) };
+  private readonly uCosHalfFov = { value: 0.25 };
+  private readonly uMaxGrassDistSq = { value: 36 * 36 };
 
   private lastCenterX = 99999;
   private lastCenterZ = 99999;
@@ -82,6 +87,11 @@ export class InteractiveGrassField {
       shader.uniforms.uPlayerPos = this.uPlayerPos;
       shader.uniforms.uVehiclePos = this.uVehiclePos;
       shader.uniforms.uVehicleRadius = this.uVehicleRadius;
+      shader.uniforms.uFovClipActive = this.uFovClipActive;
+      shader.uniforms.uCamPos = this.uCamPos;
+      shader.uniforms.uCamFwd = this.uCamFwd;
+      shader.uniforms.uCosHalfFov = this.uCosHalfFov;
+      shader.uniforms.uMaxGrassDistSq = this.uMaxGrassDistSq;
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -91,6 +101,11 @@ export class InteractiveGrassField {
           uniform vec3 uPlayerPos;
           uniform vec3 uVehiclePos;
           uniform float uVehicleRadius;
+          uniform float uFovClipActive;
+          uniform vec3 uCamPos;
+          uniform vec3 uCamFwd;
+          uniform float uCosHalfFov;
+          uniform float uMaxGrassDistSq;
           varying float vBladeTip;
           varying float vWindGust;`
         )
@@ -107,35 +122,60 @@ export class InteractiveGrassField {
           #endif
           vec3 wOrigin = (modelMatrix * instWorldOrigin).xyz;
 
-          // Silky rolling wind gusts sweeping across the grass carpet
-          float gust = sin(wOrigin.x * 0.18 + uGrassTime * 2.35 + cos(wOrigin.z * 0.14 - uGrassTime * 1.5));
-          float flutter = sin(wOrigin.x * 0.85 + wOrigin.z * 0.72 + uGrassTime * 5.0) * 0.25;
-          float windPush = (gust * 0.21 + 0.07 + flutter * 0.09) * bend;
-          vWindGust = clamp(gust * 0.5 + 0.5, 0.0, 1.0);
-
-          transformed.x += windPush;
-          transformed.z += (cos(wOrigin.z * 0.22 + uGrassTime * 2.0) * 0.11 + 0.03) * bend;
-
-          // Real-time player trampling — grass parts cleanly & flattens under your boots
-          vec2 toPlayer = wOrigin.xz - uPlayerPos.xz;
-          float pDist = length(toPlayer);
-          float pPush = (1.0 - smoothstep(0.2, 2.05, pDist)) * (1.0 - smoothstep(1.2, 2.8, abs(wOrigin.y - uPlayerPos.y)));
-          if (pPush > 0.001) {
-            vec2 pDir = pDist > 0.001 ? toPlayer / pDist : vec2(1.0, 0.0);
-            transformed.xz += pDir * pPush * 0.48 * bend;
-            transformed.y -= pPush * 0.34 * bend;
+          bool _gClipOut = false;
+          if (uFovClipActive > 0.5) {
+            vec3 _gDelta = wOrigin - uCamPos;
+            float _gDistSq = dot(_gDelta, _gDelta);
+            if (_gDistSq > uMaxGrassDistSq) {
+              _gClipOut = true;
+            } else if (_gDistSq > 12.25) {
+              vec3 _gDir = _gDelta * inversesqrt(_gDistSq);
+              if (dot(_gDir, uCamFwd) < uCosHalfFov) {
+                _gClipOut = true;
+              }
+            }
           }
 
-          // Real-time vehicle trampling — wide flattened tire wake
-          if (uVehicleRadius > 0.1) {
-            vec2 toVeh = wOrigin.xz - uVehiclePos.xz;
-            float vDist = length(toVeh);
-            float vPush = (1.0 - smoothstep(0.35, uVehicleRadius, vDist)) * (1.0 - smoothstep(1.4, 3.8, abs(wOrigin.y - uVehiclePos.y)));
-            if (vPush > 0.001) {
-              vec2 vDir = vDist > 0.001 ? toVeh / vDist : vec2(1.0, 0.0);
-              transformed.xz += vDir * vPush * 0.72 * bend;
-              transformed.y -= vPush * 0.45 * bend;
+          if (!_gClipOut) {
+            // Silky rolling wind gusts sweeping across the grass carpet
+            float gust = sin(wOrigin.x * 0.18 + uGrassTime * 2.35 + cos(wOrigin.z * 0.14 - uGrassTime * 1.5));
+            float flutter = sin(wOrigin.x * 0.85 + wOrigin.z * 0.72 + uGrassTime * 5.0) * 0.25;
+            float windPush = (gust * 0.21 + 0.07 + flutter * 0.09) * bend;
+            vWindGust = clamp(gust * 0.5 + 0.5, 0.0, 1.0);
+
+            transformed.x += windPush;
+            transformed.z += (cos(wOrigin.z * 0.22 + uGrassTime * 2.0) * 0.11 + 0.03) * bend;
+
+            // Real-time player trampling — grass parts cleanly & flattens under your boots
+            vec2 toPlayer = wOrigin.xz - uPlayerPos.xz;
+            float pDist = length(toPlayer);
+            float pPush = (1.0 - smoothstep(0.2, 2.05, pDist)) * (1.0 - smoothstep(1.2, 2.8, abs(wOrigin.y - uPlayerPos.y)));
+            if (pPush > 0.001) {
+              vec2 pDir = pDist > 0.001 ? toPlayer / pDist : vec2(1.0, 0.0);
+              transformed.xz += pDir * pPush * 0.48 * bend;
+              transformed.y -= pPush * 0.34 * bend;
             }
+
+            // Real-time vehicle trampling — wide flattened tire wake
+            if (uVehicleRadius > 0.1) {
+              vec2 toVeh = wOrigin.xz - uVehiclePos.xz;
+              float vDist = length(toVeh);
+              float vPush = (1.0 - smoothstep(0.35, uVehicleRadius, vDist)) * (1.0 - smoothstep(1.4, 3.8, abs(wOrigin.y - uVehiclePos.y)));
+              if (vPush > 0.001) {
+                vec2 vDir = vDist > 0.001 ? toVeh / vDist : vec2(1.0, 0.0);
+                transformed.xz += vDir * vPush * 0.72 * bend;
+                transformed.y -= vPush * 0.45 * bend;
+              }
+            }
+          } else {
+            vWindGust = 0.0;
+          }`
+        )
+        .replace(
+          '#include <project_vertex>',
+          `#include <project_vertex>
+          if (_gClipOut) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
           }`
         );
 
@@ -160,7 +200,7 @@ export class InteractiveGrassField {
         );
     };
     mat.customProgramCacheKey = () =>
-      config.snowy ? 'firestorm-interactive-grass-v3-snow' : 'firestorm-interactive-grass-v3-carpet';
+      config.snowy ? 'firestorm-interactive-grass-v4-snow-fov' : 'firestorm-interactive-grass-v4-carpet-fov';
 
     this.mesh = new THREE.InstancedMesh(geo, mat, this.count);
     this.mesh.frustumCulled = false;
@@ -292,6 +332,22 @@ export class InteractiveGrassField {
       this.mesh.setMatrixAt(i, d.matrix);
     }
     this.mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  public setCameraFovClip(
+    active: boolean,
+    camPos: THREE.Vector3,
+    camFwd: THREE.Vector3,
+    cosHalfFov: number,
+    maxDist: number
+  ): void {
+    this.uFovClipActive.value = active ? 1 : 0;
+    if (active) {
+      this.uCamPos.value.copy(camPos);
+      this.uCamFwd.value.copy(camFwd);
+      this.uCosHalfFov.value = cosHalfFov;
+      this.uMaxGrassDistSq.value = maxDist * maxDist;
+    }
   }
 
   public dispose(): void {
