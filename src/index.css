@@ -325,6 +325,15 @@
   animation: stickerBounce 0.35s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
 }
 
+/* Utility to hide native scrollbars on compact horizontal button strips */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* Samsung Galaxy J2 Prime / Low-End Android WebView (Mali-T720) UI acceleration */
 html.j2-prime-mode *,
 html.j2-prime-mode *::before,
@@ -336,3 +345,9 @@ html.j2-prime-mode *::after {
 html.j2-prime-mode .splash-wind-streak {
   display: none;
 }
+
+html.j2-prime-mode .overflow-y-auto,
+html.j2-prime-mode .overflow-x-auto {
+  -webkit-overflow-scrolling: touch;
+}
+

@@ -194,6 +194,10 @@ if (hasFfmpeg()) {
   }
 }
 
+// 6.5. Garantir CSS 100% compatível com Android 6.0 WebView (remove @layer, oklch, color-mix, etc.)
+const { processDistCss } = require('./compat-css-android.cjs');
+processDistCss(distDir);
+
 // 7. Regenerate manifest.json
 const files = {};
 function walk(currentDir) {

@@ -1,8 +1,11 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
+import {createRequire} from 'module';
 import path from 'path';
 import {defineConfig} from 'vite';
+
+const require = createRequire(import.meta.url);
 
 export default defineConfig(() => {
   const isJ2Prime = process.env.VITE_J2_PRIME === '1';
@@ -32,6 +35,10 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          if (isJ2Prime && fs.existsSync(distDir)) {
+            const {processDistCss} = require('./scripts/compat-css-android.cjs');
+            processDistCss(distDir);
           }
         },
       },

@@ -263,7 +263,34 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   });
   const lastTouchTapRef = useRef(0);
 
+  const [viewport, setViewport] = useState<{ w: number; h: number }>(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 960,
+    h: typeof window !== 'undefined' ? window.innerHeight : 540,
+  }));
+
+  useEffect(() => {
+    const update = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener('resize', update);
+    window.addEventListener('orientationchange', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('orientationchange', update);
+    };
+  }, []);
+
   const isMobile = settings.showTouchControls;
+  const isCompactScreen = isMobile && (Boolean(settings.j2PrimeMode) || viewport.w <= 720 || viewport.h <= 430);
+  const isShortViewport = isMobile && viewport.h <= 400;
+  const isNarrowPortrait = isMobile && viewport.w < 460;
+  const hudUserScale = settings.hudScale ?? (isCompactScreen ? 0.88 : 1.0);
+  const hudCornerScale = isMobile
+    ? Math.max(0.72, Math.min(1.18, hudUserScale * (isShortViewport ? 0.92 : 1.0)))
+    : Math.max(0.75, Math.min(1.3, settings.hudScale ?? 1.0));
+  const rightArcScale = isNarrowPortrait
+    ? Math.min(0.74, hudCornerScale)
+    : isShortViewport
+    ? Math.min(0.8, hudCornerScale)
+    : hudCornerScale;
   const activeHudLayout = editingHudLayout ? draftHudLayout : settings.battleHudLayout;
 
   const openHudEditor = () => {
@@ -316,9 +343,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       lastTouchTapRef.current = Date.now();
       action?.();
     },
+    onTouchEnd: (e: React.TouchEvent) => {
+      e.stopPropagation();
+      lastTouchTapRef.current = Date.now();
+    },
     onClick: (e: React.MouseEvent) => {
       e.stopPropagation();
-      if (Date.now() - lastTouchTapRef.current < 450) return;
+      if (Date.now() - lastTouchTapRef.current < 550) return;
       action?.();
     },
   });
@@ -532,13 +563,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      <div
-        className="pointer-events-none fixed inset-0"
-        style={{
-          transform: `scale(${settings.hudScale ?? 1.1})`,
-          transformOrigin: 'center',
-        }}
-      >
+      <div className="pointer-events-none fixed inset-0">
 
       {/* Floating Damage Numbers (Body White / Headshot CAPA Red) */}
       {floatingDamages.map((d) => (
@@ -980,12 +1005,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       )}
 
       {/* Top-Left: Minimap Radar + Zone Info + Squad Member HP List (FF Style) */}
-      <div className={`fixed flex flex-col items-start ${isMobile ? 'left-1.5 top-1.5 gap-1 z-30' : 'left-3 top-3 gap-2'}`}>
+      <div
+        className={`fixed flex flex-col items-start ${isMobile ? 'left-1.5 top-1.5 gap-1 z-30' : 'left-3 top-3 gap-2'}`}
+        style={
+          hudCornerScale !== 1
+            ? { transform: `scale(${hudCornerScale})`, transformOrigin: 'top left' }
+            : undefined
+        }
+      >
         <div className={`flex items-start ${isMobile ? 'gap-1.5' : 'gap-2.5'}`}>
           <button
             onClick={() => setShowFullMap((v) => !v)}
             className={`pointer-events-auto relative rounded-lg border-zinc-700 bg-zinc-950/85 overflow-hidden shadow-lg cursor-pointer ${
-              isMobile ? 'h-16 w-16 border' : 'h-32 w-32 md:h-36 md:w-36 border-2 rounded-xl'
+              isCompactScreen ? 'h-14 w-14 border' : isMobile ? 'h-16 w-16 border' : 'h-32 w-32 md:h-36 md:w-36 border-2 rounded-xl'
             }`}
             title="Abrir Mapa Completo [M]"
           >
@@ -1345,7 +1377,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
         {/* FF-Style Squad Member HP List below Minimap (Duo / Squad) */}
         {hud.squadMembers.length > 0 && (
-          <div className={`space-y-0.5 ${isMobile ? 'w-28' : 'w-40'}`}>
+          <div className={`space-y-0.5 ${isCompactScreen ? 'w-28 max-h-16 overflow-y-auto no-scrollbar' : isMobile ? 'w-28' : 'w-40'}`}>
             {hud.squadMembers.map((m, idx) => {
               const peerVoice = !m.isLocal
                 ? voiceState?.peers.find((p) => p.uid === m.id || p.name === m.name)
@@ -1397,7 +1429,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       </div>
 
       {/* Top-Right: Alive, Kills, Damage, (Mobile Weapons), & Kill Feed */}
-      <div className={`fixed flex flex-col items-end ${isMobile ? 'right-1.5 top-1.5 gap-1 z-30' : 'right-3 top-3 gap-2'}`}>
+      <div
+        className={`fixed flex flex-col items-end ${isMobile ? 'right-1.5 top-1.5 gap-1 z-30' : 'right-3 top-3 gap-2'}`}
+        style={
+          hudCornerScale !== 1
+            ? { transform: `scale(${hudCornerScale})`, transformOrigin: 'top right' }
+            : undefined
+        }
+      >
         <div
           className={`flex items-center rounded-lg border border-zinc-800 bg-zinc-950/82 ${
             isMobile ? 'gap-1.5 px-1.5 py-0.5' : 'gap-3 px-3.5 py-2 rounded-xl'
@@ -1523,8 +1562,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         )}
 
         {/* Kill Feed */}
-        <div className={`space-y-0.5 flex flex-col items-end ${isMobile ? 'max-w-[180px]' : 'max-w-xs'}`}>
-          {(isMobile ? hud.killFeed.slice(0, 2) : hud.killFeed).map((k) => (
+        <div className={`space-y-0.5 flex flex-col items-end ${isMobile ? 'max-w-[168px]' : 'max-w-xs'}`}>
+          {(isShortViewport ? hud.killFeed.slice(0, 1) : isMobile ? hud.killFeed.slice(0, 2) : hud.killFeed).map((k) => (
             <div
               key={k.id}
               className={`flex items-center gap-1 rounded-md border font-medium ${
@@ -2619,7 +2658,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {/* Mobile Free Fire Style Slim Bottom-Center EP / HP Horizontal Bar */}
       {isMobile && (
-        <div className="fixed left-1/2 -translate-x-1/2 bottom-2 z-30 w-44 sm:w-56">
+        <div
+          className={`fixed left-1/2 -translate-x-1/2 bottom-1.5 z-30 ${
+            isNarrowPortrait ? 'w-32' : isCompactScreen ? 'w-40' : 'w-44 sm:w-56'
+          }`}
+        >
           <div className="rounded-lg border border-zinc-800/90 bg-zinc-950/90 px-2 py-1 space-y-0.5">
             <div className="flex items-center justify-between text-[9px] leading-none">
               <span className="font-mono-num font-bold text-amber-300">EP {hud.ep}</span>
@@ -2816,21 +2859,25 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           {/* Free Fire Left-Side Combat Controls: Sprint + Left Fire + Mochila + Kit + Tactical Strip above Enlarged Joystick */}
           {hud.phase === 'combat' && !hud.isDowned && (
             <>
-              {/* Correr + Tiro Esquerdo (just below minimap/squad list matching FF PNG) */}
+              {/* Correr + Tiro Esquerdo (positioned clear of minimap/squad on compact J2 screens) */}
               <div
                 style={getHudItemTransformStyle(activeHudLayout, 'leftCombat')}
-                className="pointer-events-auto fixed left-24 sm:left-28 top-[118px] z-30 flex items-center gap-2"
+                className={`pointer-events-auto fixed z-30 flex items-center ${
+                  isCompactScreen
+                    ? `${voiceState?.enabled || hud.squadMembers.length > 0 ? 'left-[124px] top-[64px]' : 'left-[72px] top-[68px]'} gap-1.5`
+                    : 'left-24 sm:left-28 top-[118px] gap-2'
+                }`}
               >
                 <button
                   {...tapBind(() => onToggleSprint?.())}
-                  className={`h-11 w-11 rounded-full border-2 flex flex-col items-center justify-center active:scale-95 touch-none shadow-lg transition-colors ${
+                  className={`${isCompactScreen ? 'h-9 w-9' : 'h-11 w-11'} rounded-full border-2 flex flex-col items-center justify-center active:scale-95 touch-none shadow-lg transition-colors ${
                     hud.isSprinting
                       ? 'border-emerald-300 bg-emerald-500/45 text-emerald-100'
                       : 'border-white/40 bg-zinc-950/70 text-white'
                   }`}
                   title="Correr Automaticamente"
                 >
-                  <Footprints className="h-4 w-4" />
+                  <Footprints className={isCompactScreen ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
                   <span className="text-[7px] font-bold leading-none mt-0.5">CORRER</span>
                 </button>
 
@@ -2850,25 +2897,31 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   }}
                   onMouseUp={() => onFire(false)}
                   onMouseLeave={() => onFire(false)}
-                  className="h-11 w-11 rounded-full border-2 border-amber-300/70 bg-amber-500/75 active:scale-95 text-zinc-950 flex flex-col items-center justify-center touch-none shadow-lg"
+                  className={`${isCompactScreen ? 'h-9 w-9' : 'h-11 w-11'} rounded-full border-2 border-amber-300/70 bg-amber-500/75 active:scale-95 text-zinc-950 flex flex-col items-center justify-center touch-none shadow-lg`}
                   title="Botão de Tiro Esquerdo"
                 >
-                  <Crosshair className="h-4 w-4 stroke-[2.5]" />
+                  <Crosshair className={`${isCompactScreen ? 'h-3.5 w-3.5' : 'h-4 w-4'} stroke-[2.5]`} />
                   <span className="text-[7px] font-black leading-none mt-0.5">TIRO</span>
                 </button>
               </div>
 
-              {/* Left Edge Vertical: Mochila + Kit Médico */}
+              {/* Left Edge: Mochila + Kit Médico (horizontal row on compact screens to clear minimap) */}
               <div
                 style={getHudItemTransformStyle(activeHudLayout, 'gearMed')}
-                className="pointer-events-auto fixed left-2 bottom-[158px] z-30 flex flex-col gap-1.5"
+                className={`pointer-events-auto fixed left-2 z-30 flex ${
+                  isCompactScreen
+                    ? 'bottom-[134px] flex-row items-center gap-1.5'
+                    : 'bottom-[158px] flex-col gap-1.5'
+                }`}
               >
                 <button
                   {...tapBind(() => setShowGearDetail((v) => !v))}
-                  className="relative h-10 w-10 rounded-full border border-white/35 bg-zinc-950/75 text-amber-300 flex flex-col items-center justify-center active:scale-95 touch-none shadow"
+                  className={`relative rounded-full border border-white/35 bg-zinc-950/75 text-amber-300 flex flex-col items-center justify-center active:scale-95 touch-none shadow ${
+                    isCompactScreen ? 'h-8 w-8' : 'h-10 w-10'
+                  }`}
                   title="Equipamentos / Mochila"
                 >
-                  <Backpack className="h-4 w-4" />
+                  <Backpack className={isCompactScreen ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
                   <span className="text-[7px] font-bold leading-none mt-0.5">Nv.{hud.backpackLevel}</span>
                 </button>
 
@@ -2880,10 +2933,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
                 <button
                   {...tapBind(onUseMedkit)}
-                  className="relative h-11 w-11 rounded-full border border-emerald-400/60 bg-zinc-950/78 text-emerald-300 flex flex-col items-center justify-center active:scale-95 touch-none shadow-lg"
+                  className={`relative rounded-full border border-emerald-400/60 bg-zinc-950/78 text-emerald-300 flex flex-col items-center justify-center active:scale-95 touch-none shadow-lg ${
+                    isCompactScreen ? 'h-9 w-9' : 'h-11 w-11'
+                  }`}
                   title="Usar Kit Médico"
                 >
-                  <Heart className="h-4 w-4 text-emerald-400" />
+                  <Heart className={`${isCompactScreen ? 'h-3.5 w-3.5' : 'h-4 w-4'} text-emerald-400`} />
                   <span className="font-mono-num text-[9px] font-black leading-none mt-0.5">
                     {hud.medkits}
                   </span>
@@ -2893,11 +2948,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               {/* Tactical Strip right above Joystick: Gel, Granada, Skill */}
               <div
                 style={getHudItemTransformStyle(activeHudLayout, 'tactical')}
-                className="pointer-events-auto fixed left-2 bottom-[112px] z-30 flex items-center gap-1.5"
+                className={`pointer-events-auto fixed left-2 z-30 flex items-center overflow-x-auto no-scrollbar ${
+                  isCompactScreen
+                    ? 'bottom-[90px] gap-1 max-w-[46vw]'
+                    : 'bottom-[112px] gap-1.5 max-w-[52vw]'
+                }`}
               >
                 <button
                   {...tapBind(onDeployGloo)}
-                  className="h-10 w-10 rounded-full border border-sky-400/60 bg-zinc-950/78 text-sky-300 flex flex-col items-center justify-center active:scale-95 touch-none shadow"
+                  className={`${isCompactScreen ? 'h-9 w-9' : 'h-10 w-10'} shrink-0 rounded-full border border-sky-400/60 bg-zinc-950/78 text-sky-300 flex flex-col items-center justify-center active:scale-95 touch-none shadow`}
                   title="Parede de Gel"
                 >
                   <Shield className="h-3.5 w-3.5 text-sky-400" />
@@ -2908,7 +2967,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
                 <button
                   {...tapBind(onThrowGrenade)}
-                  className="h-10 w-10 rounded-full border border-orange-400/60 bg-zinc-950/78 text-orange-300 flex flex-col items-center justify-center active:scale-95 touch-none shadow"
+                  className={`${isCompactScreen ? 'h-9 w-9' : 'h-10 w-10'} shrink-0 rounded-full border border-orange-400/60 bg-zinc-950/78 text-orange-300 flex flex-col items-center justify-center active:scale-95 touch-none shadow`}
                   title="Granada"
                 >
                   <Flame className="h-3.5 w-3.5 text-orange-400" />
@@ -2920,7 +2979,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 {onThrowC4 && (
                   <button
                     {...tapBind(onThrowC4)}
-                    className="h-10 w-10 rounded-full border border-amber-400/80 bg-zinc-950/82 text-amber-200 flex flex-col items-center justify-center active:scale-95 touch-none shadow"
+                    className={`${isCompactScreen ? 'h-9 w-9' : 'h-10 w-10'} shrink-0 rounded-full border border-amber-400/80 bg-zinc-950/82 text-amber-200 flex flex-col items-center justify-center active:scale-95 touch-none shadow`}
                     title="Lançar C4"
                   >
                     <Bomb className="h-3.5 w-3.5 text-amber-400" />
@@ -2933,7 +2992,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 {onDetonateC4 && hud.activeC4Count > 0 && (
                   <button
                     {...tapBind(onDetonateC4)}
-                    className="h-12 px-2.5 rounded-full border-2 border-red-300 bg-red-600 text-white flex flex-col items-center justify-center active:scale-95 touch-none shadow-lg shadow-red-900/60"
+                    className={`${isCompactScreen ? 'h-10 px-2' : 'h-12 px-2.5'} shrink-0 rounded-full border-2 border-red-300 bg-red-600 text-white flex flex-col items-center justify-center active:scale-95 touch-none shadow-lg shadow-red-900/60`}
                     title="Detonar C4"
                   >
                     <Radio className="h-4 w-4 text-yellow-200" />
@@ -2946,7 +3005,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 {onToggleBuildMode && hud.buildState && (
                   <button
                     {...tapBind(onToggleBuildMode)}
-                    className={`h-10 w-10 rounded-full border flex flex-col items-center justify-center active:scale-95 touch-none shadow ${
+                    className={`${isCompactScreen ? 'h-9 w-9' : 'h-10 w-10'} shrink-0 rounded-full border flex flex-col items-center justify-center active:scale-95 touch-none shadow ${
                       hud.buildState.active
                         ? 'border-sky-200 bg-sky-600 text-white'
                         : 'border-sky-400/80 bg-zinc-950/85 text-sky-200'
@@ -2961,7 +3020,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 {hud.mapId === 'sandbox' && (
                   <button
                     {...tapBind(() => setSandboxPanelOpen((prev) => !prev))}
-                    className={`h-10 w-10 rounded-full border flex flex-col items-center justify-center active:scale-95 touch-none shadow ${
+                    className={`${isCompactScreen ? 'h-9 w-9' : 'h-10 w-10'} shrink-0 rounded-full border flex flex-col items-center justify-center active:scale-95 touch-none shadow ${
                       sandboxPanelOpen
                         ? 'border-amber-200 bg-amber-500 text-zinc-950'
                         : 'border-amber-400/80 bg-zinc-950/90 text-amber-200'
@@ -2976,7 +3035,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 {onResetSandboxBuildings && hud.mapId === 'sandbox' && (
                   <button
                     {...tapBind(onResetSandboxBuildings)}
-                    className="h-10 w-10 rounded-full border border-cyan-400/80 bg-cyan-950/85 text-cyan-200 flex flex-col items-center justify-center active:scale-95 touch-none shadow"
+                    className={`${isCompactScreen ? 'h-9 w-9' : 'h-10 w-10'} shrink-0 rounded-full border border-cyan-400/80 bg-cyan-950/85 text-cyan-200 flex flex-col items-center justify-center active:scale-95 touch-none shadow`}
                     title="Reconstruir Prédios"
                   >
                     <RotateCcw className="h-3.5 w-3.5 text-cyan-300" />
@@ -2987,7 +3046,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 {charCfg.skillType === 'active' && (
                   <button
                     {...tapBind(onActivateSkill)}
-                    className={`h-10 w-10 rounded-full border flex flex-col items-center justify-center active:scale-95 touch-none shadow ${
+                    className={`${isCompactScreen ? 'h-9 w-9' : 'h-10 w-10'} shrink-0 rounded-full border flex flex-col items-center justify-center active:scale-95 touch-none shadow ${
                       hud.skillActive
                         ? 'border-amber-300 bg-amber-500/40 text-amber-200'
                         : hud.skillCooldownLeft > 0
@@ -3051,17 +3110,26 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 if (joyMouseDownRef.current) resetJoystick();
               }}
               style={getHudItemTransformStyle(activeHudLayout, 'joystick')}
-              className="pointer-events-auto fixed left-2.5 bottom-2.5 z-30 h-24 w-24 rounded-full border-2 border-white/35 bg-zinc-950/50 flex items-center justify-center touch-none shadow-xl"
+              className={`pointer-events-auto fixed left-2 bottom-2 z-30 rounded-full border-2 border-white/35 bg-zinc-950/50 flex items-center justify-center touch-none shadow-xl ${
+                isNarrowPortrait ? 'h-16 w-16' : isCompactScreen ? 'h-20 w-20' : 'h-24 w-24 left-2.5 bottom-2.5'
+              }`}
             >
               <div
-                className="h-10 w-10 rounded-full border-2 border-amber-300/90 bg-amber-500/85 shadow-lg pointer-events-none"
+                className={`${isCompactScreen ? 'h-8 w-8' : 'h-10 w-10'} rounded-full border-2 border-amber-300/90 bg-amber-500/85 shadow-lg pointer-events-none`}
                 style={{ transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)` }}
               />
             </div>
           )}
 
           {/* FF-Style Enlarged Right-Side Arc Touch Action Cluster */}
-          <div className="pointer-events-none fixed right-2.5 bottom-2.5 z-30 h-48 w-48 touch-none">
+          <div
+            className="pointer-events-none fixed right-2.5 bottom-2.5 z-30 h-48 w-48 touch-none"
+            style={
+              rightArcScale !== 1
+                ? { transform: `scale(${rightArcScale})`, transformOrigin: 'bottom right' }
+                : undefined
+            }
+          >
             {hud.isInVehicle && !(hud.vehicleKind === 'plane' && hud.vehicleSeatIndex === 0) && (
               <div
                 className={`pointer-events-auto absolute right-0 -top-14 rounded-xl border bg-zinc-950/92 px-3 py-1.5 text-right flex flex-col gap-1 ${

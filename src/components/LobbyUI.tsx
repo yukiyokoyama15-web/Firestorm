@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   Clapperboard,
@@ -271,7 +271,24 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
     return <span className="text-zinc-200">{text}</span>;
   };
 
+  const [viewport, setViewport] = useState<{ w: number; h: number }>(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 960,
+    h: typeof window !== 'undefined' ? window.innerHeight : 540,
+  }));
+
+  useEffect(() => {
+    const update = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener('resize', update);
+    window.addEventListener('orientationchange', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('orientationchange', update);
+    };
+  }, []);
+
   const isMobile = settings.showTouchControls;
+  const isCompactViewport = isMobile && (Boolean(settings.j2PrimeMode) || viewport.w <= 740 || viewport.h <= 440);
+  const isNarrowScreen = viewport.w < 460;
   const activeChar = CHARACTERS[selectedChar] || CHARACTERS.kael;
   const activeWeapon = WEAPONS[selectedWeapon] || WEAPONS.m4a1;
   const rank = getRankInfo(user?.rankPoints ?? 1000);
@@ -340,25 +357,40 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
       }`}
     >
       {/* Top Bar */}
-      <header className="pointer-events-auto shrink-0 flex flex-wrap items-center justify-between gap-1.5 w-full min-w-0">
-        <div className="flex items-center gap-1.5">
+      <header
+        className={`pointer-events-auto shrink-0 w-full min-w-0 ${
+          isMobile
+            ? 'flex flex-col gap-1'
+            : 'flex flex-wrap items-center justify-between gap-1.5'
+        }`}
+      >
+        <div
+          className={
+            isMobile
+              ? 'flex items-center justify-between gap-1.5 w-full min-w-0'
+              : 'contents'
+          }
+        >
+        <div className="flex items-center gap-1.5 shrink-0 min-w-0">
           <div
-            className={`flex items-center justify-center rounded-lg bg-amber-500 text-zinc-950 font-display font-bold ${
+            className={`flex items-center justify-center rounded-lg bg-amber-500 text-zinc-950 font-display font-bold shrink-0 ${
               isMobile ? 'h-6 w-6 text-xs' : 'h-10 w-10 text-xl'
             }`}
           >
             FR
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1
-                className={`font-display font-bold tracking-wider text-white leading-none ${
-                  isMobile ? 'text-xs sm:text-sm' : 'text-xl md:text-2xl'
-                }`}
-              >
-                FIRESTORM ROYALE
-              </h1>
-              <span className="inline-flex items-center gap-1 rounded border border-red-400/50 bg-red-600/85 px-1.5 py-0.5 font-display text-[9px] sm:text-[10px] font-black tracking-wider text-white shadow-sm">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              {(!isNarrowScreen || !isMobile) && (
+                <h1
+                  className={`font-display font-bold tracking-wider text-white leading-none truncate ${
+                    isMobile ? 'text-xs sm:text-sm' : 'text-xl md:text-2xl'
+                  }`}
+                >
+                  FIRESTORM ROYALE
+                </h1>
+              )}
+              <span className="inline-flex items-center gap-1 rounded border border-red-400/50 bg-red-600/85 px-1.5 py-0.5 font-display text-[9px] sm:text-[10px] font-black tracking-wider text-white shadow-sm shrink-0">
                 <Snowflake className="h-2.5 w-2.5 text-sky-200" />
                 NATAL
               </span>
@@ -381,8 +413,14 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
           </div>
         </div>
 
-        {/* User Account + Actions */}
-        <div className="flex flex-wrap items-center justify-end gap-1 max-w-full min-w-0">
+        {/* User Account Card (pinned on Row 1 on mobile, part of flex row on desktop) */}
+        <div
+          className={
+            isMobile
+              ? 'flex items-center justify-end gap-1 min-w-0'
+              : 'flex flex-wrap items-center justify-end gap-1 max-w-full min-w-0'
+          }
+        >
           {user ? (
             <div
               className={`flex items-center rounded-lg border border-zinc-800 bg-zinc-950/90 ${
@@ -526,6 +564,38 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
             </button>
           )}
 
+          {isMobile && (
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                onClick={() => onUpdateSettings({ soundEnabled: !settings.soundEnabled })}
+                aria-label="Alternar Áudio"
+                className="flex h-6 w-6 items-center justify-center rounded-md border border-zinc-700 bg-zinc-900/90 text-zinc-200 cursor-pointer"
+              >
+                {settings.soundEnabled ? (
+                  <Volume2 className="h-3 w-3" />
+                ) : (
+                  <VolumeX className="h-3 w-3 text-red-400" />
+                )}
+              </button>
+              <button
+                onClick={() => setShowSettings(true)}
+                aria-label="Configurações"
+                className="flex h-6 w-6 items-center justify-center rounded-md border border-zinc-700 bg-zinc-900/90 text-zinc-200 cursor-pointer"
+              >
+                <Settings className="h-3 w-3" />
+              </button>
+            </div>
+          )}
+        </div>
+        </div>
+
+        <div
+          className={
+            isMobile
+              ? 'flex items-center gap-1 overflow-x-auto no-scrollbar w-full min-w-0 pb-0.5'
+              : 'contents'
+          }
+        >
           <button
             onClick={() => onUpdateSettings({ showTouchControls: !settings.showTouchControls })}
             title="Alternar Modo Mobile (Controles Touch + HUD Compacto)"
@@ -676,49 +746,64 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
             </button>
           )}
 
-          <button
-            onClick={() => onUpdateSettings({ soundEnabled: !settings.soundEnabled })}
-            aria-label="Alternar Áudio"
-            className={`flex items-center justify-center rounded-md border border-zinc-700 bg-zinc-900/90 text-zinc-200 hover:border-zinc-500 cursor-pointer ${
-              isMobile ? 'h-6 w-6' : 'h-9 w-9 rounded-lg'
-            }`}
-          >
-            {settings.soundEnabled ? (
-              <Volume2 className={isMobile ? 'h-2.5 w-2.5' : 'h-3.5 w-3.5'} />
-            ) : (
-              <VolumeX className={`${isMobile ? 'h-2.5 w-2.5' : 'h-3.5 w-3.5'} text-red-400`} />
-            )}
-          </button>
+          {!isMobile && (
+            <>
+              <button
+                onClick={() => onUpdateSettings({ soundEnabled: !settings.soundEnabled })}
+                aria-label="Alternar Áudio"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900/90 text-zinc-200 hover:border-zinc-500 cursor-pointer shrink-0"
+              >
+                {settings.soundEnabled ? (
+                  <Volume2 className="h-3.5 w-3.5" />
+                ) : (
+                  <VolumeX className="h-3.5 w-3.5 text-red-400" />
+                )}
+              </button>
 
-          <button
-            onClick={() => {
-              setSecretCodeMsg(null);
-              setShowSettings(true);
-            }}
-            title="Digitar Código Secreto (ex: 2015)"
-            className={`flex items-center gap-1 rounded-md border border-amber-400/60 bg-amber-500/20 font-bold text-amber-300 hover:border-amber-300 hover:bg-amber-500/30 cursor-pointer whitespace-nowrap ${
-              isMobile ? 'px-1.5 py-1 text-[9px]' : 'px-2.5 py-2 text-xs rounded-lg'
-            }`}
-          >
-            <KeyRound className={isMobile ? 'h-2.5 w-2.5' : 'h-3.5 w-3.5'} />
-            <span>Código</span>
-          </button>
+              <button
+                onClick={() => {
+                  setSecretCodeMsg(null);
+                  setShowSettings(true);
+                }}
+                title="Digitar Código Secreto (ex: 2015)"
+                className="flex items-center gap-1 rounded-lg border border-amber-400/60 bg-amber-500/20 px-2.5 py-2 text-xs font-bold text-amber-300 hover:border-amber-300 hover:bg-amber-500/30 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                <span>Código</span>
+              </button>
 
-          <button
-            onClick={() => setShowSettings(true)}
-            aria-label="Configurações"
-            className={`flex items-center justify-center rounded-md border border-zinc-700 bg-zinc-900/90 text-zinc-200 hover:border-zinc-500 cursor-pointer ${
-              isMobile ? 'h-6 w-6' : 'h-9 w-9 rounded-lg'
-            }`}
-          >
-            <Settings className={isMobile ? 'h-2.5 w-2.5' : 'h-3.5 w-3.5'} />
-          </button>
+              <button
+                onClick={() => setShowSettings(true)}
+                aria-label="Configurações"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900/90 text-zinc-200 hover:border-zinc-500 cursor-pointer shrink-0"
+              >
+                <Settings className="h-3.5 w-3.5" />
+              </button>
+            </>
+          )}
+          {isMobile && (
+            <button
+              onClick={() => {
+                setSecretCodeMsg(null);
+                setShowSettings(true);
+              }}
+              title="Digitar Código Secreto (ex: 2015)"
+              className="flex items-center gap-1 rounded-md border border-amber-400/60 bg-amber-500/20 px-1.5 py-1 text-[9px] font-bold text-amber-300 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <KeyRound className="h-2.5 w-2.5" />
+              <span>Código</span>
+            </button>
+          )}
         </div>
       </header>
 
       {/* Center Left Character Selector + Center Open 3D Showcase + Right Online/Armory Panel */}
       <div className="flex flex-1 min-h-0 items-center justify-between gap-2 overflow-hidden w-full">
-        <aside className={`pointer-events-auto flex flex-col max-h-full min-h-0 overflow-hidden shrink-0 ${isMobile ? 'w-32 gap-0.5' : 'w-60 lg:w-72 gap-1.5'}`}>
+        <aside
+          className={`pointer-events-auto flex flex-col max-h-full min-h-0 overflow-hidden shrink-0 ${
+            isMobile ? (isNarrowScreen ? 'w-28 gap-0.5' : 'w-32 gap-0.5') : 'w-60 lg:w-72 gap-1.5'
+          }`}
+        >
           <div className="flex items-center justify-between">
             <span className={`${isMobile ? 'text-[9px]' : 'text-xs'} font-semibold tracking-wider text-amber-400`}>
               PERSONAGENS
@@ -1528,17 +1613,23 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
           )}
 
           {/* Quick Lobby Emotes Strip */}
-          <div className="flex items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-950/88 px-2 py-1 shadow-lg">
-            <span className="hidden sm:inline text-[10px] font-bold uppercase tracking-wider text-zinc-400 mr-0.5">
+          <div
+            className={`flex items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-950/88 shadow-lg max-w-full overflow-x-auto no-scrollbar ${
+              isCompactViewport ? 'px-1.5 py-0.5' : 'px-2 py-1'
+            }`}
+          >
+            <span className="hidden sm:inline text-[10px] font-bold uppercase tracking-wider text-zinc-400 mr-0.5 shrink-0">
               Emotes:
             </span>
-            {EMOTES.slice(0, 6).map((em) => (
+            {EMOTES.slice(0, isNarrowScreen ? 4 : 6).map((em) => (
               <button
                 key={em.id}
                 type="button"
                 onClick={() => (onQuickEmote ? onQuickEmote(em) : onOpenEmotes())}
                 title={`${em.name} (Lançar no Lobby)`}
-                className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-sm hover:border-amber-400 hover:bg-amber-500/20 active:scale-90 transition-all cursor-pointer"
+                className={`flex shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-sm hover:border-amber-400 hover:bg-amber-500/20 active:scale-90 transition-all cursor-pointer ${
+                  isCompactViewport ? 'h-6 w-6 text-xs' : 'h-7 w-7'
+                }`}
               >
                 {em.icon}
               </button>
@@ -1546,7 +1637,7 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
             <button
               type="button"
               onClick={onOpenEmotes}
-              className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-[10px] font-black text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+              className="shrink-0 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-[10px] font-black text-amber-300 hover:bg-amber-500/25 cursor-pointer"
               title="Abrir Roda Completa de Emotes [T]"
             >
               + [T]
@@ -1556,7 +1647,11 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
       </div>
 
       {/* Bottom Launch Bar */}
-      <footer className="pointer-events-auto shrink-0 flex flex-wrap items-center justify-between gap-2 w-full min-w-0">
+      <footer
+        className={`pointer-events-auto shrink-0 flex items-center justify-between w-full min-w-0 ${
+          isMobile ? 'gap-1.5' : 'flex-wrap gap-2'
+        }`}
+      >
         <div className="hidden 2xl:flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-950/85 px-3 py-2 text-[11px] text-zinc-300 shrink-0">
           <span>WASD Mover</span>
           <span className="text-zinc-600">·</span>
@@ -1569,9 +1664,19 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
           <span>F Pegar / Jipe</span>
         </div>
 
-        <div className={`ml-auto flex flex-wrap items-center justify-end max-w-full min-w-0 ${isMobile ? 'gap-1' : 'gap-1.5'}`}>
+        <div
+          className={
+            isMobile
+              ? 'flex flex-1 min-w-0 items-center gap-1 overflow-x-auto no-scrollbar py-0.5'
+              : 'ml-auto flex flex-wrap items-center justify-end max-w-full min-w-0 gap-1.5'
+          }
+        >
           {/* Map Mode Switcher: Bermuda #2 (Padrão) vs Lagoa vs Bermuda 100x */}
-          <div className="flex flex-wrap items-center gap-0.5 rounded-lg border border-zinc-800 bg-zinc-950/90 p-0.5">
+          <div
+            className={`flex items-center gap-0.5 rounded-lg border border-zinc-800 bg-zinc-950/90 p-0.5 ${
+              isMobile ? 'shrink-0' : 'flex-wrap'
+            }`}
+          >
             <button
               onClick={() => onSelectMap('bermuda2')}
               className={`rounded font-semibold transition-colors whitespace-nowrap cursor-pointer ${
@@ -1768,26 +1873,34 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
             </button>
           )}
 
+          {!isMobile && (
+            <button
+              onClick={onStartMatch}
+              className="flex items-center gap-2 rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-[0.98] px-5 py-2.5 text-sm font-display font-bold tracking-wider text-zinc-950 shadow-lg shadow-amber-500/25 transition-all cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Play className="h-4 w-4 fill-zinc-950" />
+              {matchMode === 'treinamento'
+                ? 'TREINO'
+                : activeRoom && activeRoom.players.length > 1
+                ? 'COMEÇAR PARTIDA'
+                : 'JOGAR ONLINE'}
+            </button>
+          )}
+        </div>
+
+        {isMobile && (
           <button
             onClick={onStartMatch}
-            className={`flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 active:scale-[0.98] font-display font-bold tracking-wider text-zinc-950 shadow-lg shadow-amber-500/25 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-              isMobile ? 'px-3 py-1.5 text-[11px]' : 'px-5 py-2.5 text-sm rounded-xl gap-2'
-            }`}
+            className="flex items-center gap-1 rounded-lg bg-amber-500 hover:bg-amber-400 active:scale-[0.98] px-3 py-1.5 text-[11px] font-display font-bold tracking-wider text-zinc-950 shadow-lg shadow-amber-500/25 transition-all cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Play className={`${isMobile ? 'h-3 w-3' : 'h-4 w-4'} fill-zinc-950`} />
+            <Play className="h-3 w-3 fill-zinc-950" />
             {matchMode === 'treinamento'
-              ? isMobile
-                ? 'TREINAR'
-                : 'TREINO'
+              ? 'TREINAR'
               : activeRoom && activeRoom.players.length > 1
-              ? isMobile
-                ? 'COMEÇAR'
-                : 'COMEÇAR PARTIDA'
-              : isMobile
-              ? 'JOGAR'
-              : 'JOGAR ONLINE'}
+              ? 'COMEÇAR'
+              : 'JOGAR'}
           </button>
-        </div>
+        )}
       </footer>
 
       {/* Floating Error Notice (visible even when drawer closed on mobile or another tab) */}

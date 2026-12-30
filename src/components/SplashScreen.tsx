@@ -114,23 +114,23 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       )}
 
       {/* Top Row: Region Metadata + Splash Theme Switcher (Left) & Log Out / Account Action (Right) */}
-      <header className="relative z-10 flex items-start justify-between px-4 sm:px-7 pt-4 sm:pt-6 gap-2">
-        <div className="flex flex-col items-start gap-2">
+      <header className="relative z-10 shrink-0 flex flex-wrap items-start justify-between px-2.5 sm:px-7 pt-2 sm:pt-6 gap-1.5 sm:gap-2">
+        <div className="flex flex-col items-start gap-1 sm:gap-2">
           <div className="text-left leading-tight drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">
-            <div className="font-mono-num text-[11px] sm:text-xs font-bold tracking-wider text-white/90">
+            <div className="font-mono-num text-[10px] sm:text-xs font-bold tracking-wider text-white/90">
               {isXmas ? '1.23.0 · NATAL' : '1.22.2 · CLÁSSICO'}
             </div>
-            <div className="font-display text-xs sm:text-sm font-bold tracking-wide text-white">
+            <div className="font-display text-[11px] sm:text-sm font-bold tracking-wide text-white">
               REGIÃO: BRASIL
             </div>
           </div>
 
           {onChangeSplashTheme && (
-            <div className="pointer-events-auto flex items-center gap-1 rounded-md border border-white/20 bg-zinc-950/75 p-1 backdrop-blur-sm shadow-lg">
+            <div className="pointer-events-auto flex items-center gap-1 rounded-md border border-white/20 bg-zinc-950/75 p-0.5 sm:p-1 backdrop-blur-sm shadow-lg">
               <button
                 type="button"
                 onClick={() => onChangeSplashTheme('christmas')}
-                className={`flex items-center gap-1 rounded px-2 py-1 font-display text-[10px] sm:text-xs font-bold tracking-wide transition-colors cursor-pointer ${
+                className={`flex items-center gap-1 rounded px-1.5 sm:px-2 py-0.5 sm:py-1 font-display text-[9px] sm:text-xs font-bold tracking-wide transition-colors cursor-pointer ${
                   isXmas
                     ? 'bg-red-600 text-white shadow-[0_0_12px_rgba(220,38,38,0.6)]'
                     : 'text-zinc-300 hover:text-white'
@@ -143,7 +143,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeSplashTheme('classic')}
-                className={`flex items-center gap-1 rounded px-2 py-1 font-display text-[10px] sm:text-xs font-bold tracking-wide transition-colors cursor-pointer ${
+                className={`flex items-center gap-1 rounded px-1.5 sm:px-2 py-0.5 sm:py-1 font-display text-[9px] sm:text-xs font-bold tracking-wide transition-colors cursor-pointer ${
                   !isXmas
                     ? 'bg-sky-500 text-zinc-950 shadow-[0_0_12px_rgba(56,189,248,0.6)]'
                     : 'text-zinc-300 hover:text-white'
@@ -157,7 +157,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           )}
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
+        <div className="pointer-events-auto flex items-center gap-1 sm:gap-2 overflow-x-auto no-scrollbar max-w-full">
           <button
             onClick={onOpenCutscene}
             disabled={isLoading}
@@ -209,16 +209,16 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       </header>
 
       {/* Center Focal Anchor: Game Emblem Logo + COMEÇAR O JOGO CTA or Loading Bar */}
-      <main className="relative z-10 flex flex-col items-center justify-center px-4 text-center my-auto">
+      <main className="relative z-10 flex-1 min-h-0 overflow-y-auto flex flex-col items-center justify-center px-3 text-center my-auto py-1">
         <div className="flex flex-col items-center max-w-2xl w-full">
           {/* Custom Tactical Wordmark inspired by Bermuda drop splash */}
           <div className="relative select-none drop-shadow-[0_8px_24px_rgba(0,0,0,0.85)]">
-            <div className="flex items-center justify-center gap-1 sm:gap-2 font-display font-black italic tracking-wider text-4xl sm:text-6xl md:text-7xl text-white">
+            <div className="flex items-center justify-center gap-1 sm:gap-2 font-display font-black italic tracking-wider text-3xl sm:text-6xl md:text-7xl text-white">
               <span>F</span>
               {/* Tactical Amber Combat Knife replacing the "I" */}
               <svg
                 viewBox="0 0 36 84"
-                className="h-11 sm:h-16 md:h-20 w-auto drop-shadow-[0_4px_12px_rgba(245,158,11,0.65)] -mx-0.5"
+                className="h-9 sm:h-16 md:h-20 w-auto drop-shadow-[0_4px_12px_rgba(245,158,11,0.65)] -mx-0.5"
                 aria-hidden="true"
               >
                 <defs>
@@ -238,7 +238,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
             </div>
 
             <div
-              className={`mt-0.5 font-display text-sm sm:text-xl md:text-2xl font-black italic tracking-[0.34em] ${
+              className={`mt-0.5 font-display text-xs sm:text-xl md:text-2xl font-black italic tracking-[0.26em] sm:tracking-[0.34em] ${
                 isXmas ? 'text-red-400 drop-shadow-[0_2px_8px_rgba(220,38,38,0.65)]' : 'text-amber-400'
               }`}
             >
@@ -247,7 +247,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           </div>
 
           {isLoading ? (
-            <div className="mt-7 sm:mt-9 w-full max-w-md rounded-xl border border-amber-400/50 bg-zinc-950/90 px-5 py-4 shadow-[0_12px_36px_rgba(0,0,0,0.85)]">
+            <div className="mt-4 sm:mt-9 w-full max-w-md rounded-xl border border-amber-400/50 bg-zinc-950/90 px-4 py-3 sm:px-5 sm:py-4 shadow-[0_12px_36px_rgba(0,0,0,0.85)]">
               <div className="flex items-center justify-between text-[11px] sm:text-xs font-display font-bold tracking-wider text-amber-300 mb-2">
                 <span>CARREGANDO FIRESTORM...</span>
                 <span className="font-mono-num text-white">{Math.min(100, Math.round(loadingProgress))}%</span>
@@ -266,7 +266,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
             <>
               <button
                 onClick={onStartGame}
-                className="pointer-events-auto mt-6 sm:mt-8 min-w-[240px] sm:min-w-[300px] bg-gradient-to-b from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-zinc-950 font-display text-base sm:text-xl font-black tracking-wider px-8 py-3.5 sm:py-4 rounded-md shadow-[0_10px_34px_rgba(245,158,11,0.45)] border border-yellow-200/70 transition-all duration-150 active:scale-95 whitespace-nowrap cursor-pointer"
+                className="pointer-events-auto mt-3 sm:mt-8 min-w-[210px] sm:min-w-[300px] bg-gradient-to-b from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-zinc-950 font-display text-sm sm:text-xl font-black tracking-wider px-6 py-2.5 sm:px-8 sm:py-4 rounded-md shadow-[0_10px_34px_rgba(245,158,11,0.45)] border border-yellow-200/70 transition-all duration-150 active:scale-95 whitespace-nowrap cursor-pointer"
               >
                 COMEÇAR O JOGO
               </button>
@@ -274,7 +274,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
               {!user && onPlayGuest && (
                 <button
                   onClick={onPlayGuest}
-                  className="pointer-events-auto mt-2.5 min-w-[240px] sm:min-w-[300px] flex items-center justify-center gap-2 bg-zinc-950/88 hover:bg-zinc-900 text-white font-display text-sm sm:text-base font-black tracking-wider px-7 py-2.5 sm:py-3 rounded-md border border-white/30 hover:border-amber-400/80 shadow-[0_8px_24px_rgba(0,0,0,0.65)] transition-all duration-150 active:scale-95 whitespace-nowrap cursor-pointer"
+                  className="pointer-events-auto mt-2 min-w-[210px] sm:min-w-[300px] flex items-center justify-center gap-2 bg-zinc-950/88 hover:bg-zinc-900 text-white font-display text-xs sm:text-base font-black tracking-wider px-5 py-2 sm:px-7 sm:py-3 rounded-md border border-white/30 hover:border-amber-400/80 shadow-[0_8px_24px_rgba(0,0,0,0.65)] transition-all duration-150 active:scale-95 whitespace-nowrap cursor-pointer"
                 >
                   <UserCheck className="h-4 w-4 text-amber-400" />
                   <span>MODO CONVIDADO</span>
@@ -282,7 +282,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
               )}
 
               {isXmas && onChristmasAction && (
-                <div className="pointer-events-auto mt-3 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
+                <div className="pointer-events-auto mt-2 sm:mt-3 flex flex-wrap items-center justify-center gap-1 sm:gap-2">
                   <button
                     type="button"
                     onClick={() => onChristmasAction('snowball')}
