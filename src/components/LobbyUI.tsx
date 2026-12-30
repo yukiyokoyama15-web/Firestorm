@@ -123,6 +123,7 @@ interface LobbyUIProps {
   onOpenPoolCode?: () => void;
   onOpenAnimEditor?: () => void;
   onOpenIPhoneInstall?: () => void;
+  onOpenJ2Prime?: () => void;
 }
 
 const MODE_LABELS: Record<MatchMode, string> = {
@@ -210,6 +211,7 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
   onOpenPoolCode,
   onOpenAnimEditor,
   onOpenIPhoneInstall,
+  onOpenJ2Prime,
 }) => {
   const [rightTab, setRightTab] = useState<'online' | 'armory'>('online');
   const [showMobileDrawer, setShowMobileDrawer] = useState(false);
@@ -643,6 +645,21 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
             >
               <Clapperboard className={isMobile ? 'h-2.5 w-2.5' : 'h-3.5 w-3.5 stroke-[2.5]'} />
               <span>{isMobile ? 'Edit' : 'EDITOR 3D'}</span>
+            </button>
+          )}
+
+          {onOpenJ2Prime && (
+            <button
+              onClick={onOpenJ2Prime}
+              title="Interface & Modo Ultra Leve para Galaxy J2 Prime / Celular Fraco"
+              className={`flex items-center gap-1 rounded-md border font-black active:scale-95 cursor-pointer whitespace-nowrap ${
+                settings.j2PrimeMode
+                  ? 'border-emerald-400/80 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                  : 'border-zinc-600 bg-zinc-900 font-bold text-zinc-100 hover:border-amber-400 hover:text-amber-200'
+              } ${isMobile ? 'px-1.5 py-1 text-[9px]' : 'px-2.5 py-1.5 text-xs rounded-lg'}`}
+            >
+              <Smartphone className={isMobile ? 'h-2.5 w-2.5 text-emerald-400' : 'h-3.5 w-3.5 text-emerald-400'} />
+              <span>J2 Prime</span>
             </button>
           )}
 
@@ -1995,6 +2012,34 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                   }`}
                 >
                   {(settings.strictFovCulling ?? settings.showTouchControls) ? 'ATIVADO' : 'DESATIVADO'}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-zinc-900/70 px-3 py-2.5">
+                <div>
+                  <div className="text-xs font-bold text-amber-200">Modo J2 Prime (Celular Fraco)</div>
+                  <div className="text-[11px] text-zinc-400">
+                    Escala 56%, UI sem blur, 1.5GB RAM &amp; Mali-T720
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !settings.j2PrimeMode;
+                    onUpdateSettings({
+                      j2PrimeMode: next,
+                      ...(next
+                        ? { graphicsQuality: 'suave', strictFovCulling: true, showTouchControls: true }
+                        : {}),
+                    });
+                  }}
+                  className={`shrink-0 rounded-lg border px-3 py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                    settings.j2PrimeMode
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                      : 'border-zinc-700 bg-zinc-900 text-zinc-400'
+                  }`}
+                >
+                  {settings.j2PrimeMode ? 'ATIVADO' : 'DESATIVADO'}
                 </button>
               </div>
 

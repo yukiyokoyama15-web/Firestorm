@@ -5,7 +5,15 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const isJ2Prime = process.env.VITE_J2_PRIME === '1';
   return {
+    ...(isJ2Prime
+      ? {
+          build: {
+            target: ['es2020', 'chrome80'],
+          },
+        }
+      : {}),
     plugins: [
       react(),
       tailwindcss(),

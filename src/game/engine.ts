@@ -1947,6 +1947,7 @@ export class FirestormEngine {
   }
 
   private isStrictFovEnabled(): boolean {
+    if (this.settings.j2PrimeMode) return true;
     if (this.settings.strictFovCulling !== undefined) {
       return this.settings.strictFovCulling;
     }
@@ -1958,26 +1959,29 @@ export class FirestormEngine {
   }
 
   private getFovCullingOptions(): FovCullingOptions {
-    const strict = this.isStrictFovEnabled();
-    const isSuave = (this.settings.graphicsQuality ?? (this.settings.showTouchControls ? 'suave' : 'padrao')) === 'suave';
+    const isJ2 = Boolean(this.settings.j2PrimeMode);
+    const strict = isJ2 || this.isStrictFovEnabled();
+    const isSuave =
+      isJ2 ||
+      (this.settings.graphicsQuality ?? (this.settings.showTouchControls ? 'suave' : 'padrao')) === 'suave';
     const inPlane = this.phase === 'plane';
     if (inPlane) {
       // High altitude view: still strictly cull everything behind/outside camera, relax wall occlusion & extend ground range
       return {
         strict,
-        maxStaticDist: strict ? (isSuave ? 620 : 880) : 1600,
-        maxSmallDist: strict ? 260 : 520,
-        maxActorDist: strict ? 180 : 320,
-        maxLootDist: 65,
+        maxStaticDist: isJ2 ? 420 : strict ? (isSuave ? 620 : 880) : 1600,
+        maxSmallDist: isJ2 ? 150 : strict ? 260 : 520,
+        maxActorDist: isJ2 ? 120 : strict ? 180 : 320,
+        maxLootDist: isJ2 ? 40 : 65,
         occlusionEnabled: false,
       };
     }
     return {
       strict,
-      maxStaticDist: strict ? (isSuave ? 210 : 320) : 1400,
-      maxSmallDist: strict ? (isSuave ? 92 : 140) : 400,
-      maxActorDist: strict ? (isSuave ? 135 : 185) : 340,
-      maxLootDist: strict ? (isSuave ? 42 : 58) : 95,
+      maxStaticDist: isJ2 ? 145 : strict ? (isSuave ? 210 : 320) : 1400,
+      maxSmallDist: isJ2 ? 62 : strict ? (isSuave ? 92 : 140) : 400,
+      maxActorDist: isJ2 ? 95 : strict ? (isSuave ? 135 : 185) : 340,
+      maxLootDist: isJ2 ? 28 : strict ? (isSuave ? 42 : 58) : 95,
       occlusionEnabled: strict,
     };
   }
@@ -2009,8 +2013,11 @@ export class FirestormEngine {
 
     if (this.grassField) {
       const u = this.fovCuller.shaderUniforms;
-      const isSuave = (this.settings.graphicsQuality ?? (this.settings.showTouchControls ? 'suave' : 'padrao')) === 'suave';
-      const maxGrass = opts.strict ? (isSuave ? 22 : 34) : 46;
+      const isJ2 = Boolean(this.settings.j2PrimeMode);
+      const isSuave =
+        isJ2 ||
+        (this.settings.graphicsQuality ?? (this.settings.showTouchControls ? 'suave' : 'padrao')) === 'suave';
+      const maxGrass = isJ2 ? 12 : opts.strict ? (isSuave ? 22 : 34) : 46;
       this.grassField.setCameraFovClip(
         opts.strict,
         u.uFovCamPos.value,
@@ -2167,12 +2174,15 @@ export class FirestormEngine {
 
   private applyPerformanceMode() {
     const isMobile = this.settings.showTouchControls;
-    const quality = this.settings.graphicsQuality ?? (isMobile ? 'suave' : 'padrao');
-    const isSuave = quality === 'suave';
-    const isUltra = quality === 'ultra';
-    const strictFov = this.isStrictFovEnabled();
+    const isJ2 = Boolean(this.settings.j2PrimeMode);
+    const quality = isJ2 ? 'suave' : this.settings.graphicsQuality ?? (isMobile ? 'suave' : 'padrao');
+    const isSuave = isJ2 || quality === 'suave';
+    const isUltra = !isJ2 && quality === 'ultra';
+    const strictFov = isJ2 || this.isStrictFovEnabled();
 
-    const targetRatio = this.isSoftwareGl
+    const targetRatio = isJ2
+      ? 0.56
+      : this.isSoftwareGl
       ? isSuave
         ? 0.85
         : 1
@@ -2188,7 +2198,7 @@ export class FirestormEngine {
 
     this.renderer.setPixelRatio(targetRatio);
     this.renderer.toneMappingExposure = isUltra ? 1.18 : 1.08;
-    const enableShadows = !this.isSoftwareGl && !isSuave;
+    const enableShadows = !isJ2 && !this.isSoftwareGl && !isSuave;
     this.renderer.shadowMap.enabled = enableShadows;
     if (this.sunLight) {
       this.sunLight.castShadow = enableShadows;
@@ -2198,9 +2208,17 @@ export class FirestormEngine {
       this.matchHemiLight.intensity = isSuave ? 1.15 : isUltra ? 0.92 : 0.9;
     }
     this.scene.environment = isSuave ? null : this.envTexture;
-    this.camera.far = isSuave ? (strictFov ? 1150 : 2600) : isUltra ? 6800 : 3600;
+    this.camera.far = isJ2 ? 680 : isSuave ? (strictFov ? 1150 : 2600) : isUltra ? 6800 : 3600;
     if (this.mode === 'match' && this.scene.fog instanceof THREE.FogExp2) {
-      this.scene.fog.density = isSuave ? (strictFov ? 0.00145 : 0.00105) : isUltra ? 0.00034 : 0.00062;
+      this.scene.fog.density = isJ2
+        ? 0.0021
+        : isSuave
+        ? strictFov
+          ? 0.00145
+          : 0.00105
+        : isUltra
+        ? 0.00034
+        : 0.00062;
     }
     if (!strictFov) {
       this.fovCuller.restoreVisibility();
@@ -2216,9 +2234,11 @@ export class FirestormEngine {
       next.graphicsQuality !== undefined && next.graphicsQuality !== this.settings.graphicsQuality;
     const fovChanged =
       next.strictFovCulling !== undefined && next.strictFovCulling !== this.settings.strictFovCulling;
+    const j2Changed =
+      next.j2PrimeMode !== undefined && next.j2PrimeMode !== this.settings.j2PrimeMode;
     this.settings = { ...this.settings, ...next };
     gameAudio.setEnabled(this.settings.soundEnabled);
-    if (mobileChanged || graphicsChanged || fovChanged) {
+    if (mobileChanged || graphicsChanged || fovChanged || j2Changed) {
       this.applyPerformanceMode();
     }
   }

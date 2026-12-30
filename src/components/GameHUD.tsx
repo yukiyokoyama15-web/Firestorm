@@ -4148,6 +4148,34 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </button>
             </div>
 
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-zinc-900/70 px-3 py-2.5">
+              <div>
+                <div className="text-xs font-bold text-amber-200">Modo J2 Prime (Celular Fraco)</div>
+                <div className="text-[11px] text-zinc-400">
+                  Escala 56%, UI sem blur e máximo FPS
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !settings.j2PrimeMode;
+                  onUpdateSettings({
+                    j2PrimeMode: next,
+                    ...(next
+                      ? { graphicsQuality: 'suave', strictFovCulling: true, showTouchControls: true }
+                      : {}),
+                  });
+                }}
+                className={`shrink-0 rounded-lg border px-3 py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                  settings.j2PrimeMode
+                    ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                    : 'border-zinc-700 bg-zinc-900 text-zinc-400'
+                }`}
+              >
+                {settings.j2PrimeMode ? 'ATIVADO' : 'DESATIVADO'}
+              </button>
+            </div>
+
             <div>
               <div className="flex justify-between text-xs text-zinc-300 mb-1.5">
                 <span>Precisão de Mira (Estilo FF)</span>

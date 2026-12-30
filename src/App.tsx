@@ -16,6 +16,7 @@ import { FriendsModal } from './components/FriendsModal';
 import { GameHUD } from './components/GameHUD';
 import { GlobalUpdateOverlay } from './components/GlobalUpdateOverlay';
 import { IPhoneInstallModal, OfflineIndicator } from './components/IPhoneInstallModal';
+import { J2PrimeModal } from './components/J2PrimeModal';
 import { LobbyUI } from './components/LobbyUI';
 import { MatchmakingOverlay } from './components/MatchmakingOverlay';
 import { MatchResultModal } from './components/MatchResultModal';
@@ -32,6 +33,7 @@ import { gameAudio } from './game/audio';
 import { loadElGatoOutfit, saveElGatoOutfit } from './game/constants';
 import { loadEquippedCar, saveEquippedCar } from './game/carCatalog';
 import { detectIOSDevice, IPHONE_PROFILES, loadIPhoneProfile } from './game/iosCompat';
+import { loadJ2PrimeMode, saveJ2PrimeMode } from './game/j2Prime';
 import { CutsceneState } from './game/cutscene';
 import {
   checkForGlobalUpdate,
@@ -240,6 +242,7 @@ export default function App() {
   const [showPoolCode, setShowPoolCode] = useState(false);
   const [showAnimEditor, setShowAnimEditor] = useState(false);
   const [showIPhoneInstall, setShowIPhoneInstall] = useState(false);
+  const [showJ2PrimeModal, setShowJ2PrimeModal] = useState(false);
   const [splashTheme, setSplashTheme] = useState<'christmas' | 'classic'>('christmas');
   const [globalUpdate, setGlobalUpdate] = useState<{
     active: boolean;
@@ -278,13 +281,21 @@ export default function App() {
       if (rawFov === 'true') savedStrictFov = true;
       else if (rawFov === 'false') savedStrictFov = false;
     } catch {}
+    const isJ2Prime = loadJ2PrimeMode();
+    if (isJ2Prime) {
+      savedQuality = 'suave';
+      savedStrictFov = true;
+    }
     return {
       sensitivity: 1.0,
       autoLoot: true,
       soundEnabled: true,
-      showTouchControls: isMobile,
+      showTouchControls: isMobile || isJ2Prime,
       graphicsQuality: savedQuality,
       strictFovCulling: savedStrictFov,
+      j2PrimeMode: isJ2Prime,
+      hudScale: isJ2Prime ? 0.88 : undefined,
+      uiScale: isJ2Prime ? 0.9 : undefined,
       aimMode: savedAimMode,
       battleHudLayout: loadBattleHudLayout(),
     };
@@ -1051,6 +1062,12 @@ export default function App() {
     engineRef.current?.setEquippedCar(equippedCar);
     saveEquippedCar(equippedCar);
   }, [equippedCar]);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('j2-prime-mode', Boolean(settings.j2PrimeMode));
+    }
+  }, [settings.j2PrimeMode]);
 
   useEffect(() => {
     engineRef.current?.setPaused(showShop || showBadApple || showPromo2015 || showElGato || showTrailerCode || showPoolCode || showAnimEditor || globalUpdate.active);
@@ -1829,6 +1846,9 @@ export default function App() {
           localStorage.setItem('fsr_strict_fov', String(patch.strictFovCulling));
         } catch {}
       }
+      if (patch.j2PrimeMode !== undefined) {
+        saveJ2PrimeMode(Boolean(patch.j2PrimeMode));
+      }
       if (patch.aimMode) {
         try {
           localStorage.setItem('fsr_aim_mode', patch.aimMode);
@@ -2349,6 +2369,7 @@ export default function App() {
           onOpenPoolCode={handleOpenPoolCode}
           onOpenAnimEditor={() => setShowAnimEditor(true)}
           onOpenIPhoneInstall={() => setShowIPhoneInstall(true)}
+          onOpenJ2Prime={() => setShowJ2PrimeModal(true)}
         />
       )}
 
@@ -2571,6 +2592,14 @@ export default function App() {
           settings={settings}
           onUpdateSettings={handleUpdateSettings}
           onClose={() => setShowIPhoneInstall(false)}
+        />
+      )}
+
+      {showJ2PrimeModal && (
+        <J2PrimeModal
+          settings={settings}
+          onUpdateSettings={handleUpdateSettings}
+          onClose={() => setShowJ2PrimeModal(false)}
         />
       )}
 

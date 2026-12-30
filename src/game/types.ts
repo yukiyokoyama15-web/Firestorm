@@ -528,6 +528,7 @@ export interface GameSettings {
   uiScale?: number;
   graphicsQuality?: 'suave' | 'padrao' | 'ultra';
   strictFovCulling?: boolean;
+  j2PrimeMode?: boolean;
   soundVisualizer?: boolean;
   aimMode?: AimMode;
   battleHudLayout?: import('./battleHudLayout').BattleHudLayout;

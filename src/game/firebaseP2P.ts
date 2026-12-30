@@ -581,6 +581,10 @@ export class FirebaseP2PMatchManager {
       if (!st || typeof st !== 'object') return;
       st.uid = fromUid;
       st.name = fromName || st.name || 'Jogador';
+      if (!this.roomPlayers.has(fromUid)) {
+        this.roomPlayers.set(fromUid, { uid: fromUid, name: st.name });
+        this.emitVoicePeersList();
+      }
       this.hostPlayerPositions.set(fromUid, {
         x: Number(st.x) || 0,
         y: Number(st.y) || 0,
@@ -1273,6 +1277,18 @@ export class FirebaseP2PMatchManager {
     this.myLastHp = 200;
     this.myLastPvpAttacker = null;
     this.eliminationSentForLife = false;
+    for (const p of payload.players) {
+      if (!p.uid) continue;
+      if (!this.roomPlayers.has(p.uid)) {
+        this.roomPlayers.set(p.uid, { uid: p.uid, name: p.name || 'Jogador' });
+      }
+      if (p.uid !== this.myUid && !this.peers.has(p.uid)) {
+        this.ensurePeer(p.uid, p.name || 'Jogador');
+        if (this.shouldInitiate(p.uid)) {
+          void this.initiateOffer(p.uid);
+        }
+      }
+    }
     this.emitVoicePeersList();
 
     const myEntry = payload.players.find((p) => p.uid === this.myUid);

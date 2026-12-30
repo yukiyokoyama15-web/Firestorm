@@ -1,0 +1,80 @@
+name: Build Android APK (J2 Prime)
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: build-android-apk-j2prime-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk-j2prime:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar código do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Configurar Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Cache npm e Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: android-apk-j2prime-${{ hashFiles('package.json') }}
+          restore-keys: |
+            android-apk-j2prime-
+            android-apk-
+
+      - name: Instalar dependências do jogo
+        run: npm install --legacy-peer-deps --prefer-offline --no-audit --no-fund
+
+      - name: Instalar Capacitor Android
+        run: npm install --legacy-peer-deps --no-save --prefer-offline --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+
+      - name: Gerar build J2 Prime (Vite + Interface Ultra Leve)
+        env:
+          VITE_J2_PRIME: '1'
+        run: npm run build
+
+      - name: Otimizar mídia e RAM para Galaxy J2 Prime
+        run: node scripts/prepare-android-j2prime.cjs
+
+      - name: Preparar projeto Android 6.0 (API 23+)
+        run: |
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          node scripts/configure-android.cjs --j2prime
+          npx cap sync android
+
+      - name: Gerar APK J2 Prime (Gradle Debug)
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Renomear e conferir APK J2 Prime
+        run: |
+          mkdir -p release-apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/Firestorm-Royale-J2Prime.apk
+          ls -lh release-apk/Firestorm-Royale-J2Prime.apk
+
+      - name: Disponibilizar APK J2 Prime para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: Firestorm-Royale-J2Prime-APK
+          path: release-apk/Firestorm-Royale-J2Prime.apk
+          if-no-files-found: error
+          retention-days: 30
