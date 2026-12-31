@@ -1,0 +1,35 @@
+{
+  "id": "/",
+  "name": "Firestorm Royale — Battle Royale 3D",
+  "short_name": "Firestorm",
+  "description": "Battle Royale 3D para iPhone (do antigo ao iPhone 18), Android e PC com editor 3D, squads, skins e combate rápido.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "any",
+  "theme_color": "#09090b",
+  "background_color": "#09090b",
+  "lang": "pt-BR",
+  "categories": ["games", "action"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
