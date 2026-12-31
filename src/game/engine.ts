@@ -987,13 +987,12 @@ export class FirestormEngine {
     this.isSoftwareGl = gpuInfo.software;
 
     const memGb = (navigator as unknown as { deviceMemory?: number }).deviceMemory || 0;
-    const cpuCores = navigator.hardwareConcurrency || 0;
     const isAndroid = /Android/i.test(navigator.userAgent || '');
-    const uaLow = /SM-G53|SM-J[123]|Redmi Go|Moto E|Android\s*[567]\./i.test(navigator.userAgent || '');
+    const uaLow = /SM-G53|SM-J[123]|Redmi Go|Moto E|Android\s*[56]\./i.test(navigator.userAgent || '');
     this.isLowEndDevice =
       gpuInfo.lowEnd ||
       uaLow ||
-      (isAndroid && ((memGb > 0 && memGb <= 3) || (cpuCores > 0 && cpuCores <= 4)));
+      (isAndroid && memGb > 0 && memGb <= 2);
 
     const mobileTouchHint =
       typeof window !== 'undefined' &&

@@ -8,7 +8,7 @@ import {defineConfig} from 'vite';
 const require = createRequire(import.meta.url);
 
 export default defineConfig(() => {
-  const isJ2Prime = process.env.VITE_J2_PRIME === '1' || process.env.VITE_SUPER_OPT === '1';
+  const isJ2Prime = process.env.VITE_J2_PRIME === '1';
   return {
     ...(isJ2Prime
       ? {

@@ -4,10 +4,7 @@ const J2_PRIME_KEY = 'fsr_j2_prime_mode_v1';
 
 export function isJ2PrimeBuild(): boolean {
   try {
-    return (
-      String(import.meta.env.VITE_J2_PRIME || '') === '1' ||
-      String(import.meta.env.VITE_SUPER_OPT || '') === '1'
-    );
+    return String(import.meta.env.VITE_J2_PRIME || '') === '1';
   } catch {
     return false;
   }
@@ -18,10 +15,6 @@ export function detectJ2PrimeHardware(): boolean {
   if (isJ2PrimeBuild()) return true;
   const ua = navigator.userAgent || '';
   if (!/Android/i.test(ua)) return false;
-
-  // Auto-enable super-optimization on Android Capacitor APK installs by default
-  const w = window as unknown as { Capacitor?: unknown };
-  if (w.Capacitor) return true;
 
   if (/SM-G532|SM-G530|SM-G531|SM-J2|SM-J1|SM-J3|Galaxy J2|J2 Prime|Redmi Go|Moto E/i.test(ua)) {
     return true;

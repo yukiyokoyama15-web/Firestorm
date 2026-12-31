@@ -42,13 +42,11 @@ jobs:
       - name: Instalar Capacitor Android
         run: npm install --legacy-peer-deps --no-save --prefer-offline --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
 
-      - name: Gerar build Super Otimizado do jogo (Vite)
-        env:
-          VITE_SUPER_OPT: '1'
+      - name: Gerar build do jogo (Vite)
         run: npm run build
 
-      - name: Otimizar mídia, CSS e RAM para APK Universal ARM32/ARM64
-        run: node scripts/prepare-android-j2prime.cjs
+      - name: Gerar manifesto de atualização
+        run: node scripts/generate-manifest.cjs
 
       - name: Preparar projeto Android Universal (ARM32 + ARM64)
         run: |
