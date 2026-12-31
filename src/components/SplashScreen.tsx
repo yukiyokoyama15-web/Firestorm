@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Film, KeyRound, LogOut, Music, Plane, Snowflake, Sparkles, TreePine, User, UserCheck, X } from 'lucide-react';
 import { GameSettings, ServerUser } from '../game/types';
+import { parseToonShortCode, ToonShortCode } from '../game/toonShortsData';
 
 interface SplashScreenProps {
   user: ServerUser | null;
@@ -22,6 +23,7 @@ interface SplashScreenProps {
   onOpenElGato?: () => void;
   onOpenTrailerCode?: () => void;
   onOpenPoolCode?: () => void;
+  onOpenToonShort?: (code: ToonShortCode) => void;
 }
 
 export const SplashScreen: React.FC<SplashScreenProps> = ({
@@ -44,6 +46,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   onOpenElGato,
   onOpenTrailerCode,
   onOpenPoolCode,
+  onOpenToonShort,
 }) => {
   const isXmas = splashTheme === 'christmas';
   const isLoading = loadingProgress !== null;
@@ -51,7 +54,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   const [codeValue, setCodeValue] = useState('');
   const [codeError, setCodeError] = useState<string | null>(null);
 
-  const tryActivateCode = (raw: string): boolean => {
+  const tryActivateCode = (raw: string, isSubmit = false): boolean => {
     const cleaned = raw.replace(/[\s#]/g, '');
     const lower = cleaned.toLowerCase();
     if (cleaned === '1') {
@@ -59,6 +62,14 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       setCodeError(null);
       setShowCodeModal(false);
       onOpenPoolCode?.();
+      return true;
+    }
+    const toonCode = parseToonShortCode(cleaned);
+    if (toonCode && (isSubmit || toonCode === '3' || toonCode === '4')) {
+      setCodeValue('');
+      setCodeError(null);
+      setShowCodeModal(false);
+      onOpenToonShort?.(toonCode);
       return true;
     }
     if (lower === 'trailer') {
@@ -363,7 +374,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (!tryActivateCode(codeValue) && codeValue.trim().length > 0) {
+              if (!tryActivateCode(codeValue, true) && codeValue.trim().length > 0) {
                 setCodeError('Código inválido.');
               }
             }}

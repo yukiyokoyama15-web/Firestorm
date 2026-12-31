@@ -115,6 +115,7 @@ import {
 } from './types';
 import { InteractiveGrassField } from './grassSystem';
 import { FovVisibilityCuller, type FovCullingOptions } from './fovCullingSystem';
+import { isJ2PrimeBuild } from './j2Prime';
 import { PhysicsVfxSystem } from './physicsVfx';
 import { updateAllSkinShaderUniforms } from './skinShaders';
 import {
@@ -495,7 +496,12 @@ export class FirestormEngine {
   private callbacks: EngineCallbacks;
   private renderer: THREE.WebGLRenderer;
   private isSoftwareGl: boolean;
+  private isLowEndDevice: boolean;
   private maxAnisotropy: number;
+  private currentBasePixelRatio = 1;
+  private adaptiveRatioScale = 1;
+  private fpsSampleTimer = 0;
+  private fpsSampleFrames = 0;
   private contextLost = false;
   private contextLostTimerId: number | null = null;
 
@@ -616,6 +622,27 @@ export class FirestormEngine {
   private activeEmoteId: EmoteId | null = null;
   private activeEmoteTimer = 0;
   private activeEmoteElapsed = 0;
+  private confettiGeo = new THREE.PlaneGeometry(0.11, 0.055);
+  private emoteStarGeo = new THREE.OctahedronGeometry(0.075, 0);
+  private emoteRingGeo = new THREE.RingGeometry(0.45, 0.62, 24);
+  private emoteParticles: Array<{
+    mesh: THREE.Mesh;
+    parent: THREE.Object3D;
+    vx: number;
+    vy: number;
+    vz: number;
+    rx: number;
+    ry: number;
+    rz: number;
+    gravity: number;
+    life: number;
+    maxLife: number;
+    kind: 'confetti' | 'star' | 'ring';
+    orbitAngle?: number;
+    orbitRadius?: number;
+    baseX?: number;
+    baseZ?: number;
+  }> = [];
 
   // Match World & Entities
   private matchGroup = new THREE.Group();
@@ -945,16 +972,28 @@ export class FirestormEngine {
     this.container = container;
     this.callbacks = callbacks;
 
-    // Detect software WebGL
-    this.isSoftwareGl = (() => {
-      const probe = document.createElement('canvas').getContext('webgl2');
-      if (!probe) return true;
+    // Detect software WebGL and weak/ARM32 Android GPUs
+    const gpuInfo = (() => {
+      const probe = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl');
+      if (!probe) return { software: true, lowEnd: true };
       const ext = probe.getExtension('WEBGL_debug_renderer_info');
       const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
-      const gpu = String(probe.getParameter(param));
+      const gpu = String(probe.getParameter(param) || '');
       probe.getExtension('WEBGL_lose_context')?.loseContext();
-      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      const software = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      const weakGpu = /Mali-4|Mali-T7|Mali-T8|Mali-G31|Adreno\s*3|Adreno\s*405|PowerVR\s*SGX|PowerVR\s*GE8/i.test(gpu);
+      return { software, lowEnd: software || weakGpu };
     })();
+    this.isSoftwareGl = gpuInfo.software;
+
+    const memGb = (navigator as unknown as { deviceMemory?: number }).deviceMemory || 0;
+    const cpuCores = navigator.hardwareConcurrency || 0;
+    const isAndroid = /Android/i.test(navigator.userAgent || '');
+    const uaLow = /SM-G53|SM-J[123]|Redmi Go|Moto E|Android\s*[567]\./i.test(navigator.userAgent || '');
+    this.isLowEndDevice =
+      gpuInfo.lowEnd ||
+      uaLow ||
+      (isAndroid && ((memGb > 0 && memGb <= 3) || (cpuCores > 0 && cpuCores <= 4)));
 
     const mobileTouchHint =
       typeof window !== 'undefined' &&
@@ -962,23 +1001,33 @@ export class FirestormEngine {
         (('ontouchstart' in window || (navigator.maxTouchPoints ?? 0) > 0) && window.innerWidth <= 1024));
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && !mobileTouchHint,
-      powerPreference: 'high-performance',
+      antialias: !this.isSoftwareGl && !this.isLowEndDevice && !mobileTouchHint,
+      powerPreference: this.isLowEndDevice ? 'default' : 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMapping =
+      this.isLowEndDevice || isJ2PrimeBuild()
+        ? THREE.NoToneMapping
+        : THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.setClearColor(0x09090b, 1);
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : mobileTouchHint ? 0.78 : Math.min(window.devicePixelRatio, 2)
-    );
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !mobileTouchHint;
+    const initRatio = this.isSoftwareGl
+      ? 0.9
+      : this.isLowEndDevice
+      ? 0.52
+      : mobileTouchHint
+      ? 0.68
+      : Math.min(window.devicePixelRatio, 2);
+    this.currentBasePixelRatio = initRatio;
+    this.renderer.setPixelRatio(initRatio);
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.isLowEndDevice && !mobileTouchHint;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.backgroundColor = '#09090b';
 
-    this.maxAnisotropy = mobileTouchHint ? 1 : this.renderer.capabilities.getMaxAnisotropy();
+    this.maxAnisotropy = mobileTouchHint || this.isLowEndDevice ? 1 : this.renderer.capabilities.getMaxAnisotropy();
+    this.emoteRingGeo.rotateX(-Math.PI / 2);
     this.glooTex = createGlooHexTexture(this.maxAnisotropy);
     this.contactShadowTex = createContactShadowTexture();
     this.tracerGeo.rotateX(Math.PI / 2);
@@ -1969,19 +2018,19 @@ export class FirestormEngine {
       // High altitude view: still strictly cull everything behind/outside camera, relax wall occlusion & extend ground range
       return {
         strict,
-        maxStaticDist: isJ2 ? 420 : strict ? (isSuave ? 620 : 880) : 1600,
-        maxSmallDist: isJ2 ? 150 : strict ? 260 : 520,
-        maxActorDist: isJ2 ? 120 : strict ? 180 : 320,
-        maxLootDist: isJ2 ? 40 : 65,
+        maxStaticDist: isJ2 ? 320 : strict ? (isSuave ? 520 : 840) : 1600,
+        maxSmallDist: isJ2 ? 110 : strict ? 220 : 520,
+        maxActorDist: isJ2 ? 95 : strict ? 160 : 320,
+        maxLootDist: isJ2 ? 28 : 65,
         occlusionEnabled: false,
       };
     }
     return {
       strict,
-      maxStaticDist: isJ2 ? 145 : strict ? (isSuave ? 210 : 320) : 1400,
-      maxSmallDist: isJ2 ? 62 : strict ? (isSuave ? 92 : 140) : 400,
-      maxActorDist: isJ2 ? 95 : strict ? (isSuave ? 135 : 185) : 340,
-      maxLootDist: isJ2 ? 28 : strict ? (isSuave ? 42 : 58) : 95,
+      maxStaticDist: isJ2 ? 118 : strict ? (isSuave ? 185 : 300) : 1400,
+      maxSmallDist: isJ2 ? 44 : strict ? (isSuave ? 78 : 130) : 400,
+      maxActorDist: isJ2 ? 82 : strict ? (isSuave ? 120 : 175) : 340,
+      maxLootDist: isJ2 ? 22 : strict ? (isSuave ? 36 : 54) : 95,
       occlusionEnabled: strict,
     };
   }
@@ -2180,25 +2229,31 @@ export class FirestormEngine {
     const isUltra = !isJ2 && quality === 'ultra';
     const strictFov = isJ2 || this.isStrictFovEnabled();
 
-    const targetRatio = isJ2
-      ? 0.56
+    const targetRatio = isJ2 || this.isLowEndDevice
+      ? 0.52
       : this.isSoftwareGl
       ? isSuave
-        ? 0.85
-        : 1
+        ? 0.82
+        : 0.95
       : isSuave
       ? isMobile
         ? strictFov
-          ? 0.72
-          : 0.75
-        : 0.9
+          ? 0.65
+          : 0.7
+        : 0.88
       : isUltra
       ? Math.min(window.devicePixelRatio, 2)
       : Math.min(window.devicePixelRatio, 1.4);
 
+    this.currentBasePixelRatio = targetRatio;
+    this.adaptiveRatioScale = 1;
     this.renderer.setPixelRatio(targetRatio);
+    this.renderer.toneMapping =
+      isJ2 || this.isLowEndDevice
+        ? THREE.NoToneMapping
+        : THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = isUltra ? 1.18 : 1.08;
-    const enableShadows = !isJ2 && !this.isSoftwareGl && !isSuave;
+    const enableShadows = !isJ2 && !this.isLowEndDevice && !this.isSoftwareGl && !isSuave;
     this.renderer.shadowMap.enabled = enableShadows;
     if (this.sunLight) {
       this.sunLight.castShadow = enableShadows;
@@ -2208,14 +2263,14 @@ export class FirestormEngine {
       this.matchHemiLight.intensity = isSuave ? 1.15 : isUltra ? 0.92 : 0.9;
     }
     this.scene.environment = isSuave ? null : this.envTexture;
-    this.camera.far = isJ2 ? 680 : isSuave ? (strictFov ? 1150 : 2600) : isUltra ? 6800 : 3600;
+    this.camera.far = isJ2 ? 480 : isSuave ? (strictFov ? 1050 : 2400) : isUltra ? 6800 : 3600;
     if (this.mode === 'match' && this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.density = isJ2
-        ? 0.0021
+        ? 0.00285
         : isSuave
         ? strictFov
-          ? 0.00145
-          : 0.00105
+          ? 0.0016
+          : 0.0011
         : isUltra
         ? 0.00034
         : 0.00062;
@@ -3194,14 +3249,208 @@ export class FirestormEngine {
     }
   }
 
+  private spawnEmoteCelebrationParticles(
+    emoteId: EmoteId,
+    originX: number,
+    originY: number,
+    originZ: number,
+    parent: THREE.Object3D
+  ) {
+    if (emoteId !== 'festa_estelar' && emoteId !== 'booyah_dance' && emoteId !== 'super_saiyan') {
+      return;
+    }
+    const lite = Boolean(this.settings.j2PrimeMode) || this.isLowEndDevice || this.isSoftwareGl;
+    const isStarParty = emoteId === 'festa_estelar';
+    const confettiColors =
+      emoteId === 'super_saiyan'
+        ? [0xfde047, 0xfbbf24, 0xf59e0b, 0xffffff]
+        : [0xfde047, 0x38bdf8, 0xf472b6, 0x34d399, 0xfb923c, 0xc084fc];
+
+    const confettiCount = isStarParty ? (lite ? 22 : 48) : lite ? 8 : 16;
+    const starCount = isStarParty ? (lite ? 8 : 16) : lite ? 4 : 8;
+
+    // Expanding luminous celebration ring on the floor
+    if (isStarParty || emoteId === 'super_saiyan') {
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: emoteId === 'super_saiyan' ? 0xfbbf24 : 0xfde047,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const ring = new THREE.Mesh(this.emoteRingGeo, ringMat);
+      ring.position.set(originX, originY + 0.06, originZ);
+      parent.add(ring);
+      this.emoteParticles.push({
+        mesh: ring,
+        parent,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        rx: 0,
+        ry: 0,
+        rz: 0,
+        gravity: 0,
+        life: 1.1,
+        maxLife: 1.1,
+        kind: 'ring',
+      });
+    }
+
+    // Bursting tumbling 3D confetti strips
+    for (let i = 0; i < confettiCount; i++) {
+      const color = confettiColors[i % confettiColors.length];
+      const mat = new THREE.MeshBasicMaterial({
+        color,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 1,
+      });
+      const mesh = new THREE.Mesh(this.confettiGeo, mat);
+      const angle = (i / confettiCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+      const speed = (isStarParty ? 1.45 : 0.95) + Math.random() * 1.9;
+      mesh.position.set(
+        originX + Math.cos(angle) * 0.25,
+        originY + 1.1 + Math.random() * 0.45,
+        originZ + Math.sin(angle) * 0.25
+      );
+      mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+      const scale = 0.8 + Math.random() * 0.7;
+      mesh.scale.set(scale, scale, 1);
+      parent.add(mesh);
+      const life = (isStarParty ? 2.6 : 1.7) + Math.random() * 1.1;
+      this.emoteParticles.push({
+        mesh,
+        parent,
+        vx: Math.cos(angle) * speed,
+        vy: (isStarParty ? 3.4 : 2.3) + Math.random() * 2.2,
+        vz: Math.sin(angle) * speed,
+        rx: (Math.random() - 0.5) * 9,
+        ry: (Math.random() - 0.5) * 9,
+        rz: (Math.random() - 0.5) * 9,
+        gravity: 3.1,
+        life,
+        maxLife: life,
+        kind: 'confetti',
+      });
+    }
+
+    // Rising orbiting golden 3D stars
+    for (let i = 0; i < starCount; i++) {
+      const color = i % 3 === 0 ? 0xfef08a : i % 3 === 1 ? 0x7dd3fc : 0xfbbf24;
+      const mat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.95,
+      });
+      const mesh = new THREE.Mesh(this.emoteStarGeo, mat);
+      const orbitAngle = (i / starCount) * Math.PI * 2;
+      const orbitRadius = 0.55 + Math.random() * 0.75;
+      mesh.position.set(
+        originX + Math.cos(orbitAngle) * orbitRadius,
+        originY + 0.35 + (i % 4) * 0.25,
+        originZ + Math.sin(orbitAngle) * orbitRadius
+      );
+      parent.add(mesh);
+      const life = (isStarParty ? 3.2 : 2.0) + Math.random() * 0.9;
+      this.emoteParticles.push({
+        mesh,
+        parent,
+        vx: 0,
+        vy: 0.85 + Math.random() * 0.75,
+        vz: 0,
+        rx: 2.5,
+        ry: 4.5,
+        rz: 1.5,
+        gravity: 0,
+        life,
+        maxLife: life,
+        kind: 'star',
+        orbitAngle,
+        orbitRadius,
+        baseX: originX,
+        baseZ: originZ,
+      });
+    }
+
+    // Hard cap particle count for ultra-weak ARM32 phones
+    const maxTotal = lite ? 48 : 110;
+    while (this.emoteParticles.length > maxTotal) {
+      const old = this.emoteParticles.shift();
+      if (old) {
+        old.parent.remove(old.mesh);
+        (old.mesh.material as THREE.Material).dispose();
+      }
+    }
+  }
+
+  private updateEmoteParticles(dt: number) {
+    if (this.emoteParticles.length === 0) return;
+    for (let i = this.emoteParticles.length - 1; i >= 0; i--) {
+      const p = this.emoteParticles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.parent.remove(p.mesh);
+        (p.mesh.material as THREE.Material).dispose();
+        this.emoteParticles.splice(i, 1);
+        continue;
+      }
+      const progress = 1 - p.life / p.maxLife;
+      const mat = p.mesh.material as THREE.MeshBasicMaterial;
+      if (p.kind === 'ring') {
+        const s = 1 + progress * 3.8;
+        p.mesh.scale.set(s, s, 1);
+        mat.opacity = Math.max(0, (1 - progress) * 0.85);
+      } else if (p.kind === 'star') {
+        p.orbitAngle = (p.orbitAngle ?? 0) + dt * 2.9;
+        const r = (p.orbitRadius ?? 0.8) + progress * 0.38;
+        p.mesh.position.x = (p.baseX ?? 0) + Math.cos(p.orbitAngle) * r;
+        p.mesh.position.z = (p.baseZ ?? 0) + Math.sin(p.orbitAngle) * r;
+        p.mesh.position.y += p.vy * dt;
+        p.mesh.rotation.x += p.rx * dt;
+        p.mesh.rotation.y += p.ry * dt;
+        const pulse = 0.85 + Math.sin(progress * Math.PI * 6) * 0.25;
+        p.mesh.scale.setScalar(pulse * Math.min(1, p.life * 1.4));
+        mat.opacity = Math.max(0, Math.min(1, (1 - progress) * 1.35));
+      } else {
+        p.vy -= p.gravity * dt;
+        // Air drag so confetti flutters gracefully
+        p.vx *= Math.max(0, 1 - dt * 1.3);
+        p.vz *= Math.max(0, 1 - dt * 1.3);
+        p.mesh.position.x += p.vx * dt + Math.sin(p.life * 6 + i) * dt * 0.35;
+        p.mesh.position.y = Math.max(0.05, p.mesh.position.y + p.vy * dt);
+        p.mesh.position.z += p.vz * dt;
+        p.mesh.rotation.x += p.rx * dt;
+        p.mesh.rotation.y += p.ry * dt;
+        p.mesh.rotation.z += p.rz * dt;
+        mat.opacity = Math.max(0, Math.min(1, p.life / (p.maxLife * 0.45)));
+      }
+    }
+  }
+
+  private clearEmoteParticles() {
+    for (const p of this.emoteParticles) {
+      p.parent.remove(p.mesh);
+      (p.mesh.material as THREE.Material).dispose();
+    }
+    this.emoteParticles = [];
+  }
+
   public triggerEmote(emoteId: EmoteId) {
     const spec = EMOTES.find((e) => e.id === emoteId);
     this.activeEmoteId = emoteId;
     this.activeEmoteTimer = spec ? spec.duration : 3.5;
     this.activeEmoteElapsed = 0;
-    if (this.mode === 'match' && this.onlineBridge) {
-      // Force immediate state broadcast so remote players see the emote right away
-      this.netStateTimer = 999;
+    if (this.mode === 'lobby') {
+      const localActor = this.lobbyActors.find((a) => a.isLocal);
+      const pos = localActor ? localActor.rig.root.position : new THREE.Vector3(0, 0, 0);
+      this.spawnEmoteCelebrationParticles(emoteId, pos.x, pos.y, pos.z, this.lobbyGroup);
+    } else if (this.mode === 'match') {
+      this.spawnEmoteCelebrationParticles(emoteId, this.playerX, this.playerY, this.playerZ, this.scene);
+      if (this.onlineBridge) {
+        // Force immediate state broadcast so remote players see the emote right away
+        this.netStateTimer = 999;
+      }
     }
     gameAudio.playEmoteSfx(emoteId);
   }
@@ -3238,6 +3487,8 @@ export class FirestormEngine {
     actor.emoteId = emoteId;
     actor.emoteTimer = spec ? spec.duration : 3.5;
     actor.emoteElapsed = 0;
+    const pos = actor.rig.root.position;
+    this.spawnEmoteCelebrationParticles(emoteId, pos.x, pos.y, pos.z, this.lobbyGroup);
     gameAudio.playEmoteSfx(emoteId);
   }
 
@@ -3279,7 +3530,8 @@ export class FirestormEngine {
     const hemi = new THREE.HemisphereLight(0xbae6fd, 0xcbd5e1, 1.12);
     const keyLight = new THREE.DirectionalLight(0xfff1d6, 2.1);
     keyLight.position.set(4.5, 8.5, 6);
-    keyLight.castShadow = !this.isSoftwareGl && !this.settings.showTouchControls;
+    const liteLobby = Boolean(this.settings.j2PrimeMode) || this.isLowEndDevice || this.isSoftwareGl;
+    keyLight.castShadow = !liteLobby && !this.settings.showTouchControls;
     keyLight.shadow.mapSize.set(1024, 1024);
     keyLight.shadow.bias = -0.0005;
 
@@ -3292,7 +3544,14 @@ export class FirestormEngine {
     const rimLight = new THREE.DirectionalLight(0x7dd3fc, 1.25);
     rimLight.position.set(-5, 4.5, -5.5);
 
-    this.lobbyGroup.add(hemi, keyLight, treeLight, hearthLight, rimLight);
+    if (liteLobby) {
+      // Skip expensive dynamic PointLights in lobby on ARM32 / super-optimized APKs
+      hemi.intensity = 1.35;
+      keyLight.intensity = 2.35;
+      this.lobbyGroup.add(hemi, keyLight);
+    } else {
+      this.lobbyGroup.add(hemi, keyLight, treeLight, hearthLight, rimLight);
+    }
 
     // Starry Winter Sky Stars
     const starCount = 180;
@@ -3430,11 +3689,13 @@ export class FirestormEngine {
     this.lobbyGroup.add(crate);
 
     // Floating Golden Holiday Sparkles
+    const liteLobbyFx = Boolean(this.settings.j2PrimeMode) || this.isLowEndDevice || this.settings.showTouchControls;
+    const emberCount = liteLobbyFx ? 8 : 22;
     const emberGeo = new THREE.OctahedronGeometry(0.045, 0);
     const emberMat = new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.82 });
-    for (let i = 0; i < 22; i++) {
+    for (let i = 0; i < emberCount; i++) {
       const em = new THREE.Mesh(emberGeo, emberMat);
-      const ang = (i / 22) * Math.PI * 2;
+      const ang = (i / emberCount) * Math.PI * 2;
       const rad = 2.6 + (i % 4) * 0.95;
       const bx = Math.cos(ang) * rad;
       const bz = Math.sin(ang) * rad - 0.5;
@@ -3449,8 +3710,8 @@ export class FirestormEngine {
       });
     }
 
-    // Continuous Falling 3D Snow in Lobby
-    const lFlakes = 420;
+    // Continuous Falling 3D Snow in Lobby (lighter count on mobile / ARM32 phones)
+    const lFlakes = liteLobbyFx ? 96 : 420;
     const lPos = new Float32Array(lFlakes * 3);
     const lVel = new Float32Array(lFlakes * 2);
     for (let i = 0; i < lFlakes; i++) {
@@ -3858,12 +4119,13 @@ export class FirestormEngine {
     this.playerBlastTimer = 0;
     this.playerBlastImpactDone = false;
 
-    const hasGrass = matchMode !== 'gladiadores';
+    const superOpt = Boolean(this.settings.j2PrimeMode) || this.isLowEndDevice;
+    const hasGrass = matchMode !== 'gladiadores' && !superOpt;
     if (hasGrass) {
       const q = this.settings.graphicsQuality;
       const strictFov = this.isStrictFovEnabled();
-      const grassCount = q === 'ultra' ? 12000 : q === 'suave' ? (strictFov ? 1400 : 2800) : 7500;
-      const grassRadius = q === 'ultra' ? 44 : q === 'suave' ? (strictFov ? 22 : 26) : 36;
+      const grassCount = q === 'ultra' ? 12000 : q === 'suave' ? (strictFov ? 900 : 2200) : 7500;
+      const grassRadius = q === 'ultra' ? 44 : q === 'suave' ? (strictFov ? 18 : 24) : 36;
       const wLvl = this.getWaterLevel();
       const minGroundY =
         matchMode === 'treinamento'
@@ -6268,9 +6530,50 @@ export class FirestormEngine {
     this.skillActive = true;
     this.skillTimer = cfg.skillDuration;
     this.skillCooldownLeft = cfg.skillCooldown;
+    if (this.lobbyCharacterId === 'boli') {
+      this.hp = Math.min(this.maxHp, this.hp + 25);
+      if (this.phase === 'combat' && !this.isDowned && !this.activeVehicle) {
+        this.playerVy = Math.max(this.playerVy, 11.8);
+      }
+      // Cartoon bounce ring expanding around Boli!
+      const popRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.6, 1.35, 24),
+        new THREE.MeshBasicMaterial({
+          color: 0xfacc15,
+          transparent: true,
+          opacity: 0.9,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      popRing.rotation.x = -Math.PI / 2;
+      popRing.position.set(this.playerX, this.playerY + 0.14, this.playerZ);
+      this.matchGroup.add(popRing);
+      this.skillVfxMeshes.push({ mesh: popRing, life: 0, maxLife: 0.65 });
+    } else if (this.lobbyCharacterId === 'hana') {
+      this.hp = Math.min(this.maxHp, this.hp + 30);
+      // Graceful sakura pink petal burst ring around Hana!
+      const petalRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.65, 1.6, 28),
+        new THREE.MeshBasicMaterial({
+          color: 0xf472b6,
+          transparent: true,
+          opacity: 0.92,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      petalRing.rotation.x = -Math.PI / 2;
+      petalRing.position.set(this.playerX, this.playerY + 0.18, this.playerZ);
+      this.matchGroup.add(petalRing);
+      this.skillVfxMeshes.push({ mesh: petalRing, life: 0, maxLife: 0.85 });
+    }
     if (this.playerRig) {
       this.playerRig.auraRing.visible =
-        this.lobbyCharacterId === 'krono' || this.lobbyCharacterId === 'alok';
+        this.lobbyCharacterId === 'krono' ||
+        this.lobbyCharacterId === 'alok' ||
+        this.lobbyCharacterId === 'boli' ||
+        this.lobbyCharacterId === 'hana';
     }
     gameAudio.playHeal();
     this.publishHud();
@@ -6709,7 +7012,10 @@ export class FirestormEngine {
           }
         }
 
-        updateAllSkinShaderUniforms(elapsed);
+        const isSuperOptTick = Boolean(this.settings.j2PrimeMode) || this.isLowEndDevice;
+        if (!isSuperOptTick || this.frameCounter % 4 === 0) {
+          updateAllSkinShaderUniforms(elapsed);
+        }
         if (this.mode === 'splash') {
           this.updateSplash(dt, elapsed);
         } else if (this.mode === 'onboarding') {
@@ -6720,6 +7026,28 @@ export class FirestormEngine {
           this.updateCutscene(dt);
         } else {
           this.updateMatch(dt, elapsed);
+        }
+
+        this.updateEmoteParticles(dt);
+
+        // Adaptive FPS guardrail to prevent weak ARM32 / mobile devices from stalling at ~5 FPS
+        this.fpsSampleTimer += rawDelta;
+        this.fpsSampleFrames++;
+        if (this.fpsSampleTimer >= 1.1) {
+          const avgFps = this.fpsSampleFrames / this.fpsSampleTimer;
+          this.fpsSampleTimer = 0;
+          this.fpsSampleFrames = 0;
+          if (!this.isSoftwareGl && (this.isLowEndDevice || this.settings.j2PrimeMode || this.settings.showTouchControls)) {
+            if (avgFps < 22 && this.adaptiveRatioScale > 0.6) {
+              this.adaptiveRatioScale = Math.max(0.6, this.adaptiveRatioScale - 0.14);
+              const nextRatio = Math.max(0.42, this.currentBasePixelRatio * this.adaptiveRatioScale);
+              this.renderer.setPixelRatio(nextRatio);
+            } else if (avgFps > 42 && this.adaptiveRatioScale < 1) {
+              this.adaptiveRatioScale = Math.min(1, this.adaptiveRatioScale + 0.08);
+              const nextRatio = Math.max(0.42, this.currentBasePixelRatio * this.adaptiveRatioScale);
+              this.renderer.setPixelRatio(nextRatio);
+            }
+          }
         }
 
         this.sanitizeCameraAndPlayer();
@@ -7224,19 +7552,24 @@ export class FirestormEngine {
       this.collapseBannerTimer = Math.max(0, this.collapseBannerTimer - dt);
       if (this.collapseBannerTimer === 0) this.collapseBanner = null;
     }
-    this.updateRain(dt);
-    for (let i = 0; i < this.matchXmasOrnaments.length; i++) {
-      const orn = this.matchXmasOrnaments[i];
-      if (!orn.mesh.visible) continue;
-      const mat = orn.mesh.material as THREE.MeshStandardMaterial;
-      mat.emissiveIntensity = 0.85 + 0.6 * Math.sin(elapsed * 3.0 + orn.phase);
-      if (i % 23 === 0) orn.mesh.rotation.y += dt * 1.1;
+    const isSuperOptMatch = Boolean(this.settings.j2PrimeMode) || this.isLowEndDevice;
+    if (!isSuperOptMatch) {
+      this.updateRain(dt);
+      for (let i = 0; i < this.matchXmasOrnaments.length; i++) {
+        const orn = this.matchXmasOrnaments[i];
+        if (!orn.mesh.visible) continue;
+        const mat = orn.mesh.material as THREE.MeshStandardMaterial;
+        mat.emissiveIntensity = 0.85 + 0.6 * Math.sin(elapsed * 3.0 + orn.phase);
+        if (i % 23 === 0) orn.mesh.rotation.y += dt * 1.1;
+      }
     }
-    updateWaterMeshUniforms(
-      this.world?.oceanMesh,
-      elapsed,
-      this.settings.graphicsQuality === 'ultra'
-    );
+    if (!isSuperOptMatch || this.frameCounter % 3 === 0) {
+      updateWaterMeshUniforms(
+        this.world?.oceanMesh,
+        elapsed,
+        this.settings.graphicsQuality === 'ultra'
+      );
+    }
     if (this.grassField) {
       const veh = this.activeVehicle;
       this.grassField.update(
@@ -8094,6 +8427,10 @@ export class FirestormEngine {
       this.skillTimer -= dt;
       if (this.lobbyCharacterId === 'krono' || this.lobbyCharacterId === 'alok') {
         this.hp = Math.min(this.maxHp, this.hp + 8 * dt);
+      } else if (this.lobbyCharacterId === 'hana') {
+        this.hp = Math.min(this.maxHp, this.hp + 6 * dt);
+      } else if (this.lobbyCharacterId === 'boli') {
+        this.hp = Math.min(this.maxHp, this.hp + 4 * dt);
       }
       if (this.skillTimer <= 0) {
         this.skillActive = false;
@@ -8754,6 +9091,8 @@ export class FirestormEngine {
       }
       if (this.skillActive) {
         if (this.lobbyCharacterId === 'valk') baseSpeed *= 1.35;
+        else if (this.lobbyCharacterId === 'hana') baseSpeed *= 1.32;
+        else if (this.lobbyCharacterId === 'boli') baseSpeed *= 1.3;
         else if (this.lobbyCharacterId === 'alok' || this.lobbyCharacterId === 'wukong') baseSpeed *= 1.2;
       }
     }
@@ -14338,6 +14677,10 @@ export class FirestormEngine {
     this.renderer.domElement.removeEventListener('touchstart', this.onCanvasTouchStart);
     this.renderer.domElement.removeEventListener('touchmove', this.onCanvasTouchMove);
     this.renderer.domElement.removeEventListener('touchend', this.onCanvasTouchEnd);
+    this.clearEmoteParticles();
+    this.confettiGeo.dispose();
+    this.emoteStarGeo.dispose();
+    this.emoteRingGeo.dispose();
     this.glooTex.dispose();
     this.contactShadowTex.dispose();
     this.envTexture?.dispose();

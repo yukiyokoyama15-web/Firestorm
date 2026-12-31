@@ -25,6 +25,8 @@ import { isEmoteUnlocked, Shop3DScreen, ShopTab } from './components/Shop3DScree
 import { SplashScreen } from './components/SplashScreen';
 import { TrailerCodeModal } from './components/TrailerCodeModal';
 import { PoolShortsModal } from './components/PoolShortsModal';
+import { ToonShortsModal } from './components/ToonShortsModal';
+import { ToonShortCode } from './game/toonShortsData';
 import { TrailerExportModal } from './components/TrailerExportModal';
 import { WorldMapModal } from './components/WorldMapModal';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -240,6 +242,7 @@ export default function App() {
   const [showElGato, setShowElGato] = useState(false);
   const [showTrailerCode, setShowTrailerCode] = useState(false);
   const [showPoolCode, setShowPoolCode] = useState(false);
+  const [toonShortCode, setToonShortCode] = useState<ToonShortCode | null>(null);
   const [showAnimEditor, setShowAnimEditor] = useState(false);
   const [showIPhoneInstall, setShowIPhoneInstall] = useState(false);
   const [showJ2PrimeModal, setShowJ2PrimeModal] = useState(false);
@@ -294,8 +297,8 @@ export default function App() {
       graphicsQuality: savedQuality,
       strictFovCulling: savedStrictFov,
       j2PrimeMode: isJ2Prime,
-      hudScale: isJ2Prime ? 0.88 : undefined,
-      uiScale: isJ2Prime ? 0.9 : undefined,
+      hudScale: 1.0,
+      uiScale: 1.0,
       aimMode: savedAimMode,
       battleHudLayout: loadBattleHudLayout(),
     };
@@ -911,7 +914,7 @@ export default function App() {
   // Start screen (Christmas / Classic Splash / Auth) & Lobby music lifecycle
   useEffect(() => {
     const cinemaMuted =
-      showBadApple || showPromo2015 || showElGato || showTrailerCode || showPoolCode || showAnimEditor || showTrailerModal;
+      showBadApple || showPromo2015 || showElGato || showTrailerCode || showPoolCode || Boolean(toonShortCode) || showAnimEditor || showTrailerModal;
     gameAudio.setEnabled(settings.soundEnabled && !cinemaMuted);
     const shouldPlayChristmasMusic =
       !cinemaMuted &&
@@ -926,7 +929,7 @@ export default function App() {
     if (screen === 'splash') {
       engineRef.current?.setSplashTheme(splashTheme);
     }
-  }, [screen, onboardingStep, splashTheme, settings.soundEnabled, showBadApple, showPromo2015, showElGato, showTrailerCode, showPoolCode, showAnimEditor, showTrailerModal]);
+  }, [screen, onboardingStep, splashTheme, settings.soundEnabled, showBadApple, showPromo2015, showElGato, showTrailerCode, showPoolCode, toonShortCode, showAnimEditor, showTrailerModal]);
 
   useEffect(() => {
     const handleUnlock = () => {
@@ -1070,8 +1073,8 @@ export default function App() {
   }, [settings.j2PrimeMode]);
 
   useEffect(() => {
-    engineRef.current?.setPaused(showShop || showBadApple || showPromo2015 || showElGato || showTrailerCode || showPoolCode || showAnimEditor || globalUpdate.active);
-  }, [showShop, showBadApple, showPromo2015, showElGato, showTrailerCode, showPoolCode, showAnimEditor, globalUpdate.active]);
+    engineRef.current?.setPaused(showShop || showBadApple || showPromo2015 || showElGato || showTrailerCode || showPoolCode || Boolean(toonShortCode) || showAnimEditor || globalUpdate.active);
+  }, [showShop, showBadApple, showPromo2015, showElGato, showTrailerCode, showPoolCode, toonShortCode, showAnimEditor, globalUpdate.active]);
 
   const updateAppliedOkRef = useRef(false);
 
@@ -1294,6 +1297,15 @@ export default function App() {
     setShowPoolCode(false);
   }, []);
 
+  const handleOpenToonShort = useCallback((code: ToonShortCode) => {
+    if (document.pointerLockElement) document.exitPointerLock?.();
+    setToonShortCode(code);
+  }, []);
+
+  const handleCloseToonShort = useCallback(() => {
+    setToonShortCode(null);
+  }, []);
+
   // Global T-key shortcut for Emotes & V-key shortcut for Team Voice Mic
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1328,12 +1340,19 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [screen, showShop, showMissions, showFriends, showWorldMap, isCutsceneActive]);
 
-  // Global sequence listener so typing "1", "2015", "25112015", "elgato", or "trailer" opens secret 3D videos
+  // Global sequence listener so typing "1", "2", "3", "4", "5", "2015", "25112015", "elgato", or "trailer" opens secret 3D videos
   useEffect(() => {
     let buffer = '';
     let lastKeyAt = 0;
+    let pendingDigitTimer: number | null = null;
+    const clearPendingDigit = () => {
+      if (pendingDigitTimer !== null) {
+        window.clearTimeout(pendingDigitTimer);
+        pendingDigitTimer = null;
+      }
+    };
     const onSecretKey = (e: KeyboardEvent) => {
-      if (showBadApple || showPromo2015 || showElGato || showTrailerCode || showPoolCode || showAnimEditor) return;
+      if (showBadApple || showPromo2015 || showElGato || showTrailerCode || showPoolCode || toonShortCode || showAnimEditor) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -1347,10 +1366,29 @@ export default function App() {
       const now = Date.now();
       if (now - lastKeyAt > 2800) buffer = '';
       lastKeyAt = now;
-      // Avoid interfering with weapon slot 1 while playing a match
+      clearPendingDigit();
+
+      // Avoid interfering with weapon slots while playing a match
       if (screen !== 'playing' && e.key === '1' && !buffer.endsWith('20') && !buffer.endsWith('25') && !buffer.endsWith('251120')) {
         buffer = '';
         handleOpenPoolCode();
+        return;
+      }
+      if (screen !== 'playing' && (e.key === '3' || e.key === '4')) {
+        buffer = '';
+        handleOpenToonShort(e.key);
+        return;
+      }
+      if (screen !== 'playing' && (e.key === '2' || e.key === '5') && buffer.length === 0) {
+        const digit = e.key as ToonShortCode;
+        buffer = e.key;
+        pendingDigitTimer = window.setTimeout(() => {
+          pendingDigitTimer = null;
+          if (buffer === digit) {
+            buffer = '';
+            handleOpenToonShort(digit);
+          }
+        }, 420);
         return;
       }
       buffer = (buffer + e.key.toLowerCase()).slice(-8);
@@ -1369,7 +1407,10 @@ export default function App() {
       }
     };
     window.addEventListener('keydown', onSecretKey);
-    return () => window.removeEventListener('keydown', onSecretKey);
+    return () => {
+      clearPendingDigit();
+      window.removeEventListener('keydown', onSecretKey);
+    };
   }, [
     screen,
     showBadApple,
@@ -1377,12 +1418,14 @@ export default function App() {
     showElGato,
     showTrailerCode,
     showPoolCode,
+    toonShortCode,
     showAnimEditor,
     handleOpenBadApple,
     handleOpenPromo2015,
     handleOpenElGato,
     handleOpenTrailerCode,
     handleOpenPoolCode,
+    handleOpenToonShort,
   ]);
 
   const handleTriggerEmote = useCallback(
@@ -2249,6 +2292,7 @@ export default function App() {
           onOpenElGato={handleOpenElGato}
           onOpenTrailerCode={handleOpenTrailerCode}
           onOpenPoolCode={handleOpenPoolCode}
+          onOpenToonShort={handleOpenToonShort}
         />
       )}
 
@@ -2367,6 +2411,7 @@ export default function App() {
           onOpenElGato={handleOpenElGato}
           onOpenTrailerCode={handleOpenTrailerCode}
           onOpenPoolCode={handleOpenPoolCode}
+          onOpenToonShort={handleOpenToonShort}
           onOpenAnimEditor={() => setShowAnimEditor(true)}
           onOpenIPhoneInstall={() => setShowIPhoneInstall(true)}
           onOpenJ2Prime={() => setShowJ2PrimeModal(true)}
@@ -2542,6 +2587,7 @@ export default function App() {
           onOpenElGato={handleOpenElGato}
           onOpenTrailerCode={handleOpenTrailerCode}
           onOpenPoolCode={handleOpenPoolCode}
+          onOpenToonShort={handleOpenToonShort}
           voiceState={voiceState}
           onToggleVoiceMic={() => void voiceRef.current?.toggleMic()}
           onToggleVoiceSpeaker={() => voiceRef.current?.toggleSpeaker()}
@@ -2579,6 +2625,10 @@ export default function App() {
       {showTrailerCode && <TrailerCodeModal onClose={handleCloseTrailerCode} />}
 
       {showPoolCode && <PoolShortsModal onClose={handleClosePoolCode} />}
+
+      {toonShortCode && (
+        <ToonShortsModal initialCode={toonShortCode} onClose={handleCloseToonShort} />
+      )}
 
       {showAnimEditor && (
         <AnimEditor3DModal

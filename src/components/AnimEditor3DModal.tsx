@@ -92,6 +92,8 @@ interface AnimEditor3DModalProps {
 }
 
 const CHARACTER_LIST: CharacterId[] = [
+  'hana',
+  'boli',
   'elgato',
   'kael',
   'goku',

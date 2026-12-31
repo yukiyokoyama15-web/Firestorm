@@ -17,7 +17,9 @@ export type CharacterId =
   | 'naruto'
   | 'sasuke'
   | 'kakashi'
-  | 'elgato';
+  | 'elgato'
+  | 'boli'
+  | 'hana';
 
 export type ElGatoOutfitId =
   | 'classic'
@@ -71,6 +73,7 @@ export type GlooSkinId =
   | 'skull';
 
 export type EmoteId =
+  | 'festa_estelar'
   | 'booyah_dance'
   | 'flex'
   | 'wave'

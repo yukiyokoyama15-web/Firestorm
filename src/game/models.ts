@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { CHARACTERS, ELGATO_OUTFITS, GLOO_SKINS, loadElGatoOutfit, WEAPON_SKINS } from './constants';
 import { loadAndRigRinoFbx, R15BoneRig } from './fbxRigger';
+import { createBoliToonRig } from './boliToonModel';
+import { createHanaAnimeRig } from './hanaAnimeModel';
 import { attachAnimatedSkinShader } from './skinShaders';
 import { getWeaponSkinTextures } from './textures';
 import {
@@ -1641,6 +1643,12 @@ export function createCharacterModel(
   characterId: CharacterId,
   options?: { overrideColors?: { primary: number; accent: number }; elGatoOutfit?: ElGatoOutfitId }
 ): CharacterRig {
+  if (characterId === 'boli') {
+    return createBoliToonRig({ overrideColors: options?.overrideColors });
+  }
+  if (characterId === 'hana') {
+    return createHanaAnimeRig({ overrideColors: options?.overrideColors });
+  }
   const cfg = CHARACTERS[characterId] || CHARACTERS.kael;
   const elGatoSpec =
     characterId === 'elgato'
@@ -4055,6 +4063,91 @@ function applyCharacterRigPose(
     rig.rightElbow.rotation.set(0, 0, 0);
     rig.leftKnee.rotation.set(0, 0, 0);
     rig.rightKnee.rotation.set(0, 0, 0);
+
+    if (emoteId === 'festa_estelar') {
+      const cyc = t % 4.5;
+      if (cyc < 0.36) {
+        // Energetic squat anticipation crouch
+        const u = cyc / 0.36;
+        rig.bodyPivot.position.y = -0.22 * u;
+        rig.bodyPivot.rotation.x = 0.22 * u;
+        rig.torso.position.y = 0.9;
+        rig.leftArm.rotation.set(0.55 * u, 0, -0.35 * u);
+        rig.rightArm.rotation.set(0.55 * u, 0, 0.35 * u);
+        rig.leftElbow.rotation.x = -0.6 * u;
+        rig.rightElbow.rotation.x = -0.6 * u;
+        rig.leftLeg.rotation.set(-0.46 * u, 0, -0.14);
+        rig.rightLeg.rotation.set(-0.46 * u, 0, 0.14);
+        rig.leftKnee.rotation.x = 0.92 * u;
+        rig.rightKnee.rotation.x = 0.92 * u;
+        rig.head.rotation.x = -0.18 * u;
+      } else if (cyc < 1.25) {
+        // Explosive spinning victory jump with wide V-pose arms
+        const u = (cyc - 0.36) / 0.89;
+        const arc = Math.sin(u * Math.PI);
+        rig.bodyPivot.position.y = arc * 0.72;
+        rig.bodyPivot.rotation.y = u * Math.PI * 2;
+        rig.bodyPivot.rotation.x = -0.14 * arc;
+        rig.torso.position.y = 0.95;
+        rig.leftArm.rotation.set(-2.65, 0.12, -0.62 - Math.sin(u * Math.PI * 2) * 0.16);
+        rig.rightArm.rotation.set(-2.65, -0.12, 0.62 + Math.sin(u * Math.PI * 2) * 0.16);
+        rig.leftElbow.rotation.x = -0.18;
+        rig.rightElbow.rotation.x = -0.18;
+        rig.leftLeg.rotation.set(-0.28 * arc, 0, -0.2 * arc);
+        rig.rightLeg.rotation.set(0.22 * arc, 0, 0.2 * arc);
+        rig.leftKnee.rotation.x = 0.75 * arc;
+        rig.rightKnee.rotation.x = 0.45 * arc;
+        rig.head.rotation.x = -0.2 * arc;
+      } else if (cyc < 3.1) {
+        // High-energy alternating fist pumps, hip sway & joyous bounce
+        const gt = cyc - 1.25;
+        const beat = gt * 9.0;
+        const bounce = Math.abs(Math.sin(beat));
+        const sway = Math.sin(gt * 4.5);
+        const pumpSide = Math.sin(gt * 4.5) >= 0 ? 1 : -1;
+        rig.bodyPivot.position.y = bounce * 0.19;
+        rig.bodyPivot.rotation.y = sway * 0.42;
+        rig.torso.position.y = 0.93 + bounce * 0.04;
+        rig.torso.rotation.z = sway * 0.2;
+        rig.torso.rotation.x = -0.05 + Math.cos(beat) * 0.06;
+        if (pumpSide > 0) {
+          rig.rightArm.rotation.set(-2.85 + Math.sin(beat) * 0.22, -0.18, 0.44);
+          rig.rightElbow.rotation.x = -0.15 - bounce * 0.25;
+          rig.leftArm.rotation.set(-1.35 + Math.cos(beat) * 0.28, 0.35, -0.45);
+          rig.leftElbow.rotation.x = -1.05;
+        } else {
+          rig.leftArm.rotation.set(-2.85 + Math.sin(beat) * 0.22, 0.18, -0.44);
+          rig.leftElbow.rotation.x = -0.15 - bounce * 0.25;
+          rig.rightArm.rotation.set(-1.35 + Math.cos(beat) * 0.28, -0.35, 0.45);
+          rig.rightElbow.rotation.x = -1.05;
+        }
+        rig.leftLeg.rotation.set(Math.sin(beat) * 0.32, 0, -0.16);
+        rig.rightLeg.rotation.set(-Math.sin(beat) * 0.32, 0, 0.16);
+        rig.leftKnee.rotation.x = 0.18 + Math.max(0, -Math.sin(beat)) * 0.56;
+        rig.rightKnee.rotation.x = 0.18 + Math.max(0, Math.sin(beat)) * 0.56;
+        rig.head.rotation.x = Math.sin(beat) * 0.14 - 0.06;
+        rig.head.rotation.z = -sway * 0.22;
+      } else {
+        // Overhead celebratory double-clap flourish + triumphant pose
+        const ft = cyc - 3.1;
+        const clap = Math.abs(Math.sin(ft * 10.5));
+        const bounce = Math.abs(Math.sin(ft * 5.25));
+        const finishEase = Math.min(1, ft / 0.25);
+        rig.bodyPivot.position.y = bounce * 0.09 * finishEase;
+        rig.bodyPivot.rotation.y = Math.sin(ft * 2.5) * 0.18;
+        rig.torso.position.y = 0.93 + bounce * 0.03;
+        rig.leftArm.rotation.set(-2.45 * finishEase, (0.08 + clap * 0.38) * finishEase, -0.25);
+        rig.rightArm.rotation.set(-2.45 * finishEase, (-0.08 - clap * 0.38) * finishEase, 0.25);
+        rig.leftElbow.rotation.x = (-0.52 - (1 - clap) * 0.16) * finishEase;
+        rig.rightElbow.rotation.x = (-0.52 - (1 - clap) * 0.16) * finishEase;
+        rig.leftLeg.rotation.set(-0.08, 0, -0.18);
+        rig.rightLeg.rotation.set(0.08, 0, 0.18);
+        rig.leftKnee.rotation.x = bounce * 0.22;
+        rig.rightKnee.rotation.x = bounce * 0.22;
+        rig.head.rotation.x = -0.1 + Math.sin(ft * 5.25) * 0.1;
+      }
+      return;
+    }
 
     if (emoteId === 'booyah_dance') {
       const beat = t * 7.2;

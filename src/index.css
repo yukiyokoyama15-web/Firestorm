@@ -334,12 +334,21 @@
   display: none;
 }
 
-/* Samsung Galaxy J2 Prime / Low-End Android WebView (Mali-T720) UI acceleration */
+/* Super-Optimized Android ARM32/ARM64 WebView UI acceleration */
 html.j2-prime-mode *,
 html.j2-prime-mode *::before,
 html.j2-prime-mode *::after {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+  filter: none !important;
+}
+
+html.j2-prime-mode .animate-pulse,
+html.j2-prime-mode .animate-bounce,
+html.j2-prime-mode .animate-ping {
+  animation: none !important;
 }
 
 html.j2-prime-mode .splash-wind-streak {

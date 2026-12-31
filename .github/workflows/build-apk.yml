@@ -42,21 +42,23 @@ jobs:
       - name: Instalar Capacitor Android
         run: npm install --legacy-peer-deps --no-save --prefer-offline --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
 
-      - name: Gerar build do jogo (Vite)
+      - name: Gerar build Super Otimizado do jogo (Vite)
+        env:
+          VITE_SUPER_OPT: '1'
         run: npm run build
 
-      - name: Gerar manifesto de atualização
-        run: node scripts/generate-manifest.cjs
+      - name: Otimizar mídia, CSS e RAM para APK Universal ARM32/ARM64
+        run: node scripts/prepare-android-j2prime.cjs
 
-      - name: Preparar projeto Android
+      - name: Preparar projeto Android Universal (ARM32 + ARM64)
         run: |
           if [ ! -d android ]; then
             npx cap add android
           fi
-          node scripts/configure-android.cjs
+          node scripts/configure-android.cjs --universal
           npx cap sync android
 
-      - name: Gerar APK (Gradle Debug)
+      - name: Gerar APK Universal ARM32/ARM64 (Gradle Debug)
         run: |
           chmod +x android/gradlew
           cd android
@@ -65,13 +67,13 @@ jobs:
       - name: Renomear e conferir APK
         run: |
           mkdir -p release-apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/Firestorm-Royale.apk
-          ls -lh release-apk/Firestorm-Royale.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/Firestorm-Royale-Universal-ARM32-ARM64.apk
+          ls -lh release-apk/Firestorm-Royale-Universal-ARM32-ARM64.apk
 
       - name: Disponibilizar APK para download
         uses: actions/upload-artifact@v4
         with:
-          name: Firestorm-Royale-Android-APK
-          path: release-apk/Firestorm-Royale.apk
+          name: Firestorm-Royale-Universal-ARM32-ARM64-APK
+          path: release-apk/Firestorm-Royale-Universal-ARM32-ARM64.apk
           if-no-files-found: error
           retention-days: 30

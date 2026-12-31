@@ -4,7 +4,10 @@ const J2_PRIME_KEY = 'fsr_j2_prime_mode_v1';
 
 export function isJ2PrimeBuild(): boolean {
   try {
-    return String(import.meta.env.VITE_J2_PRIME || '') === '1';
+    return (
+      String(import.meta.env.VITE_J2_PRIME || '') === '1' ||
+      String(import.meta.env.VITE_SUPER_OPT || '') === '1'
+    );
   } catch {
     return false;
   }
@@ -15,6 +18,10 @@ export function detectJ2PrimeHardware(): boolean {
   if (isJ2PrimeBuild()) return true;
   const ua = navigator.userAgent || '';
   if (!/Android/i.test(ua)) return false;
+
+  // Auto-enable super-optimization on Android Capacitor APK installs by default
+  const w = window as unknown as { Capacitor?: unknown };
+  if (w.Capacitor) return true;
 
   if (/SM-G532|SM-G530|SM-G531|SM-J2|SM-J1|SM-J3|Galaxy J2|J2 Prime|Redmi Go|Moto E/i.test(ua)) {
     return true;
@@ -59,24 +66,10 @@ export interface J2PrimePresetSpec {
 
 export const J2_PRIME_PRESETS: J2PrimePresetSpec[] = [
   {
-    id: 'turbo',
-    title: 'Turbo J2 Prime (Máximo FPS)',
-    subtitle: 'Escala 3D 56%, FOV ultra-curto, HUD compacto 540x960 e UI sem blur.',
-    badge: 'RECOMENDADO',
-    patch: {
-      j2PrimeMode: true,
-      graphicsQuality: 'suave',
-      strictFovCulling: true,
-      showTouchControls: true,
-      hudScale: 0.88,
-      uiScale: 0.9,
-    },
-  },
-  {
     id: 'balanced',
-    title: 'J2 Prime Interface Normal',
-    subtitle: 'Escala 3D 56% + otimização de RAM, mantendo botões em tamanho padrão.',
-    badge: 'EQUILÍBRIO',
+    title: 'Padrão 100% + Anti-Lag (ARM32/ARM64)',
+    subtitle: 'HUD 100% padrão, botões limpos, escala 3D leve e FOV curto para máximo FPS.',
+    badge: 'RECOMENDADO',
     patch: {
       j2PrimeMode: true,
       graphicsQuality: 'suave',
@@ -84,6 +77,20 @@ export const J2_PRIME_PRESETS: J2PrimePresetSpec[] = [
       showTouchControls: true,
       hudScale: 1.0,
       uiScale: 1.0,
+    },
+  },
+  {
+    id: 'turbo',
+    title: 'Turbo Compacto (Telas Pequenas)',
+    subtitle: 'Escala 3D 56%, FOV ultra-curto e HUD compacto 88% para telas 540x960.',
+    badge: 'EXTRA LEVE',
+    patch: {
+      j2PrimeMode: true,
+      graphicsQuality: 'suave',
+      strictFovCulling: true,
+      showTouchControls: true,
+      hudScale: 0.88,
+      uiScale: 0.9,
     },
   },
 ];

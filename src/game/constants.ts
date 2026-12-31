@@ -219,6 +219,36 @@ export const CHARACTERS: Record<CharacterId, CharacterConfig> = {
     skinTone: 0xc89572,
     hairColor: 0x1b1817,
   },
+  boli: {
+    id: 'boli',
+    name: 'Boli',
+    title: 'Lutador Anime-Toon · Contorno Ink',
+    skillName: 'Pulo Cartoon',
+    skillDesc: 'Ativa [Q]: Super salto elástico, cura +25 HP na hora e dá +30% de velocidade por 5 segundos.',
+    skillType: 'active',
+    skillCooldown: 14,
+    skillDuration: 5.0,
+    portraitUrl: makeAvatarSvg('BL', '#0ea5e9', '#111827', '#facc15'),
+    primaryColor: 0x0ea5e9,
+    accentColor: 0xfacc15,
+    skinTone: 0xf3caa6,
+    hairColor: 0x1c1926,
+  },
+  hana: {
+    id: 'hana',
+    name: 'Hana',
+    title: 'Heroína Anime · Flor de Sakura',
+    skillName: 'Dança das Pétalas',
+    skillDesc: 'Ativa [Q]: Aura de pétalas que cura +30 HP na hora, regenera +6 HP/s e dá +32% de velocidade por 5,5s.',
+    skillType: 'active',
+    skillCooldown: 15,
+    skillDuration: 5.5,
+    portraitUrl: makeAvatarSvg('HN', '#9333ea', '#ec4899', '#fbcfe8'),
+    primaryColor: 0x1e1b4b,
+    accentColor: 0xf472b6,
+    skinTone: 0xfce0cd,
+    hairColor: 0x2e1a47,
+  },
 };
 
 export const ELGATO_OUTFITS: ElGatoOutfitSpec[] = [
@@ -719,6 +749,15 @@ export const GLOO_SKINS: Record<GlooSkinId, GlooSkinSpec> = {
 };
 
 export const EMOTES: EmoteSpec[] = [
+  {
+    id: 'festa_estelar',
+    name: 'Festa Estelar',
+    icon: '🎉',
+    description: 'Salto giratório de comemoração com explosão 3D de confetes e estrelas douradas!',
+    duration: 4.5,
+    priceCoins: 0,
+    rarity: 'lendario',
+  },
   {
     id: 'booyah_dance',
     name: 'Dança do Booyah',

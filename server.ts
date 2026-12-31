@@ -65,6 +65,8 @@ const PLAYER_VOICE_PERSONAS = {
   sasuke: { voice: 'Iapetus', desc: 'Cool composed stoic young male shinobi speaking Brazilian Portuguese' },
   kakashi: { voice: 'Fenrir', desc: 'Relaxed mature deep-mid mentor ninja speaking Brazilian Portuguese' },
   elgato: { voice: 'Puck', desc: 'Animated expressive charismatic Brazilian male streamer speaking Brazilian Portuguese' },
+  boli: { voice: 'Puck', desc: 'Cool energetic athletic young anime fighter speaking Brazilian Portuguese' },
+  hana: { voice: 'Kore', desc: 'Confident sweet bright young female anime heroine speaking Brazilian Portuguese' },
   // Legacy fallback aliases
   puck: { voice: 'Puck', desc: 'Agile young male action fighter speaking Brazilian Portuguese' },
   fenrir: { voice: 'Fenrir', desc: 'Rugged deep male battle royale veteran speaking Brazilian Portuguese' },
@@ -2387,6 +2389,228 @@ async function startServer() {
         return;
       }
       res.status(502).json({ error: 'Failed to generate narration audio.' });
+      return;
+    }
+    res.type('audio/wav');
+    res.setHeader('Cache-Control', 'public, max-age=31536000');
+    res.send(result.buf);
+  });
+
+  // Server-side expressive multi-character TTS for Toon 3D Shorts (codes 2, 3, 4, 5)
+  const TOON_SHORTS_VOICE_DIR = path.resolve(PLAYER_VOICE_DIR, 'toon-shorts');
+  const toonShortsVoiceMemCache = new Map<string, Buffer>();
+  const toonShortsVoiceInFlight = new Map<string, Promise<{ buf: Buffer | null; retryAfterSec?: number }>>();
+
+  const TOON_SHORTS_VOICE_CAST: Record<string, { voice: string; desc: string }> = {
+    kael: {
+      voice: 'Puck',
+      desc: 'Energetic charismatic young Brazilian male creator with bright expressive acting, fast viral Shorts rhythm, natural emotion, speaking Brazilian Portuguese',
+    },
+    mira: {
+      voice: 'Kore',
+      desc: 'Animated lively expressive young Brazilian female co-host with playful reactions, genuine surprise and joy, speaking Brazilian Portuguese',
+    },
+    elgato: {
+      voice: 'Algenib',
+      desc: 'Dramatic mysterious mischievous Brazilian male cat-streamer with expressive theatrical flair and humor, speaking Brazilian Portuguese',
+    },
+    prof: {
+      voice: 'Orus',
+      desc: 'Passionate enthusiastic Brazilian science communicator amazed by nature discoveries, clear warm energetic tone, speaking Brazilian Portuguese',
+    },
+    narrator: {
+      voice: 'Charon',
+      desc: 'Cinematic suspenseful Brazilian storyteller pulling listeners into a mystery with rich emotional pacing, speaking Brazilian Portuguese',
+    },
+  };
+
+  const TOON_SHORTS_VOICE_CUES: Record<string, { speaker: string; text: string; style: string }> = {
+    // Episode 2: Casa na Árvore 3D
+    't2-c1': { speaker: 'kael', text: 'Para tudo! Nunca pregue sua casa na árvore direto no tronco!', style: 'Urgent high-energy viral hook, shocked warning tone, punchy opening' },
+    't2-c2': { speaker: 'mira', text: 'Ai meu Deus! Com um vento forte, tudo entorta e despenca!', style: 'Panicked gasping reaction, funny cartoon alarm, rapid pacing' },
+    't2-c3': { speaker: 'kael', text: 'O segredo é usar abraçadeiras de aço e vigas inclinadas em formato de X!', style: 'Confident proud eureka reveal, upbeat teaching energy' },
+    't2-c4': { speaker: 'kael', text: 'Agora encaixe as tábuas do deck bem niveladas e firmes!', style: 'Cheerful satisfied builder tone, crisp rhythm' },
+    't2-c5': { speaker: 'mira', text: 'Eita! Se fechar tudo sem janela, vai virar uma caixa quente e escura!', style: 'Exasperated amused complaint, expressive rise in pitch' },
+    't2-c6': { speaker: 'kael', text: 'Suba paredes leves com janelões abertos pra entrar sol e brisa!', style: 'Bright joyful inspiring reveal, big smile in voice' },
+    't2-c7': { speaker: 'mira', text: 'Ah não! Telhado reto acumula chuva e vaza tudo lá dentro!', style: 'Disappointed comical groan, warning emphasis' },
+    't2-c8': { speaker: 'kael', text: 'Faça um telhado inclinado com claraboia no topo: zero goteira!', style: 'Triumphant snappy problem-solver tone' },
+    't2-c9': { speaker: 'mira', text: 'Socorro, escada de corda balança demais na subida!', style: 'Playful dizzy panic, bouncy comedic delivery' },
+    't2-c10': { speaker: 'kael', text: 'Coloque uma escada de madeira com corrimão e lanternas quentes na varanda!', style: 'Warm cozy excited reveal' },
+    't2-c11': { speaker: 'mira', text: 'Uau! Olha só essa casa na árvore pronta! Ficou igual filme!', style: 'Amazed delighted celebration, sparkling excitement' },
+    't2-c12': { speaker: 'kael', text: 'Curtiu? Então digita os códigos três, quatro e cinco pra ver os próximos!', style: 'Hyped friendly outro CTA, big energy' },
+    // Episode 3: 3 Segredos do Oceano & Céu
+    't3-c1': { speaker: 'prof', text: 'Espera aí! Sabia que a água do mar não é azul de verdade? Nem o céu!', style: 'Mind-blowing curious hook, dramatic intrigued whisper then excitement' },
+    't3-c2': { speaker: 'prof', text: 'A luz do Sol parece branca, mas guarda todas as cores do arco-íris!', style: 'Wonder-filled enthusiastic explanation' },
+    't3-c3': { speaker: 'mira', text: 'Que louco! Quando bate no ar, o azul se espalha dez vezes mais e pinta todo o céu!', style: 'Genuinely amazed bright discovery tone' },
+    't3-c4': { speaker: 'mira', text: 'Agora a pergunta mais insana: quem colocou tanto sal dentro do mar?', style: 'Playful curious suspenseful question' },
+    't3-c5': { speaker: 'prof', text: 'A chuva lava pedacinhos de minerais das montanhas e os rios levam tudo pro mar!', style: 'Fascinated animated storytelling pace' },
+    't3-c6': { speaker: 'prof', text: 'O sol puxa só a água pura pras nuvens, deixando o sal preso há bilhões de anos!', style: 'Big eureka reveal, smiling awe' },
+    't3-c7': { speaker: 'mira', text: 'Segura firme! Estamos descendo onze quilômetros até o fundo mais escuro da Terra!', style: 'Thrilled adventurous gasp, hushed wonder' },
+    't3-c8': { speaker: 'prof', text: 'A pressão lá embaixo esmagaria um carro! Igual cem elefantes em cima de você!', style: 'Dramatic awestruck intensity, wide-eyed emphasis' },
+    't3-c9': { speaker: 'mira', text: 'Olha que incrível! Mesmo no breu total, esses peixes criam a própria luz!', style: 'Spellbound delighted gasp, magical finale' },
+    // Episode 4: O Mistério da Ilha Relógio
+    't4-c1': { speaker: 'narrator', text: 'Ninguém acreditava... mas todo dia às três da manhã, essa ilha congelava o tempo.', style: 'Atmospheric spine-tingling mystery hook, measured suspense' },
+    't4-c2': { speaker: 'kael', text: 'Que silêncio... as lanternas travaram no ar e até o vento parou.', style: 'Hushed tense awestruck whisper' },
+    't4-c3': { speaker: 'kael', text: 'Espera... eu ouvi passos rápidos bem atrás da fonte antiga!', style: 'Startled alert tension, quick breath' },
+    't4-c4': { speaker: 'elgato', text: 'Psiu! Não olha pro relógio ainda, Kael! Ele sente quando a gente olha!', style: 'Urgent theatrical mischievous whisper, dramatic mystery' },
+    't4-c5': { speaker: 'narrator', text: 'De repente, as engrenagens gigantes da torre travaram com um estrondo!', style: 'Big dramatic climax beat, booming cinematic delivery' },
+    't4-c6': { speaker: 'elgato', text: 'Toma a engrenagem de ouro! Só você consegue girar ela de volta antes da badalada!', style: 'Passionate heroic urgent handoff' },
+    't4-c7': { speaker: 'kael', text: 'Espera... o relógio não tava parado! Ele tá voltando pro passado!', style: 'Jaw-dropped plot twist shock, rising amazed exclamation' },
+    't4-c8': { speaker: 'narrator', text: 'O céu virou dourado, as lanternas subiram e um portal mágico rasgou a praça!', style: 'Sweeping epic cinematic wonder' },
+    't4-c9': { speaker: 'elgato', text: 'Eu sabia! Cada noite escondia a porta secreta pra uma nova ilha!', style: 'Triumphant laughing excitement, full charisma' },
+    't4-c10': { speaker: 'kael', text: 'Quer a parte dois dentro do portal? Explora os códigos dois, três, quatro e cinco!', style: 'Energetic hyped cliffhanger outro' },
+    // Episode 5: Bunker Subterrâneo Secreto
+    't5-c1': { speaker: 'kael', text: 'Quer esconder uma base secreta invisível bem debaixo do seu quintal?', style: 'Excited conspiratorial viral hook, upbeat energy' },
+    't5-c2': { speaker: 'mira', text: 'Ah não! Porta de ferro brilhando na grama? Todo mundo vai achar na hora!', style: 'Teasing shocked comedic reaction' },
+    't5-c3': { speaker: 'kael', text: 'E se cavar só na terra, a primeira chuva forte transforma sua base numa piscina de lama!', style: 'Dramatic warning grimace, expressive emphasis' },
+    't5-c4': { speaker: 'kael', text: 'A solução é parede grossa de concreto e camada de brita com bomba de dreno embaixo!', style: 'Smart confident pro-tip reveal' },
+    't5-c5': { speaker: 'mira', text: 'Para tudo! E o ar pra respirar? Desse jeito fechado ninguém aguenta!', style: 'Startled breathless panic, funny alert' },
+    't5-c6': { speaker: 'kael', text: 'Puxe um cano de ventilação até em cima, disfarçado dentro de uma pedra falsa!', style: 'Clever grinning genius reveal' },
+    't5-c7': { speaker: 'kael', text: 'Instale tampa camuflada com pistão, porta travada e escada firme pro subsolo!', style: 'Upbeat rapid crafting montage energy' },
+    't5-c8': { speaker: 'mira', text: 'Ai que sonho! Piso de madeira, PC gamer, cama macia e luzinha quente!', style: 'Delighted cozy thrilled admiration' },
+    't5-c9': { speaker: 'kael', text: 'E pra fechar com chave de ouro: um periscópio secreto pra vigiar tudo lá fora!', style: 'Triumphant playful victorious finale' },
+  };
+
+  app.get('/api/audio/toon-shorts-voice', async (req, res) => {
+    const cue = typeof req.query.cue === 'string' ? req.query.cue : '';
+    if (!Object.prototype.hasOwnProperty.call(TOON_SHORTS_VOICE_CUES, cue)) {
+      res.status(400).json({ error: 'Invalid toon cue id.' });
+      return;
+    }
+
+    const memHit = toonShortsVoiceMemCache.get(cue);
+    if (memHit) {
+      res.type('audio/wav');
+      res.setHeader('Cache-Control', 'public, max-age=31536000');
+      res.send(memHit);
+      return;
+    }
+
+    const diskPath = path.resolve(TOON_SHORTS_VOICE_DIR, `${cue}.wav`);
+    try {
+      if (fs.existsSync(diskPath)) {
+        const diskBuf = fs.readFileSync(diskPath);
+        if (diskBuf.length > 44) {
+          toonShortsVoiceMemCache.set(cue, diskBuf);
+          res.type('audio/wav');
+          res.setHeader('Cache-Control', 'public, max-age=31536000');
+          res.send(diskBuf);
+          return;
+        }
+      }
+    } catch {
+      // Proceed to synthesize
+    }
+
+    if (!audioAi) {
+      res.status(503).json({ error: 'TTS service not configured.' });
+      return;
+    }
+
+    const nowMs = Date.now();
+    if (nowMs < ttsCooldownUntil) {
+      const retryAfterSec = Math.max(1, Math.ceil((ttsCooldownUntil - nowMs) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({ error: 'TTS rate limit active.', retryAfterSec });
+      return;
+    }
+
+    let task = toonShortsVoiceInFlight.get(cue);
+    if (!task) {
+      task = (async () => {
+        let resolveUpstream!: () => void;
+        const prevQueue = ttsUpstreamQueue;
+        ttsUpstreamQueue = new Promise<void>((r) => {
+          resolveUpstream = r;
+        });
+
+        try {
+          await prevQueue;
+          const nowInside = Date.now();
+          if (nowInside < ttsCooldownUntil) {
+            return {
+              buf: null,
+              retryAfterSec: Math.max(1, Math.ceil((ttsCooldownUntil - nowInside) / 1000)),
+            };
+          }
+          const sinceLast = nowInside - ttsLastUpstreamAt;
+          if (sinceLast < 1400) {
+            await new Promise((r) => setTimeout(r, 1400 - sinceLast));
+          }
+          if (Date.now() < ttsCooldownUntil) {
+            return {
+              buf: null,
+              retryAfterSec: Math.max(1, Math.ceil((ttsCooldownUntil - Date.now()) / 1000)),
+            };
+          }
+
+          ttsLastUpstreamAt = Date.now();
+          const cueSpec = TOON_SHORTS_VOICE_CUES[cue];
+          const persona = TOON_SHORTS_VOICE_CAST[cueSpec.speaker] || TOON_SHORTS_VOICE_CAST.kael;
+          const interaction = await audioAi.interactions.create({
+            model: 'gemini-3.8-flash-lite-tts',
+            input: [
+              {
+                type: 'text',
+                text: cueSpec.text,
+                annotations: [
+                  {
+                    type: 'speech_metadata',
+                    style: `${persona.desc}. ${cueSpec.style}`,
+                  },
+                ],
+              },
+            ],
+            response_format: { type: 'audio' },
+            generation_config: {
+              speech_config: [
+                {
+                  language: 'pt-BR',
+                  voice: persona.voice,
+                },
+              ],
+            },
+            store: false,
+          });
+          const b64 = interaction.output_audio?.data;
+          if (!b64) return { buf: null };
+          const wavBuf = Buffer.from(b64, 'base64');
+          if (wavBuf.length <= 44) return { buf: null };
+          if (!fs.existsSync(TOON_SHORTS_VOICE_DIR)) {
+            fs.mkdirSync(TOON_SHORTS_VOICE_DIR, { recursive: true });
+          }
+          fs.writeFileSync(diskPath, wavBuf);
+          toonShortsVoiceMemCache.set(cue, wavBuf);
+          return { buf: wavBuf };
+        } catch (err) {
+          const retryMs = parseTtsRateLimitMs(err);
+          if (retryMs !== null) {
+            ttsCooldownUntil = Math.max(ttsCooldownUntil, Date.now() + retryMs);
+            const retryAfterSec = Math.max(1, Math.ceil(retryMs / 1000));
+            console.warn(`[TTS] Rate limit reached for Toon Shorts voice; cooling down for ${retryAfterSec}s.`);
+            return { buf: null, retryAfterSec };
+          }
+          console.error('Gemini TTS Toon Shorts voice failed:', err);
+          return { buf: null };
+        } finally {
+          resolveUpstream();
+          toonShortsVoiceInFlight.delete(cue);
+        }
+      })();
+      toonShortsVoiceInFlight.set(cue, task);
+    }
+
+    const result = await task;
+    if (!result.buf) {
+      if (result.retryAfterSec) {
+        res.setHeader('Retry-After', String(result.retryAfterSec));
+        res.status(429).json({
+          error: 'TTS rate limit active.',
+          retryAfterSec: result.retryAfterSec,
+        });
+        return;
+      }
+      res.status(502).json({ error: 'Failed to generate toon voice audio.' });
       return;
     }
     res.type('audio/wav');

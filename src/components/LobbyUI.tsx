@@ -62,6 +62,7 @@ import {
 } from '../game/types';
 import { LeaderboardModal } from './LeaderboardModal';
 import { ProfileRankModal, RankEmblem } from './RankBadge';
+import { parseToonShortCode, ToonShortCode } from '../game/toonShortsData';
 
 interface LobbyUIProps {
   user: ServerUser | null;
@@ -121,6 +122,7 @@ interface LobbyUIProps {
   onOpenElGato?: () => void;
   onOpenTrailerCode?: () => void;
   onOpenPoolCode?: () => void;
+  onOpenToonShort?: (code: ToonShortCode) => void;
   onOpenAnimEditor?: () => void;
   onOpenIPhoneInstall?: () => void;
   onOpenJ2Prime?: () => void;
@@ -209,6 +211,7 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
   onOpenElGato,
   onOpenTrailerCode,
   onOpenPoolCode,
+  onOpenToonShort,
   onOpenAnimEditor,
   onOpenIPhoneInstall,
   onOpenJ2Prime,
@@ -308,6 +311,12 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
     if (cleanedCode === '1' && onOpenPoolCode) {
       setChatInput('');
       onOpenPoolCode();
+      return;
+    }
+    const chatToonCode = parseToonShortCode(cleanedCode);
+    if (chatToonCode && onOpenToonShort) {
+      setChatInput('');
+      onOpenToonShort(chatToonCode);
       return;
     }
     if (cleanedCode.toLowerCase() === 'trailer' && onOpenTrailerCode) {
@@ -1090,7 +1099,7 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                     <div className="flex items-center justify-between text-[11px] font-semibold text-zinc-400">
                       <span className="flex items-center gap-1">
                         <Users className="h-3.5 w-3.5 text-emerald-400" />
-                        NO LOBBY 3D ({activeRoom.players.length})
+                        NO LOBBY 3D ({(activeRoom?.players ?? []).length})
                       </span>
                       <button
                         onClick={onOpenFriends}
@@ -1100,7 +1109,7 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                       </button>
                     </div>
                     <div className="max-h-28 overflow-y-auto space-y-1">
-                      {activeRoom.players.map((p) => {
+                      {(activeRoom?.players ?? []).map((p) => {
                         const isMe = user?.uid === p.uid;
                         return (
                           <div
@@ -1126,14 +1135,14 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                             </div>
                             <span className="text-[11px] text-amber-400 font-medium shrink-0">
                               {CHARACTERS[p.characterId]?.name || 'Kael'} · {WEAPONS[p.weaponId]?.name || 'M4A1'}
-                              {p.uid === activeRoom.hostUid ? ' ★' : ''}
+                              {p.uid === activeRoom?.hostUid ? ' ★' : ''}
                             </span>
                           </div>
                         );
                       })}
                     </div>
                     {noBots &&
-                      activeRoom.players.length <
+                      (activeRoom?.players ?? []).length <
                         (matchMode === 'gladiadores' || matchMode === 'treinamento' || teamSize === 'solo'
                           ? 2
                           : teamSize === 'duo'
@@ -1365,6 +1374,12 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                       if (cleaned === '1') {
                         setRoomCodeInput('');
                         onOpenPoolCode?.();
+                        return;
+                      }
+                      const roomToonCode = parseToonShortCode(cleaned);
+                      if (roomToonCode && onOpenToonShort) {
+                        setRoomCodeInput('');
+                        onOpenToonShort(roomToonCode);
                         return;
                       }
                       if (cleaned.toLowerCase() === 'trailer') {
@@ -1881,7 +1896,7 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
               <Play className="h-4 w-4 fill-zinc-950" />
               {matchMode === 'treinamento'
                 ? 'TREINO'
-                : activeRoom && activeRoom.players.length > 1
+                : activeRoom && (activeRoom?.players ?? []).length > 1
                 ? 'COMEÇAR PARTIDA'
                 : 'JOGAR ONLINE'}
             </button>
@@ -1896,7 +1911,7 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
             <Play className="h-3 w-3 fill-zinc-950" />
             {matchMode === 'treinamento'
               ? 'TREINAR'
-              : activeRoom && activeRoom.players.length > 1
+              : activeRoom && (activeRoom?.players ?? []).length > 1
               ? 'COMEÇAR'
               : 'JOGAR'}
           </button>
@@ -1988,6 +2003,12 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                     setSecretCodeMsg(null);
                     setShowSettings(false);
                     onOpenPoolCode?.();
+                  } else if (parseToonShortCode(cleaned)) {
+                    const tc = parseToonShortCode(cleaned)!;
+                    setSecretCode('');
+                    setSecretCodeMsg(null);
+                    setShowSettings(false);
+                    onOpenToonShort?.(tc);
                   } else if (cleaned.toLowerCase() === 'trailer') {
                     setSecretCode('');
                     setSecretCodeMsg(null);
@@ -2036,6 +2057,10 @@ export const LobbyUI: React.FC<LobbyUIProps> = ({
                         setSecretCode('');
                         setShowSettings(false);
                         onOpenPoolCode?.();
+                      } else if (cleaned === '3' || cleaned === '4') {
+                        setSecretCode('');
+                        setShowSettings(false);
+                        onOpenToonShort?.(cleaned);
                       } else if (cleaned.toLowerCase() === 'trailer') {
                         setSecretCode('');
                         setShowSettings(false);

@@ -49,8 +49,8 @@ export const J2PrimeModal: React.FC<J2PrimeModalProps> = ({
             graphicsQuality: 'suave',
             strictFovCulling: true,
             showTouchControls: true,
-            hudScale: settings.hudScale ?? 0.88,
-            uiScale: settings.uiScale ?? 0.9,
+            hudScale: settings.hudScale ?? 1.0,
+            uiScale: settings.uiScale ?? 1.0,
           }
         : {}),
     });

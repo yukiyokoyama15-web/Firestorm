@@ -61,6 +61,7 @@ import {
   WeaponId,
 } from '../game/types';
 import { VoiceChatSnapshot } from '../game/voiceChat';
+import { parseToonShortCode, ToonShortCode } from '../game/toonShortsData';
 import {
   BATTLE_HUD_ITEMS,
   BATTLE_HUD_PRESETS,
@@ -131,6 +132,7 @@ interface GameHUDProps {
   onOpenElGato?: () => void;
   onOpenTrailerCode?: () => void;
   onOpenPoolCode?: () => void;
+  onOpenToonShort?: (code: ToonShortCode) => void;
   voiceState?: VoiceChatSnapshot | null;
   onToggleVoiceMic?: () => void;
   onToggleVoiceSpeaker?: () => void;
@@ -217,6 +219,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onOpenElGato,
   onOpenTrailerCode,
   onOpenPoolCode,
+  onOpenToonShort,
   voiceState,
   onToggleVoiceMic,
   onToggleVoiceSpeaker,
@@ -229,6 +232,82 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onResetTrainingStats,
   onSpawnTrainingStuntMoto,
 }) => {
+  if (!hud) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/80 text-white font-display text-sm">
+        Carregando HUD...
+      </div>
+    );
+  }
+
+  const hp = hud.hp ?? 100;
+  const maxHp = hud.maxHp ?? 100;
+  const ep = hud.ep ?? 200;
+  const maxEp = hud.maxEp ?? 200;
+  const weapons = hud.weapons ?? [];
+  const phase = hud.phase ?? 'combat';
+  const planeCountdown = hud.planeCountdown ?? 0;
+  const canJumpFromPlane = Boolean(hud.canJumpFromPlane);
+  const altitude = hud.altitude ?? 0;
+  const isDowned = Boolean(hud.isDowned);
+  const downedHp = hud.downedHp ?? 100;
+  const downedMaxHp = hud.downedMaxHp ?? 100;
+  const reviveProgress = hud.reviveProgress ?? 0;
+  const chancesLeft = hud.chancesLeft ?? 1;
+  const maxChances = hud.maxChances ?? 1;
+  const squadMembers = hud.squadMembers ?? [];
+  const squadHelpStatus = hud.squadHelpStatus ?? null;
+  const squadHelpRequested = Boolean(hud.squadHelpRequested);
+  const novoFuturoCount = hud.novoFuturoCount ?? 0;
+  const isVendingOpen = Boolean(hud.isVendingOpen);
+  const gold = hud.gold ?? 0;
+  const vendingItems = hud.vendingItems ?? [];
+  const matchMode = hud.matchMode ?? 'classic';
+  const teamSize = hud.teamSize ?? 'solo';
+  const mapId = hud.mapId ?? 'bermuda2';
+  const safeZone = hud.safeZone ?? { currentX: 0, currentZ: 0, currentRadius: 500, targetX: 0, targetZ: 0, targetRadius: 100 };
+  const minimapBlips = hud.minimapBlips ?? [];
+  const playerX = hud.playerX ?? 0;
+  const playerZ = hud.playerZ ?? 0;
+  const playerYaw = hud.playerYaw ?? 0;
+  const killCount = hud.kills ?? 0;
+  const activeSlot = hud.activeSlot ?? 0;
+  const activeWeapon = weapons[activeSlot];
+  const ammo = activeWeapon?.ammoInMag ?? 30;
+  const reserveAmmo = activeWeapon?.reserveAmmo ?? 90;
+  const maxAmmo = activeWeapon ? (WEAPONS[activeWeapon.id]?.magSize ?? 30) : 30;
+  const aliveCount = hud.aliveCount ?? 50;
+  const totalCombatants = hud.totalCombatants ?? 50;
+  const backpackLevel = hud.backpackLevel ?? 1;
+  const vestLevel = hud.vestLevel ?? 0;
+  const helmetLevel = hud.helmetLevel ?? 0;
+  const medkits = hud.medkits ?? 0;
+  const glooWalls = hud.glooWalls ?? 0;
+  const grenades = hud.grenades ?? 0;
+  const c4Count = hud.c4Count ?? 0;
+  const activeC4Count = hud.activeC4Count ?? 0;
+  const buildState = hud.buildState ?? { active: false, piece: 'wall', material: 'wood' };
+  const skillActive = Boolean(hud.skillActive);
+  const skillCooldownLeft = hud.skillCooldownLeft ?? 0;
+  const isInVehicle = Boolean(hud.isInVehicle);
+  const vehicleKind = hud.vehicleKind ?? 'car';
+  const vehicleSeatIndex = hud.vehicleSeatIndex ?? 0;
+  const vehicleOccupants = hud.vehicleOccupants ?? 1;
+  const vehicleMaxSeats = hud.vehicleMaxSeats ?? 4;
+  const vehicleSpeed = hud.vehicleSpeed ?? 0;
+  const vehicleWheelie = Boolean(hud.vehicleWheelie);
+  const vehicleWheelieAngle = hud.vehicleWheelieAngle ?? 0;
+  const hasJetpack = Boolean(hud.hasJetpack);
+  const jetpackActive = Boolean(hud.jetpackActive);
+  const jetpackFuel = hud.jetpackFuel ?? 100;
+  const isAiming = Boolean(hud.isAiming);
+  const isCrouching = Boolean(hud.isCrouching);
+  const isProne = Boolean(hud.isProne);
+  const isReloading = Boolean(hud.isReloading);
+  const nearbyPrompt = hud.nearbyPrompt ?? null;
+  const cakesAvailable = hud.cakesAvailable ?? 0;
+  const gladiatorsRound = hud.gladiatorsRound ?? null;
+
   const [showFullMap, setShowFullMap] = useState(false);
   const [showPause, setShowPause] = useState(false);
   const [editingHudLayout, setEditingHudLayout] = useState(false);
@@ -243,6 +322,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   } | null>(null);
   const [showGearDetail, setShowGearDetail] = useState(false);
   const [sandboxPanelOpen, setSandboxPanelOpen] = useState(false);
+  const [extraControlsOpen, setExtraControlsOpen] = useState(false);
   const [secretCode, setSecretCode] = useState('');
   const [secretCodeMsg, setSecretCodeMsg] = useState<string | null>(null);
   const [joyKnob, setJoyKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -282,9 +362,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const isCompactScreen = isMobile && (Boolean(settings.j2PrimeMode) || viewport.w <= 720 || viewport.h <= 430);
   const isShortViewport = isMobile && viewport.h <= 400;
   const isNarrowPortrait = isMobile && viewport.w < 460;
-  const hudUserScale = settings.hudScale ?? (isCompactScreen ? 0.88 : 1.0);
+  const hudUserScale = settings.hudScale ?? 1.0;
   const hudCornerScale = isMobile
-    ? Math.max(0.72, Math.min(1.18, hudUserScale * (isShortViewport ? 0.92 : 1.0)))
+    ? Math.max(0.75, Math.min(1.2, hudUserScale))
     : Math.max(0.75, Math.min(1.3, settings.hudScale ?? 1.0));
   const rightArcScale = isNarrowPortrait
     ? Math.min(0.74, hudCornerScale)
@@ -2976,7 +3056,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   </span>
                 </button>
 
-                {onThrowC4 && (
+                {extraControlsOpen && onThrowC4 && (
                   <button
                     {...tapBind(onThrowC4)}
                     className={`${isCompactScreen ? 'h-9 w-9' : 'h-10 w-10'} shrink-0 rounded-full border border-amber-400/80 bg-zinc-950/82 text-amber-200 flex flex-col items-center justify-center active:scale-95 touch-none shadow`}
@@ -3002,7 +3082,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   </button>
                 )}
 
-                {onToggleBuildMode && hud.buildState && (
+                {extraControlsOpen && onToggleBuildMode && hud.buildState && (
                   <button
                     {...tapBind(onToggleBuildMode)}
                     className={`${isCompactScreen ? 'h-9 w-9' : 'h-10 w-10'} shrink-0 rounded-full border flex flex-col items-center justify-center active:scale-95 touch-none shadow ${
@@ -3017,7 +3097,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   </button>
                 )}
 
-                {hud.mapId === 'sandbox' && (
+                {extraControlsOpen && hud.mapId === 'sandbox' && (
                   <button
                     {...tapBind(() => setSandboxPanelOpen((prev) => !prev))}
                     className={`${isCompactScreen ? 'h-9 w-9' : 'h-10 w-10'} shrink-0 rounded-full border flex flex-col items-center justify-center active:scale-95 touch-none shadow ${
@@ -3032,7 +3112,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   </button>
                 )}
 
-                {onResetSandboxBuildings && hud.mapId === 'sandbox' && (
+                {extraControlsOpen && onResetSandboxBuildings && hud.mapId === 'sandbox' && (
                   <button
                     {...tapBind(onResetSandboxBuildings)}
                     className={`${isCompactScreen ? 'h-9 w-9' : 'h-10 w-10'} shrink-0 rounded-full border border-cyan-400/80 bg-cyan-950/85 text-cyan-200 flex flex-col items-center justify-center active:scale-95 touch-none shadow`}
@@ -3042,6 +3122,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     <span className="text-[7px] font-bold leading-none mt-0.5">RESET</span>
                   </button>
                 )}
+
+                <button
+                  {...tapBind(() => setExtraControlsOpen((v) => !v))}
+                  className={`${isCompactScreen ? 'h-9 w-9' : 'h-10 w-10'} shrink-0 rounded-full border flex flex-col items-center justify-center active:scale-95 touch-none shadow ${
+                    extraControlsOpen
+                      ? 'border-amber-300 bg-amber-500/85 text-zinc-950'
+                      : 'border-white/35 bg-zinc-950/75 text-zinc-200'
+                  }`}
+                  title={extraControlsOpen ? 'Ocultar botões extras' : 'Mostrar botões extras (C4, Build, Deitar)'}
+                >
+                  <span className="text-sm font-black leading-none">{extraControlsOpen ? '×' : '+'}</span>
+                  <span className="text-[6px] font-bold leading-none mt-0.5">MAIS</span>
+                </button>
 
                 {charCfg.skillType === 'active' && (
                   <button
@@ -3442,8 +3535,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   <span className="text-[7px] font-bold leading-none mt-0.5">AGACH</span>
                 </button>
 
-                {/* Prone / Crawl ("Deitar e Engatinhar") Button */}
-                {onProne && (
+                {/* Prone / Crawl ("Deitar e Engatinhar") Button — revealed via MAIS toggle or when already prone */}
+                {onProne && (extraControlsOpen || hud.isProne) && (
                   <button
                     {...tapBind(onProne)}
                     style={getHudItemTransformStyle(activeHudLayout, 'prone')}
@@ -4401,6 +4494,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   setSecretCodeMsg(null);
                   setShowPause(false);
                   onOpenPoolCode?.();
+                } else if (parseToonShortCode(cleaned)) {
+                  const tc = parseToonShortCode(cleaned)!;
+                  setSecretCode('');
+                  setSecretCodeMsg(null);
+                  setShowPause(false);
+                  onOpenToonShort?.(tc);
                 } else if (cleaned.toLowerCase() === 'trailer') {
                   setSecretCode('');
                   setSecretCodeMsg(null);
@@ -4445,6 +4544,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       setSecretCode('');
                       setShowPause(false);
                       onOpenPoolCode?.();
+                    } else if (cleaned === '3' || cleaned === '4') {
+                      setSecretCode('');
+                      setShowPause(false);
+                      onOpenToonShort?.(cleaned);
                     } else if (cleaned.toLowerCase() === 'trailer') {
                       setSecretCode('');
                       setShowPause(false);

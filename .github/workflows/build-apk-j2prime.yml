@@ -59,22 +59,22 @@ jobs:
           node scripts/configure-android.cjs --j2prime
           npx cap sync android
 
-      - name: Gerar APK J2 Prime (Gradle Debug)
+      - name: Gerar APK Universal ARM32/ARM64 Anti-Lag (Gradle Debug)
         run: |
           chmod +x android/gradlew
           cd android
           ./gradlew assembleDebug --no-daemon
 
-      - name: Renomear e conferir APK J2 Prime
+      - name: Renomear e conferir APK Universal
         run: |
           mkdir -p release-apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/Firestorm-Royale-J2Prime.apk
-          ls -lh release-apk/Firestorm-Royale-J2Prime.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/Firestorm-Royale-Universal-J2Prime-ARM32-ARM64.apk
+          ls -lh release-apk/Firestorm-Royale-Universal-J2Prime-ARM32-ARM64.apk
 
-      - name: Disponibilizar APK J2 Prime para download
+      - name: Disponibilizar APK Universal para download
         uses: actions/upload-artifact@v4
         with:
-          name: Firestorm-Royale-J2Prime-APK
-          path: release-apk/Firestorm-Royale-J2Prime.apk
+          name: Firestorm-Royale-Universal-J2Prime-ARM32-ARM64-APK
+          path: release-apk/Firestorm-Royale-Universal-J2Prime-ARM32-ARM64.apk
           if-no-files-found: error
           retention-days: 30

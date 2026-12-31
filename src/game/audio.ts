@@ -2429,6 +2429,36 @@ class TacticalAudio {
     if (!ctx) return;
     const now = ctx.currentTime;
 
+    if (emoteId === 'festa_estelar') {
+      // Celebratory confetti pop + rising sparkling arpeggio chord
+      const popOsc = ctx.createOscillator();
+      const popGain = ctx.createGain();
+      popOsc.type = 'triangle';
+      popOsc.frequency.setValueAtTime(190, now);
+      popOsc.frequency.exponentialRampToValueAtTime(62, now + 0.14);
+      popGain.gain.setValueAtTime(0.24, now);
+      popGain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      popOsc.connect(popGain).connect(ctx.destination);
+      popOsc.start(now);
+      popOsc.stop(now + 0.18);
+
+      const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51, 1046.5, 1567.98];
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const t = now + 0.06 + idx * 0.085;
+        osc.type = idx % 2 === 0 ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.14, t + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.36);
+      });
+      return;
+    }
+
     if (emoteId === 'chicken_dance') {
       // Funny rhythmic chicken clucking / "cócócó"
       [0, 0.14, 0.28, 0.44, 0.72, 0.86, 1.0, 1.16, 1.5, 1.64, 1.8].forEach((offset, idx) => {
@@ -3527,6 +3557,10 @@ class TacticalAudio {
         return { pitch: 0.83, f1Shift: 0.94, f2Shift: 0.92, breath: 1.0, rate: 0.93, speechPitch: 0.85 };
       case 'elgato':
         return { pitch: 1.09, f1Shift: 1.02, f2Shift: 1.05, breath: 1.05, rate: 1.1, speechPitch: 1.09 };
+      case 'boli':
+        return { pitch: 1.24, f1Shift: 1.07, f2Shift: 1.12, breath: 0.92, rate: 1.12, speechPitch: 1.22 };
+      case 'hana':
+        return { pitch: 1.58, f1Shift: 1.18, f2Shift: 1.22, breath: 0.88, rate: 1.11, speechPitch: 1.42 };
     }
   }
 
